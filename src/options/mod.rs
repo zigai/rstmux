@@ -58,7 +58,7 @@ pub struct SetOptionOptions {
 /// A single option entry returned by listing options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionEntry {
-    /// Raw option name (e.g. "base-index", "status-format[0]", "@my-opt").
+    /// Raw option name (e.g. "base-index", `status-format[0]`, "@my-opt").
     pub name: String,
     /// Value string if set.
     pub value: Option<String>,
