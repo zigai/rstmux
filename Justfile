@@ -13,7 +13,7 @@ help:
 check:
     cargo check --workspace --all-targets --all-features
 
-# Build all workspace targets in debug mode
+# Build all workspace targets
 build:
     cargo build --workspace --all-features
 
@@ -25,7 +25,7 @@ release:
 test *args:
     cargo test --workspace --all-features {{args}}
 
-# Run Clippy with warnings treated as errors
+# Run Clippy linter
 lint:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
 
@@ -41,15 +41,15 @@ fmt-check:
 fix:
     cargo clippy --workspace --all-targets --all-features --fix --allow-dirty --allow-staged
 
-# Build API documentation and reject rustdoc warnings
+# Build API documentation
 docs:
     cargo doc --workspace --all-features --no-deps
 
-# Remove Cargo build artifacts
+# Remove build artifacts
 clean:
     cargo clean
 
-# Run all quality checks (compile, format check, lint, test, docs)
+# Run all CI quality checks (check, fmt, lint, test, docs)
 ci: check fmt-check lint test docs
 
 alias format := fmt
