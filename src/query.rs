@@ -9,7 +9,7 @@ use crate::handles::{ClientName, PaneID, Session, SessionID, WindowID};
 use crate::layout::Layout;
 use crate::records::{ClientInfo, PaneInfo, SelectionInfo, SessionInfo, WindowInfo};
 use crate::server::Server;
-use crate::wire::{expressions_format, parse_records, record_format, valid_string};
+use crate::wire::{expressions_format, literal_format, parse_records, record_format, valid_string};
 
 /// Options for server-side filtering and extra field extraction in queries.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -37,7 +37,7 @@ impl Server {
                 )));
             }
             args.push("-s".to_string());
-            args.push(name.clone());
+            args.push(literal_format(name));
         }
 
         if let Some(win) = &opts.window {
@@ -45,7 +45,7 @@ impl Server {
                 return Err(Error::InvalidArgument("invalid window name".to_string()));
             }
             args.push("-n".to_string());
-            args.push(win.clone());
+            args.push(literal_format(win));
         }
 
         if let Some(size) = opts.size {

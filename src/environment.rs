@@ -78,16 +78,16 @@ impl EnvironmentScope {
         }
 
         let out = res.stdout_string()?;
-        let trimmed = out.trim();
-        if trimmed.starts_with('-') {
+        let stripped = out.strip_suffix('\n').unwrap_or(&out);
+        let stripped = stripped.strip_suffix('\r').unwrap_or(stripped);
+        if stripped.starts_with('-') {
             return Ok(None);
         }
 
-        if let Some((_, val)) = trimmed.split_once('=') {
+        if let Some((_, val)) = stripped.split_once('=') {
             return Ok(Some(val.to_string()));
-        } else {
-            return Ok(Some(String::new()));
         }
+        return Ok(Some(String::new()));
     }
 
     /// Sets an environment variable in this scope.

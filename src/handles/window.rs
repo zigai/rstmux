@@ -3,12 +3,12 @@
 use crate::create::{RespawnOptions, SplitOptions, build_program_args};
 use crate::error::{Error, ObjectKind, Result};
 use crate::handles::inner::Handle;
-use crate::handles::{Pane, PaneID, SessionID, WindowID, WindowLink};
+use crate::handles::{Pane, PaneID, Session, SessionID, WindowID, WindowLink};
 use crate::hooks::HookScope;
 use crate::options::WindowOptions;
 use crate::records::PaneInfo;
 use crate::server::{Server, ServerIdentity};
-use crate::wire::valid_string;
+use crate::wire::{literal_format, valid_string};
 
 /// An opaque handle to a shared tmux window object.
 ///
@@ -67,11 +67,12 @@ impl Window {
             )));
         }
 
-        self.handle
-            .act("rename-window", &["-t", self.id.as_str(), new_name])?;
+        self.handle.act(
+            "rename-window",
+            &["-t", self.id.as_str(), "--", &literal_format(new_name)],
+        )?;
         return Ok(());
     }
-
     /// Destroys this window across all sessions where it is linked via `kill-window`.
     pub fn kill(&self) -> Result<()> {
         self.handle.act("kill-window", &["-t", self.id.as_str()])?;
@@ -160,19 +161,26 @@ impl Window {
             self.id.as_str().to_string(),
             "-t".to_string(),
             dst_target,
-            "-P".to_string(),
-            "-F".to_string(),
-            "#{window_index}".to_string(),
         ];
         if !select {
             args.push("-d".to_string());
         }
 
-        let res = self.handle.act("link-window", &args)?;
-        let out = res.stdout_string()?;
-        let slot_idx = out.trim().parse::<usize>().map_err(|_| {
-            return Error::Protocol(format!("invalid index in link-window output: {out}"));
-        })?;
+        self.handle.act("link-window", &args)?;
+
+        let slot_idx = index.unwrap_or_else(|| {
+            let sess = Session::from_id(self.server().clone(), target_session.clone());
+            return sess
+                .windows()
+                .ok()
+                .and_then(|wins| {
+                    return wins
+                        .iter()
+                        .find(|w| return w.window_id == self.id)
+                        .map(|w| return w.index);
+                })
+                .unwrap_or(0);
+        });
 
         return Ok(WindowLink::new(
             self.handle.server().clone(),

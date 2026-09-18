@@ -12,7 +12,7 @@ use crate::hooks::HookScope;
 use crate::options::SessionOptions;
 use crate::records::{PaneInfo, WindowLinkInfo};
 use crate::server::{Server, ServerIdentity};
-use crate::wire::{parse_records, record_format, valid_string};
+use crate::wire::{literal_format, parse_records, record_format, valid_string};
 
 /// An opaque handle to a tmux session bound to a verified daemon identity.
 #[derive(Debug, Clone)]
@@ -69,8 +69,10 @@ impl Session {
             )));
         }
 
-        self.handle
-            .act("rename-session", &["-t", self.id.as_str(), new_name])?;
+        self.handle.act(
+            "rename-session",
+            &["-t", self.id.as_str(), "--", &literal_format(new_name)],
+        )?;
         return Ok(());
     }
 
@@ -114,7 +116,7 @@ impl Session {
                 return Err(Error::InvalidArgument("invalid window name".to_string()));
             }
             args.push("-n".to_string());
-            args.push(name.clone());
+            args.push(literal_format(name));
         }
 
         if let Some(idx) = opts.index {

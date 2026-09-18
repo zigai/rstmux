@@ -139,12 +139,9 @@ impl OptionTarget {
         }
 
         let out = res.stdout_string()?;
-        let trimmed = out.trim();
-        if trimmed.is_empty() {
-            return Ok(None);
-        } else {
-            return Ok(Some(trimmed.to_string()));
-        }
+        let stripped = out.strip_suffix('\n').unwrap_or(&out);
+        let stripped = stripped.strip_suffix('\r').unwrap_or(stripped);
+        return Ok(Some(stripped.to_string()));
     }
 
     fn set(&self, name: &str, opts: SetOptionOptions) -> Result<()> {
