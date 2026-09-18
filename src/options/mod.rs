@@ -122,6 +122,12 @@ impl OptionTarget {
         }
 
         let mut args = self.scope_args();
+        if self.scope != Scope::Server
+            && self.scope != Scope::GlobalSession
+            && self.scope != Scope::GlobalWindow
+        {
+            args.push("-A".to_string());
+        }
         args.push("-v".to_string());
         args.push(name.to_string());
 

@@ -73,11 +73,33 @@ impl EnvironmentScope {
             },
         )?;
 
-        if res.exit_code != Some(0) {
+        let mut out = if res.exit_code == Some(0) && !res.stdout.is_empty() {
+            res.stdout_string()?
+        } else {
+            String::new()
+        };
+
+        if out.is_empty() {
+            let mut hidden_args = args;
+            hidden_args.insert(hidden_args.len().saturating_sub(1), "-h".to_string());
+            let hidden_cmd = Command::new("show-environment", &hidden_args)?;
+            if let Ok(hidden_res) = self.server.run_with(
+                hidden_cmd,
+                RunOptions {
+                    start: StartPolicy::ExistingOnly,
+                    input: None,
+                },
+            ) {
+                if hidden_res.exit_code == Some(0) {
+                    out = hidden_res.stdout_string()?;
+                }
+            }
+        }
+
+        if out.is_empty() {
             return Ok(None);
         }
 
-        let out = res.stdout_string()?;
         let stripped = out.strip_suffix('\n').unwrap_or(&out);
         let stripped = stripped.strip_suffix('\r').unwrap_or(stripped);
         if stripped.starts_with('-') {
@@ -89,7 +111,6 @@ impl EnvironmentScope {
         }
         return Ok(Some(String::new()));
     }
-
     /// Sets an environment variable in this scope.
     pub fn set(&self, name: &str, value: &str) -> Result<()> {
         if !valid_env_name(name) {

@@ -83,7 +83,7 @@ impl Command {
         let mut tokens = Vec::with_capacity(self.args.len().saturating_add(1));
         tokens.push(self.name.clone());
         for a in &self.args {
-            if a.contains([' ', '\t', '\n', '"', '\'', ';', '\\', '#']) {
+            if a.contains([' ', '\t', '\n', '"', '\'', ';', '\\', '#', '%']) {
                 tokens.push(quote_command_text(a)?);
             } else {
                 tokens.push(escape_argv(a));
@@ -343,6 +343,11 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommandLine> {
 
     let mut commands = CommandSequence::default();
     if cmd_start_idx < args.len() {
+        if action == RootActionKind::Foreground || action == RootActionKind::Shell {
+            return Err(Error::InvalidArgument(
+                "command arguments not permitted with -D or -c".to_string(),
+            ));
+        }
         let remaining = args.get(cmd_start_idx..).unwrap_or(&[]);
         commands = parse_command_tokens(remaining)?;
         if action == RootActionKind::Default {
@@ -350,6 +355,13 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommandLine> {
         }
     }
 
+    if (action == RootActionKind::Foreground || action == RootActionKind::Shell)
+        && control_count > 0
+    {
+        return Err(Error::InvalidArgument(
+            "incompatible root action flags".to_string(),
+        ));
+    }
     config.validate()?;
 
     return Ok(ParsedCommandLine {
@@ -374,7 +386,8 @@ fn get_flag_value(
 
     *idx = idx.saturating_add(1);
     match args.get(*idx) {
-        Some(val) => return Ok(val.clone()),
+        Some(val) if !val.is_empty() => return Ok(val.clone()),
+        Some(_) => return Err(Error::InvalidArgument("empty flag argument".to_string())),
         None => return Err(Error::InvalidArgument("missing flag argument".to_string())),
     }
 }
@@ -385,15 +398,18 @@ fn parse_command_tokens(tokens: &[String]) -> Result<CommandSequence> {
 
     for token in tokens {
         if token == ";" || token == r"\;" {
-            if !current_words.is_empty() {
-                let first = current_words.first().ok_or_else(|| {
-                    return Error::InvalidArgument("empty command in sequence".to_string());
-                })?;
-                let rest_slice = current_words.get(1..).unwrap_or(&[]);
-                let cmd = Command::new(first, rest_slice)?;
-                cmds.push(cmd);
-                current_words.clear();
+            if current_words.is_empty() {
+                return Err(Error::InvalidArgument(
+                    "empty command in sequence".to_string(),
+                ));
             }
+            let first = current_words.first().ok_or_else(|| {
+                return Error::InvalidArgument("empty command in sequence".to_string());
+            })?;
+            let rest_slice = current_words.get(1..).unwrap_or(&[]);
+            let cmd = Command::new(first, rest_slice)?;
+            cmds.push(cmd);
+            current_words.clear();
         } else {
             current_words.push(token.clone());
         }

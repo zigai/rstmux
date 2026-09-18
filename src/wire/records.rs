@@ -77,6 +77,9 @@ fn read_decimal<R: BufRead>(r: &mut R, limit: usize) -> Result<(usize, usize)> {
         };
 
         if c == b':' {
+            if num_str.is_empty() {
+                return Err(Error::Protocol("empty decimal".to_string()));
+            }
             break;
         }
 
@@ -86,6 +89,10 @@ fn read_decimal<R: BufRead>(r: &mut R, limit: usize) -> Result<(usize, usize)> {
             ));
         }
 
+        if num_str == "0" {
+            return Err(Error::Protocol("leading zero in decimal".to_string()));
+        }
+
         num_str.push(c as char);
         if num_str.len() > 10 {
             return Err(Error::Protocol(
@@ -93,7 +100,6 @@ fn read_decimal<R: BufRead>(r: &mut R, limit: usize) -> Result<(usize, usize)> {
             ));
         }
     }
-
     let val = num_str
         .parse::<usize>()
         .map_err(|_| return Error::Protocol("failed to parse record decimal length".to_string()))?;
@@ -184,9 +190,15 @@ pub fn read_record_fields<R: BufRead>(r: &mut R, max_bytes: usize) -> Result<Vec
         })?;
         fields.push(s);
     }
+    if used >= max_bytes {
+        return Err(Error::Protocol("record exceeds byte limit".to_string()));
+    }
 
     let mut term = [0u8; 1];
-    if r.read_exact(&mut term).is_ok() && term.first() != Some(&b'\n') {
+    r.read_exact(&mut term).map_err(|_| {
+        return Error::Protocol("unexpected EOF reading record terminator".to_string());
+    })?;
+    if term.first() != Some(&b'\n') {
         return Err(Error::Protocol(
             "invalid record terminator, expected LF".to_string(),
         ));

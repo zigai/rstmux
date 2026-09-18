@@ -1,0 +1,416 @@
+//! API contract tests covering handle equality, hashing, identifier syntax validation,
+//! error classification, ObjectKind metadata, server probe identity, and query formatting.
+
+use std::collections::HashSet;
+
+use rstmux::create::NewSessionOptions;
+use rstmux::error::{Effect, Error, ObjectKind, Outcome, StepOutcome};
+use rstmux::handles::{ClientName, Pane, PaneID, SessionID, WindowID};
+use rstmux::input::CaptureOptions;
+use rstmux::query::QueryOptions;
+use rstmux::server::ServerIdentity;
+use rstmux::testing::TmuxTestServer;
+
+/// Probes an active tmux test server daemon and verifies that identity fields
+/// (PID, start time, socket path, version) and raw metadata are populated.
+#[test]
+fn test_server_probe_identity() {
+    let server = TmuxTestServer::new().unwrap();
+    let probe = server.server().probe().unwrap();
+
+    assert!(probe.identity.pid > 0, "expected daemon PID > 0");
+    assert!(
+        probe.identity.start_time > 0,
+        "expected daemon start time > 0"
+    );
+    assert!(
+        !probe.identity.socket_path.is_empty(),
+        "expected non-empty socket path"
+    );
+    assert!(
+        !probe.identity.version.is_empty(),
+        "expected non-empty version"
+    );
+    assert_eq!(probe.version, probe.identity.version);
+    assert_eq!(probe.raw.len(), 4, "expected 4 raw probe fields");
+}
+
+/// Verifies that `ServerIdentity` implements equality, cloning, and hashing semantics
+/// so it can be reliably used in sets and map keys.
+#[test]
+fn test_server_identity_equality_and_hashing() {
+    let id1 = ServerIdentity {
+        pid: 1234,
+        start_time: 1_700_000_000,
+        socket_path: "/tmp/tmux-1000/default".to_string(),
+        version: "3.4".to_string(),
+    };
+    let id2 = id1.clone();
+    let id3 = ServerIdentity {
+        pid: 1235,
+        ..id1.clone()
+    };
+
+    assert_eq!(id1, id2);
+    assert_ne!(id1, id3);
+
+    let mut set = HashSet::new();
+    set.insert(id1.clone());
+    set.insert(id2);
+    assert_eq!(
+        set.len(),
+        1,
+        "identical ServerIdentity must deduplicate in set"
+    );
+    assert!(set.contains(&id1));
+    assert!(!set.contains(&id3));
+}
+
+/// Tests canonical session ID syntax parsing, validation rules (no leading zeroes unless $0),
+/// display formatting, and Deref to str.
+#[test]
+fn test_session_id_validation_and_equality() {
+    assert!(SessionID::is_valid("$0"));
+    assert!(SessionID::is_valid("$1"));
+    assert!(SessionID::is_valid("$42"));
+    assert!(SessionID::is_valid("$99999"));
+
+    assert!(!SessionID::is_valid("$01"), "leading zero not allowed");
+    assert!(!SessionID::is_valid("$"), "bare prefix not allowed");
+    assert!(!SessionID::is_valid("0"), "missing $ prefix not allowed");
+    assert!(!SessionID::is_valid("$-1"), "negative number not allowed");
+    assert!(!SessionID::is_valid(""), "empty string not allowed");
+
+    let sid1 = SessionID::new("$42").unwrap();
+    let sid2 = SessionID::new("$42").unwrap();
+    let sid3 = SessionID::new("$0").unwrap();
+
+    assert_eq!(sid1, sid2);
+    assert_ne!(sid1, sid3);
+    assert_eq!(sid1.as_str(), "$42");
+    assert_eq!(&*sid1, "$42");
+    assert_eq!(format!("{sid1}"), "$42");
+
+    let err = SessionID::new("$02").unwrap_err();
+    assert!(matches!(err, Error::InvalidArgument(_)));
+}
+
+/// Tests canonical window ID syntax parsing, validation rules (no leading zeroes unless @0),
+/// display formatting, and Deref to str.
+#[test]
+fn test_window_id_validation_and_equality() {
+    assert!(WindowID::is_valid("@0"));
+    assert!(WindowID::is_valid("@12"));
+    assert!(WindowID::is_valid("@100"));
+
+    assert!(!WindowID::is_valid("@02"), "leading zero not allowed");
+    assert!(!WindowID::is_valid("@"), "bare prefix not allowed");
+    assert!(!WindowID::is_valid("12"), "missing @ prefix not allowed");
+    assert!(!WindowID::is_valid(""), "empty string not allowed");
+
+    let wid1 = WindowID::new("@12").unwrap();
+    let wid2 = WindowID::new("@12").unwrap();
+    let wid3 = WindowID::new("@0").unwrap();
+
+    assert_eq!(wid1, wid2);
+    assert_ne!(wid1, wid3);
+    assert_eq!(wid1.as_str(), "@12");
+    assert_eq!(&*wid1, "@12");
+    assert_eq!(format!("{wid1}"), "@12");
+
+    let err = WindowID::new("@bad").unwrap_err();
+    assert!(matches!(err, Error::InvalidArgument(_)));
+}
+
+/// Tests canonical pane ID syntax parsing, validation rules (no leading zeroes unless %0),
+/// display formatting, and Deref to str.
+#[test]
+fn test_pane_id_validation_and_equality() {
+    assert!(PaneID::is_valid("%0"));
+    assert!(PaneID::is_valid("%99"));
+    assert!(PaneID::is_valid("%1001"));
+
+    assert!(!PaneID::is_valid("%099"), "leading zero not allowed");
+    assert!(!PaneID::is_valid("%"), "bare prefix not allowed");
+    assert!(!PaneID::is_valid("99"), "missing % prefix not allowed");
+    assert!(!PaneID::is_valid(""), "empty string not allowed");
+
+    let pid1 = PaneID::new("%99").unwrap();
+    let pid2 = PaneID::new("%99").unwrap();
+    let pid3 = PaneID::new("%0").unwrap();
+
+    assert_eq!(pid1, pid2);
+    assert_ne!(pid1, pid3);
+    assert_eq!(pid1.as_str(), "%99");
+    assert_eq!(&*pid1, "%99");
+    assert_eq!(format!("{pid1}"), "%99");
+
+    let err = PaneID::new("%01").unwrap_err();
+    assert!(matches!(err, Error::InvalidArgument(_)));
+}
+
+/// Tests client terminal identifier parsing and validation, rejecting empty names or names
+/// containing embedded NUL or newline control characters.
+#[test]
+fn test_client_name_validation_and_equality() {
+    assert!(ClientName::is_valid("/dev/pts/1"));
+    assert!(ClientName::is_valid("client-0"));
+
+    assert!(!ClientName::is_valid(""), "empty name not allowed");
+    assert!(
+        !ClientName::is_valid("client\0name"),
+        "embedded NUL not allowed"
+    );
+    assert!(!ClientName::is_valid("client\nname"), "newline not allowed");
+    assert!(
+        !ClientName::is_valid("client\rname"),
+        "carriage return not allowed"
+    );
+
+    let c1 = ClientName::new("/dev/pts/1").unwrap();
+    let c2 = ClientName::new("/dev/pts/1").unwrap();
+    let c3 = ClientName::new("/dev/pts/2").unwrap();
+
+    assert_eq!(c1, c2);
+    assert_ne!(c1, c3);
+    assert_eq!(c1.as_str(), "/dev/pts/1");
+    assert_eq!(&*c1, "/dev/pts/1");
+    assert_eq!(format!("{c1}"), "/dev/pts/1");
+
+    let err = ClientName::new("").unwrap_err();
+    assert!(matches!(err, Error::InvalidArgument(_)));
+}
+
+/// Verifies `ObjectKind` enum variants, their string display representation, and hashing.
+#[test]
+fn test_object_kind_display_and_properties() {
+    let kinds = [
+        (ObjectKind::Session, "session"),
+        (ObjectKind::Window, "window"),
+        (ObjectKind::Pane, "pane"),
+        (ObjectKind::Client, "client"),
+        (ObjectKind::WindowLink, "window-link"),
+    ];
+
+    let mut set = HashSet::new();
+    for (kind, expected_display) in kinds {
+        assert_eq!(format!("{kind}"), expected_display);
+        set.insert(kind);
+    }
+
+    assert_eq!(
+        set.len(),
+        5,
+        "all 5 ObjectKind variants must be distinct in a set"
+    );
+}
+
+/// Verifies `Effect` mutation status enum variants, defaults, and `Outcome` step aggregation.
+#[test]
+fn test_effect_classification_and_outcome() {
+    assert_eq!(Effect::default(), Effect::NotSent);
+
+    let mut outcome = Outcome::new(Effect::Confirmed);
+    assert_eq!(outcome.effect, Effect::Confirmed);
+    assert!(outcome.steps.is_empty());
+
+    outcome.push_step(0, Effect::Confirmed);
+    outcome.push_step(1, Effect::Unknown);
+
+    assert_eq!(outcome.steps.len(), 2);
+    assert_eq!(
+        outcome.steps[0],
+        StepOutcome {
+            index: 0,
+            effect: Effect::Confirmed,
+        }
+    );
+    assert_eq!(
+        outcome.steps[1],
+        StepOutcome {
+            index: 1,
+            effect: Effect::Unknown,
+        }
+    );
+}
+
+/// Verifies display formatting and classification of error enum variants.
+#[test]
+fn test_error_display_and_classification() {
+    let err_not_inside = Error::NotInsideTmux;
+    assert_eq!(format!("{err_not_inside}"), "tmux: not inside tmux");
+
+    let err_no_server = Error::NoServer;
+    assert_eq!(
+        format!("{err_no_server}"),
+        "tmux: no server on selected endpoint"
+    );
+
+    let err_not_found = Error::NotFound("target $99".to_string());
+    assert!(format!("{err_not_found}").contains("target $99"));
+
+    let err_invalid_handle = Error::InvalidHandle("stale".to_string());
+    assert!(format!("{err_invalid_handle}").contains("stale"));
+
+    let err_invalid_arg = Error::InvalidArgument("out of range".to_string());
+    assert!(format!("{err_invalid_arg}").contains("out of range"));
+
+    let err_server_changed = Error::ServerChanged;
+    assert_eq!(
+        format!("{err_server_changed}"),
+        "tmux: daemon identity changed"
+    );
+
+    let err_unsupported = Error::Unsupported("flag -Z".to_string());
+    assert!(format!("{err_unsupported}").contains("flag -Z"));
+
+    let err_out_limit = Error::OutputLimit;
+    assert_eq!(
+        format!("{err_out_limit}"),
+        "tmux: output byte limit exceeded"
+    );
+
+    let err_in_limit = Error::InputLimit;
+    assert_eq!(format!("{err_in_limit}"), "tmux: input byte limit exceeded");
+}
+
+/// Verifies that querying a non-existent session returns `Error::NotFound` without mutating state.
+#[test]
+fn test_missing_object_lookup_error() {
+    let server = TmuxTestServer::new().unwrap();
+    let res = server.find_session("$99999");
+    assert!(
+        matches!(res, Err(Error::NotFound(_))),
+        "expected NotFound error looking up nonexistent session"
+    );
+}
+
+/// Verifies that attempting to create or rename a session with invalid characters (colons or periods)
+/// is rejected immediately as an `InvalidArgument` error before reaching tmux.
+#[test]
+fn test_invalid_session_name_error() {
+    let server = TmuxTestServer::new().unwrap();
+
+    let res = server.new_session(NewSessionOptions::default().name("bad:colon"));
+    assert!(
+        matches!(res, Err(Error::InvalidArgument(_))),
+        "expected InvalidArgument for name with colon"
+    );
+
+    let res2 = server.new_session(NewSessionOptions::default().name("bad.period"));
+    assert!(
+        matches!(res2, Err(Error::InvalidArgument(_))),
+        "expected InvalidArgument for name with period"
+    );
+
+    let sess = server.find_session("fixture").unwrap();
+    let res3 = sess.rename("bad:name");
+    assert!(
+        matches!(res3, Err(Error::InvalidArgument(_))),
+        "expected InvalidArgument for rename with colon"
+    );
+}
+
+/// Queries window metadata and link info in an active session, verifying that window names
+/// and link indices are correctly parsed.
+#[test]
+fn test_window_infos_and_link_names() {
+    let server = TmuxTestServer::new().unwrap();
+    let sess = server.find_session("fixture").unwrap();
+
+    let links = sess.windows().unwrap();
+    assert!(!links.is_empty(), "expected at least one window link");
+
+    let first = &links[0];
+    assert_eq!(first.session_id, *sess.id());
+    assert!(
+        !first.window_name.is_empty(),
+        "window name must not be empty"
+    );
+    assert!(first.active, "fixture window should be active");
+
+    let win_handle = first.handle(server.server().clone()).window();
+    assert_eq!(win_handle.name().unwrap(), first.window_name);
+}
+
+/// Queries server panes and validates that parent session and window metadata
+/// (session_id, session_name, window_name, window_index) are populated on `PaneInfo`.
+#[test]
+fn test_pane_info_parent_metadata() {
+    let server = TmuxTestServer::new().unwrap();
+    let sess = server.find_session("fixture").unwrap();
+    let panes = server.panes().unwrap();
+
+    assert!(!panes.is_empty(), "expected at least one pane on server");
+    let p = panes
+        .iter()
+        .find(|p| return p.session_id.as_ref() == Some(sess.id()))
+        .expect("expected pane belonging to fixture session");
+
+    assert_eq!(p.session_name.as_deref(), Some("fixture"));
+    assert!(p.window_name.is_some(), "expected populated window name");
+    assert!(p.window_index.is_some(), "expected populated window index");
+    assert!(p.width > 0 && p.height > 0, "expected non-zero dimensions");
+}
+
+/// Queries server panes with extra query fields and verifies that the unparsed values
+/// are captured in `PaneInfo.raw`.
+#[test]
+fn test_info_with_extra_fields() {
+    let server = TmuxTestServer::new().unwrap();
+    let opts = QueryOptions {
+        filter: None,
+        extra_fields: vec!["window_activity".to_string(), "pane_pid".to_string()],
+    };
+
+    let panes = server.panes_with(&opts).unwrap();
+    assert!(!panes.is_empty());
+
+    let p = &panes[0];
+    assert!(
+        p.raw.contains_key("window_activity"),
+        "expected raw map to contain window_activity"
+    );
+    assert!(
+        p.raw.contains_key("pane_pid"),
+        "expected raw map to contain pane_pid"
+    );
+}
+
+/// Verifies that constructing a `Pane` handle directly from an unprobed pane ID
+/// successfully executes capture operations with results matching an inspected handle.
+#[test]
+fn test_unprobed_pane_handle_capture() {
+    let server = TmuxTestServer::new().unwrap();
+    let panes = server.panes().unwrap();
+    assert!(!panes.is_empty());
+
+    let inspected_pane = panes[0].handle(server.server().clone());
+    let direct_pane = Pane::from_id(server.server().clone(), panes[0].id.clone());
+
+    let output_inspected = inspected_pane.capture(CaptureOptions::default()).unwrap();
+    let output_direct = direct_pane.capture(CaptureOptions::default()).unwrap();
+
+    assert_eq!(
+        output_inspected, output_direct,
+        "unprobed handle capture should match inspected handle capture"
+    );
+}
+
+/// Evaluates single and multi-expression tmux format strings against a target session.
+#[test]
+fn test_server_format_and_format_multi() {
+    let server = TmuxTestServer::new().unwrap();
+    let sess = server.find_session("fixture").unwrap();
+    let sid_str = sess.id().as_str();
+
+    let evaluated_name = server.format(Some(sid_str), "#{session_name}").unwrap();
+    assert_eq!(evaluated_name, "fixture");
+
+    let evaluated_multi = server
+        .format_multi(Some(sid_str), &["#{session_id}", "#{session_name}"])
+        .unwrap();
+    assert_eq!(evaluated_multi.len(), 2);
+    assert_eq!(evaluated_multi[0], sid_str);
+    assert_eq!(evaluated_multi[1], "fixture");
+}

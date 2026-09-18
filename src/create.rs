@@ -347,7 +347,11 @@ pub fn build_program_args(
                 }
                 args.push("/bin/sh".to_string());
                 args.push("-c".to_string());
-                let launcher = r#"n=$1; shift; while [ "$n" -gt 0 ]; do export "$1" || exit; shift; n=$((n - 1)); done; exec "$@""#;
+                let launcher = if matches!(prog, Program::Shell(_)) {
+                    r#"tmux_shell=${SHELL:-/bin/sh}; n=$1; shift; while [ "$n" -gt 0 ]; do export "$1" || exit; shift; n=$((n - 1)); done; exec "$tmux_shell" -c "$1""#
+                } else {
+                    r#"n=$1; shift; while [ "$n" -gt 0 ]; do export "$1" || exit; shift; n=$((n - 1)); done; exec "$@""#
+                };
                 args.push(launcher.to_string());
                 args.push("rstmux-env".to_string());
                 args.push(env_args.len().to_string());
