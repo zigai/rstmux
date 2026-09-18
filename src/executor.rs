@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::io::{Error as IoError, ErrorKind as IoErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as StdCommand, ExitStatus, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
+
+use parking_lot::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,27 +30,16 @@ impl Semaphore {
     }
 
     fn acquire(&self) -> SemaphoreGuard<'_> {
-        let mut count = match self.permits.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-
+        let mut count = self.permits.lock();
         while *count == 0 {
-            count = match self.cond.wait(count) {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
+            self.cond.wait(&mut count);
         }
-
         *count = count.saturating_sub(1);
         return SemaphoreGuard { sem: self };
     }
 
     fn release(&self) {
-        let mut count = match self.permits.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
+        let mut count = self.permits.lock();
         *count = count.saturating_add(1);
         self.cond.notify_one();
     }

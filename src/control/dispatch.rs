@@ -3,11 +3,13 @@
 use std::io::{BufRead, BufReader, Write};
 use std::mem::take;
 use std::process::{Child, ChildStdin, ChildStdout};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
+
+use crossbeam_channel::{Sender, bounded};
+use parking_lot::{Condvar, Mutex};
 
 use crate::command::{Command, CommandResult};
 use crate::control::codec::{ControlFrame, parse_control_line};
@@ -61,23 +63,9 @@ impl Dispatcher {
 
         {
             let (lock, cvar) = &dispatcher.ready;
-            let mut is_ready = match lock.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            while !*is_ready {
-                let res = cvar.wait_timeout(is_ready, Duration::from_secs(3));
-                match res {
-                    Ok((g, timeout_res)) => {
-                        is_ready = g;
-                        if timeout_res.timed_out() {
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        break;
-                    }
-                }
+            let mut is_ready = lock.lock();
+            if !*is_ready {
+                cvar.wait_for(&mut is_ready, Duration::from_secs(3));
             }
         }
 
@@ -93,13 +81,14 @@ impl Dispatcher {
         return self.closed.load(Ordering::SeqCst);
     }
 
-    pub(crate) fn subscribe(&self, _opts: &EventOptions) -> EventStream {
-        let (tx, rx) = channel();
-        let mut subs = match self.subscribers.lock() {
-            Ok(s) => s,
-            Err(p) => p.into_inner(),
+    pub(crate) fn subscribe(&self, opts: &EventOptions) -> EventStream {
+        let cap = if opts.capacity == 0 {
+            256
+        } else {
+            opts.capacity
         };
-        subs.push(tx);
+        let (tx, rx) = bounded(cap);
+        self.subscribers.lock().push(tx);
         return EventStream::new(rx);
     }
 
@@ -108,12 +97,9 @@ impl Dispatcher {
             return Err(Error::Closed);
         }
 
-        let (tx, rx) = channel();
+        let (tx, rx) = bounded(1);
         {
-            let mut req_lock = match self.pending_request.lock() {
-                Ok(r) => r,
-                Err(p) => p.into_inner(),
-            };
+            let mut req_lock = self.pending_request.lock();
             if req_lock.is_some() {
                 return Err(Error::ResourceLimit(
                     "concurrent command already in flight on control connection".to_string(),
@@ -126,12 +112,9 @@ impl Dispatcher {
 
         let cmd_line = cmd.to_control_line()?;
         {
-            let mut stdin_lock = match self.stdin.lock() {
-                Ok(s) => s,
-                Err(p) => p.into_inner(),
-            };
+            let mut stdin_lock = self.stdin.lock();
             if let Err(e) = writeln!(stdin_lock, "{cmd_line}") {
-                let _ = self.pending_request.lock().map(|mut r| return r.take());
+                let _ = self.pending_request.lock().take();
                 return Err(Error::Io(e));
             }
             let _ = stdin_lock.flush();
@@ -145,20 +128,15 @@ impl Dispatcher {
 
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        let mut stdin_lock = match self.stdin.lock() {
-            Ok(s) => s,
-            Err(p) => p.into_inner(),
-        };
+        let mut stdin_lock = self.stdin.lock();
         let _ = writeln!(stdin_lock, "detach-client");
         let _ = stdin_lock.flush();
     }
 
     fn broadcast_event(&self, event: Event) {
-        let mut subs = match self.subscribers.lock() {
-            Ok(s) => s,
-            Err(p) => p.into_inner(),
-        };
-        subs.retain(|tx| return tx.send(event.clone()).is_ok());
+        self.subscribers
+            .lock()
+            .retain(|tx| return tx.send(event.clone()).is_ok());
     }
 
     fn run_reader_loop(&self, stdout: ChildStdout, mut child: Child) {
@@ -199,11 +177,8 @@ impl Dispatcher {
                             in_command = false;
                             if !ready_signaled {
                                 ready_signaled = true;
-                                let (lock, cvar) = &self.ready;
-                                if let Ok(mut g) = lock.lock() {
-                                    *g = true;
-                                    cvar.notify_all();
-                                }
+                                *self.ready.0.lock() = true;
+                                self.ready.1.notify_all();
                                 continue;
                             }
                             let res = Ok(CommandResult {
@@ -211,32 +186,23 @@ impl Dispatcher {
                                 stderr: take(&mut current_stderr),
                                 exit_code: Some(0),
                             });
-                            if let Some(req) = self
-                                .pending_request
-                                .lock()
-                                .ok()
-                                .and_then(|mut r| return r.take())
-                            {
+                            if let Some(req) = self.pending_request.lock().take() {
                                 let _ = req.response_sender.send(res);
                             }
                         }
                         Ok(ControlFrame::Error { .. }) => {
                             in_command = false;
+                            let err_text = if current_stderr.is_empty() {
+                                String::from_utf8_lossy(&current_stdout).to_string()
+                            } else {
+                                String::from_utf8_lossy(&current_stderr).to_string()
+                            };
                             let res = Err(Error::CommandFailed {
                                 command: "control command".to_string(),
                                 exit_code: Some(1),
-                                stderr: if current_stderr.is_empty() {
-                                    String::from_utf8_lossy(&current_stdout).to_string()
-                                } else {
-                                    String::from_utf8_lossy(&current_stderr).to_string()
-                                },
+                                stderr: err_text,
                             });
-                            if let Some(req) = self
-                                .pending_request
-                                .lock()
-                                .ok()
-                                .and_then(|mut r| return r.take())
-                            {
+                            if let Some(req) = self.pending_request.lock().take() {
                                 let _ = req.response_sender.send(res);
                             }
                         }
@@ -262,21 +228,13 @@ impl Dispatcher {
 
         self.closed.store(true, Ordering::SeqCst);
         if !ready_signaled {
-            let (lock, cvar) = &self.ready;
-            if let Ok(mut g) = lock.lock() {
-                *g = true;
-                cvar.notify_all();
-            }
+            *self.ready.0.lock() = true;
+            self.ready.1.notify_all();
         }
         let _ = child.kill();
         let _ = child.wait();
 
-        if let Some(req) = self
-            .pending_request
-            .lock()
-            .ok()
-            .and_then(|mut r| return r.take())
-        {
+        if let Some(req) = self.pending_request.lock().take() {
             let _ = req.response_sender.send(Err(Error::Closed));
         }
     }
