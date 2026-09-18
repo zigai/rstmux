@@ -1,0 +1,127 @@
+//! Argument validation, escaping, and quoting for tmux commands.
+
+use crate::error::{Error, Result};
+
+/// Escapes only the special trailing-semicolon rule in tmux command arguments.
+///
+/// It is NOT shell quoting. Already-present backslashes are preserved.
+#[must_use]
+pub fn escape_argv(s: &str) -> String {
+    if let Some(prefix) = s.strip_suffix(';') {
+        let mut out = String::with_capacity(s.len() + 1);
+        out.push_str(prefix);
+        out.push_str(r"\;");
+        return out;
+    } else {
+        return s.to_string();
+    }
+}
+
+/// Checks whether a string is valid for tmux arguments (contains no embedded NUL bytes).
+#[must_use]
+pub fn valid_string(s: &str) -> bool {
+    return !s.contains('\0');
+}
+
+/// Checks whether a command name consists of valid tmux command characters.
+#[must_use]
+pub fn valid_command_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+
+    return chars.all(|c| return c.is_ascii_alphanumeric() || c == '-' || c == '_');
+}
+
+/// Escapes `#` in format strings so tmux does not interpret them as format variables.
+#[must_use]
+pub fn literal_format(s: &str) -> String {
+    return s.replace('#', "#{a:35}");
+}
+
+const fn is_safe_quote_byte(b: u8) -> bool {
+    return matches!(
+        b,
+        b'a'..=b'z'
+            | b'A'..=b'Z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'/'
+            | b'~'
+            | b'+'
+            | b':'
+            | b'@'
+            | b'%'
+            | b'='
+    );
+}
+
+/// Quotes and escapes a string for safe inclusion in tmux command text.
+///
+/// Non-safe characters are escaped using octal notation `\ooo`. Embedded NUL bytes return an error.
+pub fn quote_command_text(s: &str) -> Result<String> {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+
+    for &b in s.as_bytes() {
+        if b == 0 {
+            return Err(Error::InvalidArgument(
+                "NUL in tmux command text".to_string(),
+            ));
+        }
+
+        if is_safe_quote_byte(b) {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "\\{b:03o}");
+        }
+    }
+
+    out.push('"');
+    return Ok(out);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_escape_argv() {
+        assert_eq!(escape_argv("list-panes"), "list-panes");
+        assert_eq!(escape_argv("foo;"), r"foo\;");
+        assert_eq!(escape_argv(r"foo\;"), r"foo\\;");
+        assert_eq!(escape_argv(""), "");
+    }
+
+    #[test]
+    fn test_valid_string() {
+        assert!(valid_string("hello world"));
+        assert!(!valid_string("hello\0world"));
+    }
+
+    #[test]
+    fn test_valid_command_name() {
+        assert!(valid_command_name("new-session"));
+        assert!(valid_command_name("split_window"));
+        assert!(!valid_command_name(""));
+        assert!(!valid_command_name("123cmd"));
+        assert!(!valid_command_name("cmd with space"));
+    }
+
+    #[test]
+    fn test_literal_format() {
+        assert_eq!(literal_format("pane #1"), "pane #{a:35}1");
+    }
+
+    #[test]
+    fn test_quote_command_text() {
+        let quoted = quote_command_text("hello world").unwrap();
+        assert_eq!(quoted, r#""hello\040world""#);
+        assert!(quote_command_text("bad\0nul").is_err());
+    }
+}

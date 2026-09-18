@@ -1,0 +1,236 @@
+//! Interactive control mode (`-C` / `-CC`) connection, event streaming, and command dispatch.
+
+pub mod codec;
+pub(crate) mod dispatch;
+pub mod events;
+pub mod stream;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use crate::command::{Command, CommandResult};
+use crate::create::{Program, Size, build_program_args};
+pub use events::Event;
+pub use stream::{EventOptions, EventStream};
+
+use self::dispatch::Dispatcher;
+use crate::error::{Error, Result};
+use crate::handles::{Client, PaneID, Session};
+use crate::server::Server;
+use crate::wire::valid_string;
+
+/// Options configuring an interactive tmux control mode connection (`-C` / `-CC`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ControlOptions {
+    /// Enables `%output` notifications containing terminal screen changes. Defaults to false.
+    pub pane_output: bool,
+    /// Requests `-CC` (control mode with echo disabled) instead of `-C`.
+    pub no_echo: bool,
+    /// Client flags passed via `-f` (e.g. "readonly", "waitexit").
+    pub client_flags: Vec<String>,
+}
+
+/// Options for launching a new session attached directly to a control mode client.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ControlNewSessionOptions {
+    /// Control connection settings.
+    pub control: ControlOptions,
+    /// Session name (`-s` flag).
+    pub name: Option<String>,
+    /// Initial window name (`-n` flag).
+    pub window: Option<String>,
+    /// Working directory (`-c` flag).
+    pub dir: Option<PathBuf>,
+    /// Initial process to execute.
+    pub program: Option<Program>,
+    /// Process environment overrides.
+    pub env: Option<HashMap<String, String>>,
+    /// Initial dimensions.
+    pub size: Option<Size>,
+    /// Group to join (`-t` flag).
+    pub group: Option<String>,
+    /// Attach if session already exists (`-A` flag).
+    pub attach_if_exists: bool,
+}
+
+/// Manages an active, bidirectional tmux control mode client (`-C` / `-CC`).
+#[derive(Debug, Clone)]
+pub struct ControlConnection {
+    server: Server,
+    dispatcher: Arc<Dispatcher>,
+}
+
+impl ControlConnection {
+    /// Subscribes to event notifications matching the given options.
+    pub fn events(&self, opts: EventOptions) -> Result<EventStream> {
+        if self.dispatcher.is_closed() {
+            return Err(Error::Closed);
+        }
+        return Ok(self.dispatcher.subscribe(&opts));
+    }
+
+    /// Dispatches a tmux command over the persistent control wire and waits for its response.
+    pub fn send_command(&self, cmd: &Command) -> Result<CommandResult> {
+        return self.dispatcher.send_command(cmd);
+    }
+
+    /// Closes the control connection cleanly.
+    pub fn close(&self) -> Result<()> {
+        self.dispatcher.close();
+        return Ok(());
+    }
+
+    /// Reports whether the control connection has closed.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        return self.dispatcher.is_closed();
+    }
+
+    /// Subscribes to a format evaluation variable via `refresh-client -B`.
+    pub fn watch_format(&self, name: &str, format: &str) -> Result<()> {
+        if !valid_string(name) || !valid_string(format) {
+            return Err(Error::InvalidArgument(
+                "format name contains NUL".to_string(),
+            ));
+        }
+        let spec = format!("{name}:%*:{format}");
+        let cmd = Command::new("refresh-client", &["-B", &spec])?;
+        self.send_command(&cmd)?;
+        return Ok(());
+    }
+
+    /// Enables or disables pane output forwarding via `refresh-client -A`.
+    pub fn set_pane_output(&self, pane_id: &PaneID, enabled: bool) -> Result<()> {
+        let state = if enabled { "on" } else { "off" };
+        let spec = format!("{}:{state}", pane_id.as_str());
+        let cmd = Command::new("refresh-client", &["-A", &spec])?;
+        self.send_command(&cmd)?;
+        return Ok(());
+    }
+
+    /// Identifies the client terminal associated with this control connection by matching process ID.
+    pub fn client(&self) -> Result<Client> {
+        let child_pid = self.dispatcher.child_pid();
+        for _ in 0..30 {
+            let clients = self.server.clients()?;
+            for c in clients {
+                if c.pid == Some(child_pid) {
+                    return Ok(c.handle(self.server.clone()));
+                }
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        return Err(Error::NotFound(
+            "control client terminal not found".to_string(),
+        ));
+    }
+}
+
+impl Server {
+    /// Opens an interactive control mode connection attached to an existing session.
+    pub fn open_control(
+        &self,
+        session: &Session,
+        opts: ControlOptions,
+    ) -> Result<ControlConnection> {
+        let mut args = self.base_args(false);
+        if opts.no_echo {
+            args.push("-CC".to_string());
+        } else {
+            args.push("-C".to_string());
+        }
+
+        args.push("attach-session".to_string());
+        args.push("-t".to_string());
+        args.push(session.id().as_str().to_string());
+
+        if !opts.client_flags.is_empty() {
+            args.push("-f".to_string());
+            args.push(opts.client_flags.join(","));
+        }
+        let mut std_cmd = self.prepare_std_command(&args);
+        std_cmd.stdin(Stdio::piped());
+        std_cmd.stdout(Stdio::piped());
+        std_cmd.stderr(Stdio::piped());
+
+        let child = std_cmd.spawn().map_err(Error::Io)?;
+        let dispatcher = Dispatcher::spawn(child)?;
+
+        return Ok(ControlConnection {
+            server: self.clone(),
+            dispatcher,
+        });
+    }
+
+    /// Launches a new session attached directly to an interactive control mode connection.
+    pub fn open_control_new_session(
+        &self,
+        opts: ControlNewSessionOptions,
+    ) -> Result<ControlConnection> {
+        let mut args = self.base_args(true);
+        if opts.control.no_echo {
+            args.push("-CC".to_string());
+        } else {
+            args.push("-C".to_string());
+        }
+
+        args.push("new-session".to_string());
+
+        if let Some(name) = &opts.name {
+            if !valid_string(name) {
+                return Err(Error::InvalidArgument("invalid session name".to_string()));
+            }
+            args.push("-s".to_string());
+            args.push(name.clone());
+        }
+        if let Some(win) = &opts.window {
+            if !valid_string(win) {
+                return Err(Error::InvalidArgument("invalid window name".to_string()));
+            }
+            args.push("-n".to_string());
+            args.push(win.clone());
+        }
+        if let Some(size) = opts.size {
+            if size.width > 0 {
+                args.push("-x".to_string());
+                args.push(size.width.to_string());
+            }
+            if size.height > 0 {
+                args.push("-y".to_string());
+                args.push(size.height.to_string());
+            }
+        }
+        if let Some(grp) = &opts.group {
+            args.push("-t".to_string());
+            args.push(grp.clone());
+        }
+        if opts.attach_if_exists {
+            args.push("-A".to_string());
+        }
+
+        let prog_args = build_program_args(
+            opts.dir.as_deref(),
+            opts.env.as_ref(),
+            None,
+            opts.program.as_ref(),
+        )?;
+        args.extend(prog_args);
+
+        let mut std_cmd = self.prepare_std_command(&args);
+        std_cmd.stdin(Stdio::piped());
+        std_cmd.stdout(Stdio::piped());
+        std_cmd.stderr(Stdio::piped());
+
+        let child = std_cmd.spawn().map_err(Error::Io)?;
+        let dispatcher = Dispatcher::spawn(child)?;
+
+        return Ok(ControlConnection {
+            server: self.clone(),
+            dispatcher,
+        });
+    }
+}

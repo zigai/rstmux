@@ -1,0 +1,369 @@
+//! Session, window, and pane creation options and process launchers.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::config::StartPolicy;
+use crate::error::{Error, Result};
+use crate::wire::{literal_format, valid_string};
+
+/// Split orientation for panes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Direction {
+    /// Horizontal split, creating a pane to the left or right (`-h` flag).
+    #[default]
+    Horizontal,
+    /// Vertical split, creating a pane above or below (`-v` flag).
+    Vertical,
+}
+
+/// Explicit size specification for pane splits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitSize {
+    /// Exact cell count (columns or rows).
+    Cells(usize),
+    /// Percentage of the available window dimension (1..=100).
+    Percent(u8),
+}
+
+/// Dimensions in character cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Size {
+    /// Width in columns.
+    pub width: usize,
+    /// Height in rows.
+    pub height: usize,
+}
+
+/// Specifies how an initial process is launched in a session, window, or pane.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Program {
+    /// Runs tmux's configured default-shell.
+    #[default]
+    Default,
+    /// Executes a binary with literal command-line arguments without shell expansion.
+    Exec {
+        /// Executable command name or path.
+        command: String,
+        /// Command-line arguments.
+        args: Vec<String>,
+    },
+    /// Passes script directly to the user's shell via `$SHELL -c`.
+    Shell(String),
+}
+
+impl Program {
+    /// Creates a program that executes a binary with literal arguments.
+    #[must_use]
+    pub fn exec(command: impl Into<String>, args: &[impl AsRef<str>]) -> Self {
+        return Self::Exec {
+            command: command.into(),
+            args: args.iter().map(|a| return a.as_ref().to_string()).collect(),
+        };
+    }
+
+    /// Creates a program that passes a script to the shell.
+    #[must_use]
+    pub fn shell(script: impl Into<String>) -> Self {
+        return Self::Shell(script.into());
+    }
+
+    /// Returns the argv tokens representing this program execution.
+    pub fn argv(&self) -> Result<Vec<String>> {
+        match self {
+            Self::Default => return Ok(Vec::new()),
+            Self::Exec { command, args } => {
+                if !valid_string(command) {
+                    return Err(Error::InvalidArgument(
+                        "executable contains NUL".to_string(),
+                    ));
+                }
+                if command.is_empty() {
+                    return Err(Error::InvalidArgument("empty executable name".to_string()));
+                }
+
+                for a in args {
+                    if !valid_string(a) {
+                        return Err(Error::InvalidArgument(
+                            "program argument contains NUL".to_string(),
+                        ));
+                    }
+                }
+
+                if !args.is_empty() {
+                    let mut out = Vec::with_capacity(args.len().saturating_add(1));
+                    out.push(command.clone());
+                    out.extend(args.clone());
+                    return Ok(out);
+                } else {
+                    if command.starts_with('-') && !command.contains('/') {
+                        return Err(Error::Unsupported(
+                            "zero-argument executable beginning with dash; use an explicit path"
+                                .to_string(),
+                        ));
+                    }
+                    return Ok(vec![
+                        "/bin/sh".to_string(),
+                        "-c".to_string(),
+                        r#"exec "$@""#.to_string(),
+                        "rstmux-exec".to_string(),
+                        command.clone(),
+                    ]);
+                }
+            }
+            Self::Shell(script) => {
+                if !valid_string(script) {
+                    return Err(Error::InvalidArgument("script contains NUL".to_string()));
+                }
+                return Ok(vec![script.clone()]);
+            }
+        }
+    }
+}
+
+/// Options for creating a new session via [`crate::Server::new_session`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewSessionOptions {
+    /// Session name (cannot contain colons or periods).
+    pub name: Option<String>,
+    /// Working directory for the session's first window.
+    pub dir: Option<PathBuf>,
+    /// Initial window name.
+    pub window: Option<String>,
+    /// Initial program.
+    pub program: Option<Program>,
+    /// Environment variables for the program wrapper.
+    pub env: Option<HashMap<String, String>>,
+    /// Native session environment variables (`-e KEY=VAL`).
+    pub session_env: Option<HashMap<String, String>>,
+    /// Window size in character cells.
+    pub size: Option<Size>,
+    /// Daemon auto-spawn start policy.
+    pub start: StartPolicy,
+    /// Session group to join.
+    pub group: Option<String>,
+    /// If true and a session with the same name exists, attach to it instead of failing (`-A` flag).
+    pub attach_if_exists: bool,
+}
+
+impl NewSessionOptions {
+    /// Sets the session name.
+    #[must_use]
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        return self;
+    }
+
+    /// Sets the initial working directory.
+    #[must_use]
+    pub fn dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.dir = Some(dir.into());
+        return self;
+    }
+
+    /// Sets the initial window name.
+    #[must_use]
+    pub fn window(mut self, name: impl Into<String>) -> Self {
+        self.window = Some(name.into());
+        return self;
+    }
+
+    /// Sets the program to execute in the initial window.
+    #[must_use]
+    pub fn program(mut self, prog: Program) -> Self {
+        self.program = Some(prog);
+        return self;
+    }
+
+    /// Sets the initial window dimensions.
+    #[must_use]
+    pub const fn size(mut self, size: Size) -> Self {
+        self.size = Some(size);
+        return self;
+    }
+}
+
+/// Options for creating a new window via [`crate::handles::Session::new_window`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewWindowOptions {
+    /// Window name (`#{window_name}`).
+    pub name: Option<String>,
+    /// Working directory for the initial pane.
+    pub dir: Option<PathBuf>,
+    /// Initial command.
+    pub program: Option<Program>,
+    /// Environment variable overrides via execution wrapper.
+    pub env: Option<HashMap<String, String>>,
+    /// Native tmux environment variables (`-e KEY=VAL`).
+    pub tmux_env: Option<HashMap<String, String>>,
+    /// Explicit window slot index in the session.
+    pub index: Option<usize>,
+    /// Insert new window before the target window (`-b` flag).
+    pub before: bool,
+    /// Insert new window after the target window (`-a` flag).
+    pub after: bool,
+    /// Select the new window immediately upon creation.
+    pub select: bool,
+}
+
+impl NewWindowOptions {
+    /// Sets the window name.
+    #[must_use]
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        return self;
+    }
+
+    /// Sets the working directory.
+    #[must_use]
+    pub fn dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.dir = Some(dir.into());
+        return self;
+    }
+
+    /// Sets the program to execute.
+    #[must_use]
+    pub fn program(mut self, prog: Program) -> Self {
+        self.program = Some(prog);
+        return self;
+    }
+}
+
+/// Options for splitting a pane via [`crate::handles::Pane::split`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SplitOptions {
+    /// Direction: Horizontal or Vertical.
+    pub direction: Direction,
+    /// Pane size (cells or percentage).
+    pub size: Option<SplitSize>,
+    /// Working directory for the new pane.
+    pub dir: Option<PathBuf>,
+    /// Initial program.
+    pub program: Option<Program>,
+    /// Environment variable overrides via execution wrapper.
+    pub env: Option<HashMap<String, String>>,
+    /// Native tmux environment variables (`-e KEY=VAL`).
+    pub tmux_env: Option<HashMap<String, String>>,
+    /// Whether the new pane gains focus immediately.
+    pub select: bool,
+    /// Place the new pane before (above/left of) the target pane (`-b` flag).
+    pub before: bool,
+    /// Full-window span split (`-f` flag).
+    pub full_span: bool,
+}
+
+impl SplitOptions {
+    /// Sets the split direction.
+    #[must_use]
+    pub const fn direction(mut self, dir: Direction) -> Self {
+        self.direction = dir;
+        return self;
+    }
+
+    /// Sets the pane size.
+    #[must_use]
+    pub const fn size(mut self, size: SplitSize) -> Self {
+        self.size = Some(size);
+        return self;
+    }
+
+    /// Sets the working directory.
+    #[must_use]
+    pub fn dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.dir = Some(dir.into());
+        return self;
+    }
+
+    /// Sets the program to run in the new pane.
+    #[must_use]
+    pub fn program(mut self, prog: Program) -> Self {
+        self.program = Some(prog);
+        return self;
+    }
+}
+
+/// Options for respawning a window or pane.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RespawnOptions {
+    /// Terminate any active process in the target before respawning (`-k` flag).
+    pub kill: bool,
+    /// Working directory for the respawned process.
+    pub dir: Option<PathBuf>,
+    /// Process to launch.
+    pub program: Option<Program>,
+    /// Environment variables for execution wrapper.
+    pub env: Option<HashMap<String, String>>,
+    /// Native tmux environment variables (`-e KEY=VAL`).
+    pub tmux_env: Option<HashMap<String, String>>,
+}
+
+/// Formats program arguments, directory, and environment into tmux command tokens.
+pub fn build_program_args(
+    dir: Option<&Path>,
+    env: Option<&HashMap<String, String>>,
+    tmux_env: Option<&HashMap<String, String>>,
+    program: Option<&Program>,
+) -> Result<Vec<String>> {
+    let mut args = Vec::new();
+
+    if let Some(d) = dir {
+        let path_str = d.to_string_lossy();
+        if !valid_string(&path_str) {
+            return Err(Error::InvalidArgument("directory contains NUL".to_string()));
+        }
+        args.push("-c".to_string());
+        args.push(literal_format(&path_str));
+    }
+
+    if let Some(tenv) = tmux_env {
+        let mut sorted: Vec<_> = tenv.iter().collect();
+        sorted.sort_by_key(|(k, _)| return *k);
+        for (k, v) in sorted {
+            if !valid_string(k) || !valid_string(v) || k.contains('=') {
+                return Err(Error::InvalidArgument(
+                    "invalid environment variable or value".to_string(),
+                ));
+            }
+            args.push("-e".to_string());
+            args.push(format!("{k}={v}"));
+        }
+    }
+
+    if let Some(prog) = program {
+        let prog_argv = prog.argv()?;
+        if let Some(penv) = env {
+            if !penv.is_empty() {
+                if matches!(prog, Program::Default) {
+                    return Err(Error::Unsupported(
+                        "Env requires explicit Exec or Shell Program".to_string(),
+                    ));
+                }
+                // Wrapper launcher
+                let mut env_args = Vec::new();
+                let mut sorted: Vec<_> = penv.iter().collect();
+                sorted.sort_by_key(|(k, _)| return *k);
+                for (k, v) in sorted {
+                    env_args.push(format!("{k}={v}"));
+                }
+                args.push("/bin/sh".to_string());
+                args.push("-c".to_string());
+                let launcher = r#"n=$1; shift; while [ "$n" -gt 0 ]; do export "$1" || exit; shift; n=$((n - 1)); done; exec "$@""#;
+                args.push(launcher.to_string());
+                args.push("rstmux-env".to_string());
+                args.push(env_args.len().to_string());
+                args.extend(env_args);
+                args.extend(prog_argv);
+                return Ok(args);
+            }
+        }
+        args.extend(prog_argv);
+    } else if let Some(penv) = env {
+        if !penv.is_empty() {
+            return Err(Error::Unsupported(
+                "Env requires explicit Exec or Shell Program".to_string(),
+            ));
+        }
+    }
+
+    return Ok(args);
+}

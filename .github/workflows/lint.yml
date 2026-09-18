@@ -1,0 +1,37 @@
+name: Lint
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTDOCFLAGS: "-D warnings"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-statement-spacing
+        run: |
+          cargo install cargo-dylint dylint-link --version '=6.0.4' --locked
+          cargo install --git https://github.com/zigai/rust-statement-spacing.git cargo-statement-spacing --tag v0.4.0 --locked
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Check statement spacing
+        run: cargo statement-spacing check
+      - name: Check all targets and features
+        run: cargo check --workspace --all-targets --all-features
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Build rustdoc
+        run: cargo doc --workspace --all-features --no-deps
