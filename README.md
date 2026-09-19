@@ -14,7 +14,7 @@ rstmux is a modern, idiomatic Rust library for controlling, inspecting, and auto
 - **Control mode streaming:** Connects via tmux control mode (`-C` / `-CC`) for push-based automation, command dispatch, and real-time event notifications without polling.
 - **Typed options:** Reads and sets native tmux options and custom `@user` options using native Rust types across server, session, window, and pane scopes.
 - **Environment discovery:** Detects the ambient session, window, and pane from `$TMUX` and `$TMUX_PANE`.
-- **Testing fixtures:** Launches isolated tmux daemons via [`TmuxTestServer`](testing::TmuxTestServer) with automatic RAII cleanup for reliable integration tests.
+- **Testing fixtures:** Launches isolated tmux daemons via [`TmuxTestServer`](#testing-fixtures-tmuxtestserver) with automatic RAII cleanup for reliable integration tests.
 
 ## Installation
 
@@ -28,13 +28,13 @@ Requires Rust 1.85+ (Edition 2024) and tmux 3.2+.
 
 ### Session, window, and pane automation
 
-```rust,no_run
-use rstmux::config::Config;
-use rstmux::create::{Direction, NewSessionOptions, NewWindowOptions, Program, SplitOptions, SplitSize};
-use rstmux::Server;
+```rust
+use rstmux::{
+    Config, Direction, NewSessionOptions, NewWindowOptions, Program, Server, SplitOptions, SplitSize,
+};
 
 fn main() -> rstmux::Result<()> {
-    let server = Server::new(Config::new().with_socket_name("dev"))?;
+    let server = Server::new(Config::new().socket_name("dev"))?;
 
     let session = server.new_session(NewSessionOptions::default().name("dev"))?;
     session.options().set_mouse(true)?;
@@ -42,10 +42,10 @@ fn main() -> rstmux::Result<()> {
     let link = session.new_window(
         NewWindowOptions::default()
             .name("editor")
-            .program(Program::exec("vim", &["main.rs"])),
+            .program(Program::exec("vim").arg("main.rs")?),
     )?;
 
-    let active_pane = link.window().active_pane()?;
+    let active_pane = link.window()?.active_pane()?;
     active_pane.split(
         SplitOptions::default()
             .direction(Direction::Horizontal)
@@ -58,23 +58,22 @@ fn main() -> rstmux::Result<()> {
 
 ### Real-time control mode streaming
 
-```rust,no_run
-use std::time::Duration;
-use rstmux::config::Config;
-use rstmux::control::{ControlOptions, EventOptions};
-use rstmux::create::NewSessionOptions;
-use rstmux::Server;
+Connect to a running server, using an existing session or creating one if absent:
+
+```rust
+use rstmux::{Config, ControlOptions, EventOptions, NewSessionOptions, Server};
 
 fn main() -> rstmux::Result<()> {
-    let server = Server::new(Config::new().with_socket_name("dev"))?;
-    let session = server
-        .find_session("dev")
-        .or_else(|_| server.new_session(NewSessionOptions::default().name("dev")))?;
+    let server = Server::new(Config::new().socket_name("dev"))?;
+    let session = match server.find_session("dev")? {
+        Some(session) => session,
+        None => server.new_session(NewSessionOptions::default().name("dev"))?,
+    };
 
     let conn = server.open_control(&session, ControlOptions::default())?;
     let stream = conn.events(EventOptions::default())?;
 
-    while let Some(event) = stream.next_event_timeout(Duration::from_secs(5))? {
+    for event in &stream {
         println!("Notification: %{}", event.raw_name());
     }
 
@@ -83,11 +82,23 @@ fn main() -> rstmux::Result<()> {
 }
 ```
 
+### Strongly-typed target identifiers
+
+```rust
+use rstmux::PaneId;
+
+fn main() -> rstmux::Result<()> {
+    let pane_id: PaneId = "%42".parse()?;
+    println!("Targeting pane: {pane_id}");
+
+    Ok(())
+}
+```
+
 ### Ambient environment discovery
 
-```rust,no_run
-use rstmux::current;
-use rstmux::error::Error;
+```rust
+use rstmux::{Error, current};
 
 fn main() -> rstmux::Result<()> {
     match current() {
@@ -111,7 +122,7 @@ fn main() -> rstmux::Result<()> {
 ### Testing fixtures (`TmuxTestServer`)
 
 ```rust
-use rstmux::testing::TmuxTestServer;
+use rstmux::TmuxTestServer;
 
 #[test]
 fn test_my_tmux_integration() {
@@ -127,7 +138,7 @@ fn test_my_tmux_integration() {
 
 ```sh
 # Run code check
-just check-code
+just check
 
 # Run Clippy with warnings treated as errors
 just lint
