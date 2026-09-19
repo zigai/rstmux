@@ -75,7 +75,7 @@ fn attach_pty_client(
 #[test]
 fn test_prepare_attach_default_args() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let mut prep = server
         .prepare_attach(sess.id(), AttachOptions::default())
@@ -106,7 +106,7 @@ fn test_prepare_attach_default_args() {
 #[test]
 fn test_prepare_attach_boolean_flags() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let opts = AttachOptions {
         read_only: true,
@@ -135,7 +135,7 @@ fn test_prepare_attach_boolean_flags() {
 #[test]
 fn test_prepare_attach_working_dir() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let dir = tempfile::tempdir().unwrap();
 
     let opts = AttachOptions {
@@ -159,7 +159,7 @@ fn test_prepare_attach_working_dir() {
 #[test]
 fn test_prepare_attach_working_dir_nul_rejected() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let opts = AttachOptions {
         dir: Some(PathBuf::from("/tmp/invalid\0path")),
@@ -175,7 +175,7 @@ fn test_prepare_attach_working_dir_nul_rejected() {
 #[test]
 fn test_prepare_attach_client_flags() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let opts = AttachOptions {
         flags: vec!["waitexit".to_string(), "readonly".to_string()],
@@ -198,7 +198,7 @@ fn test_prepare_attach_client_flags() {
 #[test]
 fn test_prepare_terminal_command() {
     let server = TmuxTestServer::new().unwrap();
-    let cmd = Command::new("new-window", &["-n", "prepared_win"]).unwrap();
+    let cmd = Command::with_args("new-window", &["-n", "prepared_win"]).unwrap();
 
     let mut prep = server.prepare_terminal(&cmd).unwrap();
     let args: Vec<String> = prep
@@ -281,7 +281,7 @@ fn test_run_root_shell_execution() {
 #[test]
 fn test_interactive_pty_attach_and_detach() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let (master, mut child, _out) = attach_pty_client(
         &server,
@@ -300,7 +300,7 @@ fn test_interactive_pty_attach_and_detach() {
     for _ in 0..50 {
         let clients = server.clients().unwrap();
         if let Some(c) = clients.first() {
-            attached_client = Some(c.handle(server.server().clone()));
+            attached_client = Some(c.handle(server.server().clone()).unwrap());
             break;
         }
         thread::sleep(Duration::from_millis(50));
@@ -334,7 +334,7 @@ fn test_interactive_pty_attach_and_detach() {
 #[test]
 fn test_interactive_pty_attach_read_only() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let (master, mut child, _out) = attach_pty_client(
         &server,
@@ -370,7 +370,7 @@ fn test_interactive_pty_attach_read_only() {
 #[test]
 fn test_interactive_pty_attach_working_dir() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let dir_str = dir.path().to_string_lossy().to_string();
 
@@ -398,8 +398,8 @@ fn test_interactive_pty_attach_working_dir() {
     assert!(attached, "client failed to attach");
 
     // Check session path via format
-    let cmd = Command::new("display-message", &["-p", "-F", "#{session_path}"]).unwrap();
-    let res = server.run(cmd).unwrap();
+    let cmd = Command::with_args("display-message", &["-p", "-F", "#{session_path}"]).unwrap();
+    let res = server.run(&cmd).unwrap();
     assert_eq!(res.stdout_string().unwrap().trim(), dir_str);
 
     drop(master);
@@ -412,7 +412,7 @@ fn test_interactive_pty_attach_working_dir() {
 #[test]
 fn test_interactive_pty_detach_others() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     // 1. Attach client 1
     let (master1, mut child1, _out1) = attach_pty_client(
@@ -480,7 +480,7 @@ fn test_interactive_pty_detach_others() {
 #[test]
 fn test_interactive_pty_resize_updates_geometry() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let (master, mut child, _out) = attach_pty_client(
         &server,
@@ -554,7 +554,7 @@ fn test_interactive_pty_resize_updates_geometry() {
 #[test]
 fn test_interactive_pty_master_hangup_teardown() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let pty_system = native_pty_system();
     let pair = pty_system

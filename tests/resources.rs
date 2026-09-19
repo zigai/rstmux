@@ -40,7 +40,7 @@ fn test_environment_global_set_get_list() {
 #[test]
 fn test_environment_session_isolation() {
     let server = TmuxTestServer::new().unwrap();
-    let sess1 = server.find_session("fixture").unwrap();
+    let sess1 = server.require_session("fixture").unwrap();
     let sess2 = server
         .new_session(NewSessionOptions::default().name("other_sess"))
         .unwrap();
@@ -76,7 +76,7 @@ fn test_environment_session_isolation() {
 #[test]
 fn test_environment_special_characters() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let local = sess.environment();
 
     let test_cases = [
@@ -103,7 +103,7 @@ fn test_environment_special_characters() {
 #[test]
 fn test_environment_hidden() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let local = sess.environment();
 
     local
@@ -122,7 +122,7 @@ fn test_environment_hidden() {
 #[test]
 fn test_environment_remove_vs_unset() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let global = server.global_environment();
     let local = sess.environment();
 
@@ -149,7 +149,7 @@ fn test_environment_remove_vs_unset() {
 #[test]
 fn test_environment_child_inheritance() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let global = server.global_environment();
     let local = sess.environment();
@@ -171,7 +171,7 @@ fn test_environment_child_inheritance() {
     sess.new_window(
         NewWindowOptions::default()
             .name("env_child_win")
-            .program(Program::exec("/bin/sh", &["-c", &script])),
+            .program(Program::exec_with_args("/bin/sh", &["-c", &script])),
     )
     .unwrap();
 
@@ -240,7 +240,7 @@ fn test_environment_invalid_names() {
 #[test]
 fn test_array_options_batch_updates() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let opts = sess.options();
 
     // Apply batch updates to command-alias array
@@ -291,7 +291,7 @@ fn test_concurrent_server_queries() {
     for i in 0..concurrency {
         let s = Arc::clone(&server_arc);
         let h = thread::spawn(move || {
-            let sess = s.find_session("fixture").unwrap();
+            let sess = s.require_session("fixture").unwrap();
             for _ in 0..5 {
                 let sessions = s.sessions().unwrap();
                 assert!(!sessions.is_empty());
@@ -329,13 +329,13 @@ fn test_concurrent_window_lifecycle() {
     for i in 0..concurrency {
         let s = Arc::clone(&server_arc);
         let h = thread::spawn(move || {
-            let sess = s.find_session("fixture").unwrap();
+            let sess = s.require_session("fixture").unwrap();
             let win_name = format!("scratch-conc-{i}");
 
             let link = sess
                 .new_window(NewWindowOptions::default().name(&win_name))
                 .unwrap();
-            let win = link.window();
+            let win = link.window().unwrap();
 
             let active_pane = win.active_pane().unwrap();
             let _ = active_pane.id();

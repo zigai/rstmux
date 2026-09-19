@@ -66,8 +66,8 @@ fn test_source_file_and_source_text() {
 fn test_if_format() {
     let server = TmuxTestServer::new().unwrap();
 
-    let then_cmd = Command::new("set-option", &["-g", "@if_result", "then"]).unwrap();
-    let else_cmd = Command::new("set-option", &["-g", "@if_result", "else"]).unwrap();
+    let then_cmd = Command::with_args("set-option", &["-g", "@if_result", "then"]).unwrap();
+    let else_cmd = Command::with_args("set-option", &["-g", "@if_result", "else"]).unwrap();
 
     // Condition is true (non-zero / non-empty)
     server.if_format("1", &then_cmd, Some(&else_cmd)).unwrap();

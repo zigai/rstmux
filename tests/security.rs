@@ -34,7 +34,7 @@ fn test_security_format_injection_in_names() {
         .new_window(NewWindowOptions::default().name(&win_name))
         .unwrap();
 
-    let observed_win_name = link.window().name().unwrap();
+    let observed_win_name = link.window().unwrap().name().unwrap();
     assert_eq!(
         observed_win_name, win_name,
         "window name must remain literal"
@@ -49,7 +49,7 @@ fn test_security_format_injection_in_names() {
 #[test]
 fn test_security_user_option_command_injection() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let opts = sess.options();
 
     let temp = TempDir::new().unwrap();
@@ -103,22 +103,12 @@ fn test_security_socket_path_traversal_rejection() {
     // Slashes and relative path traversal in named sockets must be rejected
     assert!(
         Config::new()
-            .with_socket_name("../evil_socket")
+            .socket_name("../evil_socket")
             .validate()
             .is_err()
     );
-    assert!(
-        Config::new()
-            .with_socket_name("foo/bar")
-            .validate()
-            .is_err()
-    );
-    assert!(Config::new().with_socket_name(".").validate().is_err());
-    assert!(Config::new().with_socket_name("..").validate().is_err());
-    assert!(
-        Config::new()
-            .with_socket_name("foo\0bar")
-            .validate()
-            .is_err()
-    );
+    assert!(Config::new().socket_name("foo/bar").validate().is_err());
+    assert!(Config::new().socket_name(".").validate().is_err());
+    assert!(Config::new().socket_name("..").validate().is_err());
+    assert!(Config::new().socket_name("foo\0bar").validate().is_err());
 }

@@ -5,9 +5,9 @@ use std::time::{Duration, SystemTime};
 
 use rstmux::control::codec::{ControlFrame, parse_control_line};
 use rstmux::control::events::Event;
-use rstmux::control::{ControlOptions, EventOptions};
+use rstmux::control::{ControlOptions, EventOptions, RecvTimeoutError};
 use rstmux::error::Error;
-use rstmux::handles::{ClientName, PaneID, SessionID, WindowID};
+use rstmux::handles::{ClientName, PaneId, SessionId, WindowId};
 use rstmux::layout::Layout;
 use rstmux::testing::TmuxTestServer;
 
@@ -59,7 +59,7 @@ fn test_decode_client_events() {
             ..
         } => {
             assert_eq!(client, ClientName::new("/dev/pts/2").unwrap());
-            assert_eq!(session_id, SessionID::new("$1").unwrap());
+            assert_eq!(session_id, SessionId::new("$1").unwrap());
             assert_eq!(name, "my-session");
         }
         other => panic!("expected ClientSessionChanged, got {other:?}"),
@@ -103,7 +103,7 @@ fn test_decode_pause_and_continue_events() {
     assert_eq!(ev1.raw_name(), "pause");
     match ev1 {
         Event::Pause { pane_id, .. } => {
-            assert_eq!(pane_id, PaneID::new("%4").unwrap());
+            assert_eq!(pane_id, PaneId::new("%4").unwrap());
         }
         other => panic!("expected Pause, got {other:?}"),
     }
@@ -114,7 +114,7 @@ fn test_decode_pause_and_continue_events() {
     assert_eq!(ev2.raw_name(), "continue");
     match ev2 {
         Event::Continue { pane_id, .. } => {
-            assert_eq!(pane_id, PaneID::new("%7").unwrap());
+            assert_eq!(pane_id, PaneId::new("%7").unwrap());
         }
         other => panic!("expected Continue, got {other:?}"),
     }
@@ -162,7 +162,7 @@ fn test_decode_extended_output_events() {
             data,
             ..
         } => {
-            assert_eq!(pane_id, PaneID::new("%1").unwrap());
+            assert_eq!(pane_id, PaneId::new("%1").unwrap());
             assert_eq!(age_ms, Some(1250));
             assert_eq!(data, b"hello\nworld");
         }
@@ -180,7 +180,7 @@ fn test_decode_extended_output_events() {
             data,
             ..
         } => {
-            assert_eq!(pane_id, PaneID::new("%2").unwrap());
+            assert_eq!(pane_id, PaneId::new("%2").unwrap());
             assert_eq!(age_ms, None);
             assert!(data.is_empty());
         }
@@ -206,7 +206,7 @@ fn test_decode_layout_change_events() {
             flags,
             ..
         } => {
-            assert_eq!(window_id, WindowID::new("@1").unwrap());
+            assert_eq!(window_id, WindowId::new("@1").unwrap());
             assert_eq!(layout, Layout::new(LAYOUT_STR).unwrap());
             assert_eq!(visible_layout, Some(Layout::new(LAYOUT_STR).unwrap()));
             assert_eq!(flags, "*Z");
@@ -226,7 +226,7 @@ fn test_decode_layout_change_events() {
             flags,
             ..
         } => {
-            assert_eq!(window_id, WindowID::new("@2").unwrap());
+            assert_eq!(window_id, WindowId::new("@2").unwrap());
             assert_eq!(layout, Layout::new(LAYOUT_STR).unwrap());
             assert_eq!(visible_layout, None);
             assert!(flags.is_empty());
@@ -245,7 +245,7 @@ fn test_decode_output_event_variants() {
     assert_eq!(ev1.raw_name(), "output");
     match ev1 {
         Event::Output { pane_id, data, .. } => {
-            assert_eq!(pane_id, PaneID::new("%0").unwrap());
+            assert_eq!(pane_id, PaneId::new("%0").unwrap());
             assert_eq!(data, b"hello\nworld");
         }
         other => panic!("expected Output, got {other:?}"),
@@ -256,7 +256,7 @@ fn test_decode_output_event_variants() {
     let ev2 = decode_event(line2).unwrap();
     match ev2 {
         Event::Output { pane_id, data, .. } => {
-            assert_eq!(pane_id, PaneID::new("%7").unwrap());
+            assert_eq!(pane_id, PaneId::new("%7").unwrap());
             assert_eq!(data, vec![b'a', 0, 255]);
         }
         other => panic!("expected Output, got {other:?}"),
@@ -267,7 +267,7 @@ fn test_decode_output_event_variants() {
     let ev3 = decode_event(line3).unwrap();
     match ev3 {
         Event::Output { pane_id, data, .. } => {
-            assert_eq!(pane_id, PaneID::new("%1").unwrap());
+            assert_eq!(pane_id, PaneId::new("%1").unwrap());
             assert!(data.is_empty());
         }
         other => panic!("expected Output, got {other:?}"),
@@ -282,7 +282,7 @@ fn test_decode_pane_mode_changed_event() {
     assert_eq!(ev.raw_name(), "pane-mode-changed");
     match ev {
         Event::PaneModeChanged { pane_id, .. } => {
-            assert_eq!(pane_id, PaneID::new("%5").unwrap());
+            assert_eq!(pane_id, PaneId::new("%5").unwrap());
         }
         other => panic!("expected PaneModeChanged, got {other:?}"),
     }
@@ -326,7 +326,7 @@ fn test_decode_session_changed_and_window_changed_events() {
         Event::SessionChanged {
             session_id, name, ..
         } => {
-            assert_eq!(session_id, SessionID::new("$0").unwrap());
+            assert_eq!(session_id, SessionId::new("$0").unwrap());
             assert_eq!(name, "s1");
         }
         other => panic!("expected SessionChanged, got {other:?}"),
@@ -342,8 +342,8 @@ fn test_decode_session_changed_and_window_changed_events() {
             window_id,
             ..
         } => {
-            assert_eq!(session_id, SessionID::new("$1").unwrap());
-            assert_eq!(window_id, WindowID::new("@3").unwrap());
+            assert_eq!(session_id, SessionId::new("$1").unwrap());
+            assert_eq!(window_id, WindowId::new("@3").unwrap());
         }
         other => panic!("expected SessionWindowChanged, got {other:?}"),
     }
@@ -403,9 +403,9 @@ fn test_decode_subscription_changed_events() {
             ..
         } => {
             assert_eq!(name, "mysub");
-            assert_eq!(session_id, Some(SessionID::new("$1").unwrap()));
-            assert_eq!(window_id, Some(WindowID::new("@2").unwrap()));
-            assert_eq!(pane_id, Some(PaneID::new("%4").unwrap()));
+            assert_eq!(session_id, Some(SessionId::new("$1").unwrap()));
+            assert_eq!(window_id, Some(WindowId::new("@2").unwrap()));
+            assert_eq!(pane_id, Some(PaneId::new("%4").unwrap()));
             assert_eq!(value, "hello");
         }
         other => panic!("expected SubscriptionChanged, got {other:?}"),
@@ -425,7 +425,7 @@ fn test_decode_subscription_changed_events() {
             ..
         } => {
             assert_eq!(name, "sess_sub");
-            assert_eq!(session_id, Some(SessionID::new("$1").unwrap()));
+            assert_eq!(session_id, Some(SessionId::new("$1").unwrap()));
             assert_eq!(window_id, None);
             assert_eq!(pane_id, None);
             assert_eq!(value, "sess_val");
@@ -444,7 +444,7 @@ fn test_decode_unlinked_window_events() {
     assert_eq!(ev1.raw_name(), "unlinked-window-add");
     match ev1 {
         Event::UnlinkedWindowAdd { window_id, .. } => {
-            assert_eq!(window_id, WindowID::new("@5").unwrap());
+            assert_eq!(window_id, WindowId::new("@5").unwrap());
         }
         other => panic!("expected UnlinkedWindowAdd, got {other:?}"),
     }
@@ -455,7 +455,7 @@ fn test_decode_unlinked_window_events() {
     assert_eq!(ev2.raw_name(), "unlinked-window-close");
     match ev2 {
         Event::UnlinkedWindowClose { window_id, .. } => {
-            assert_eq!(window_id, WindowID::new("@6").unwrap());
+            assert_eq!(window_id, WindowId::new("@6").unwrap());
         }
         other => panic!("expected UnlinkedWindowClose, got {other:?}"),
     }
@@ -466,7 +466,7 @@ fn test_decode_unlinked_window_events() {
     assert_eq!(ev3.raw_name(), "unlinked-window-renamed");
     match ev3 {
         Event::UnlinkedWindowRenamed { window_id, .. } => {
-            assert_eq!(window_id, WindowID::new("@7").unwrap());
+            assert_eq!(window_id, WindowId::new("@7").unwrap());
         }
         other => panic!("expected UnlinkedWindowRenamed, got {other:?}"),
     }
@@ -482,7 +482,7 @@ fn test_decode_window_lifecycle_events() {
     assert_eq!(ev1.raw_name(), "window-add");
     match ev1 {
         Event::WindowAdd { window_id, .. } => {
-            assert_eq!(window_id, WindowID::new("@3").unwrap());
+            assert_eq!(window_id, WindowId::new("@3").unwrap());
         }
         other => panic!("expected WindowAdd, got {other:?}"),
     }
@@ -493,7 +493,7 @@ fn test_decode_window_lifecycle_events() {
     assert_eq!(ev2.raw_name(), "window-close");
     match ev2 {
         Event::WindowClose { window_id, .. } => {
-            assert_eq!(window_id, WindowID::new("@3").unwrap());
+            assert_eq!(window_id, WindowId::new("@3").unwrap());
         }
         other => panic!("expected WindowClose, got {other:?}"),
     }
@@ -506,8 +506,8 @@ fn test_decode_window_lifecycle_events() {
         Event::WindowPaneChanged {
             window_id, pane_id, ..
         } => {
-            assert_eq!(window_id, WindowID::new("@3").unwrap());
-            assert_eq!(pane_id, PaneID::new("%7").unwrap());
+            assert_eq!(window_id, WindowId::new("@3").unwrap());
+            assert_eq!(pane_id, PaneId::new("%7").unwrap());
         }
         other => panic!("expected WindowPaneChanged, got {other:?}"),
     }
@@ -520,7 +520,7 @@ fn test_decode_window_lifecycle_events() {
         Event::WindowRenamed {
             window_id, name, ..
         } => {
-            assert_eq!(window_id, WindowID::new("@2").unwrap());
+            assert_eq!(window_id, WindowId::new("@2").unwrap());
             assert_eq!(name, "new-name");
         }
         other => panic!("expected WindowRenamed, got {other:?}"),
@@ -554,7 +554,7 @@ fn test_decode_event_crlf_normalization() {
         Event::SessionChanged {
             session_id, name, ..
         } => {
-            assert_eq!(session_id, SessionID::new("$0").unwrap());
+            assert_eq!(session_id, SessionId::new("$0").unwrap());
             assert_eq!(name, "s1");
         }
         other => panic!("expected SessionChanged, got {other:?}"),
@@ -637,18 +637,18 @@ fn test_decode_event_error_cases() {
 #[test]
 fn test_event_stream_channel_operations() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
 
     let stream = conn.events(EventOptions::default()).unwrap();
 
-    // With no events pending, next_event_timeout returns Ok(None) on timeout
-    let timed_out = stream
-        .next_event_timeout(Duration::from_millis(50))
-        .unwrap();
-    assert!(timed_out.is_none());
+    // With no events pending, recv_timeout returns Err(RecvTimeoutError::Timeout) on timeout
+    assert_eq!(
+        stream.recv_timeout(Duration::from_millis(50)),
+        Err(RecvTimeoutError::Timeout)
+    );
 
     // Trigger an event: rename session
     sess.rename("stream-test-sess").unwrap();
@@ -656,7 +656,7 @@ fn test_event_stream_channel_operations() {
     // Read with timeout should receive the event
     let mut received_event = false;
     for _ in 0..20 {
-        if let Ok(Some(ev)) = stream.next_event_timeout(Duration::from_millis(100)) {
+        if let Ok(ev) = stream.recv_timeout(Duration::from_millis(100)) {
             if matches!(
                 ev,
                 Event::SessionRenamed { .. } | Event::SessionChanged { .. }

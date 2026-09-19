@@ -7,23 +7,99 @@ use std::time::{Duration, Instant};
 use rustix::process::{Pid, Signal, kill_process};
 
 use rstmux::command::Command;
-use rstmux::control::{ControlOptions, Event, EventOptions};
+use rstmux::control::{
+    ControlOptions, Event, EventOptions, EventStream, RecvError, RecvTimeoutError,
+};
 use rstmux::create::NewSessionOptions;
 use rstmux::error::Error;
 use rstmux::testing::TmuxTestServer;
+
+fn assert_event_stream_disconnected(stream: &EventStream) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let error = loop {
+        match stream.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(_) => assert!(Instant::now() < deadline, "event stream never disconnected"),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(
+        error,
+        RecvTimeoutError::Disconnected,
+        "closed connection left event stream open"
+    );
+    assert_eq!(stream.recv(), Err(RecvError));
+    assert!(stream.iter().next().is_none());
+    assert!(stream.clone().into_iter().next().is_none());
+}
+
+/// Closing disconnects all subscriptions while connection handles remain alive.
+#[test]
+fn test_control_fault_close_disconnects_event_streams() {
+    let server = TmuxTestServer::new().unwrap();
+    let session = server.require_session("fixture").unwrap();
+    let conn = server
+        .open_control(&session, ControlOptions::default())
+        .unwrap();
+    let conn_clone = conn.clone();
+    let stream = conn.events(EventOptions::default()).unwrap();
+    let other_stream = conn.events(EventOptions::default()).unwrap();
+
+    conn.close().unwrap();
+
+    assert_event_stream_disconnected(&stream);
+    assert_event_stream_disconnected(&other_stream);
+    assert!(conn.is_closed());
+    assert!(conn_clone.is_closed());
+}
+
+#[test]
+fn test_control_fault_last_connection_drop_cleans_up_client() {
+    let server = TmuxTestServer::new().unwrap();
+    let session = server.require_session("fixture").unwrap();
+    let conn = server
+        .open_control(&session, ControlOptions::default())
+        .unwrap();
+    let remaining = conn.clone();
+    let stream = conn.events(EventOptions::default()).unwrap();
+    drop(conn);
+    let command = Command::with_args("display-message", &["-p", "still connected"]).unwrap();
+    assert_eq!(
+        remaining
+            .send_command(&command)
+            .unwrap()
+            .stdout_str()
+            .unwrap(),
+        "still connected\n"
+    );
+    drop(remaining);
+    assert_event_stream_disconnected(&stream);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while server
+        .clients()
+        .unwrap()
+        .iter()
+        .any(|client| return client.control)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "last connection drop left a control client attached"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
 
 /// Verifies invalid command over control wire returns CommandFailed with stderr and leaves wire usable.
 #[test]
 fn test_control_fault_command_failure() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
 
     // 1. Dispatch an invalid command
-    let bogus_cmd = Command::new("nonexistent-bogus-command-12345", &[] as &[&str]).unwrap();
+    let bogus_cmd = Command::new("nonexistent-bogus-command-12345").unwrap();
     let res = conn.send_command(&bogus_cmd);
 
     assert!(res.is_err(), "expected command to fail");
@@ -41,7 +117,7 @@ fn test_control_fault_command_failure() {
     }
 
     // 2. Subsequent valid command must succeed normally
-    let valid_cmd = Command::new("display-message", &["-p", "fault_recovery_ok"]).unwrap();
+    let valid_cmd = Command::with_args("display-message", &["-p", "fault_recovery_ok"]).unwrap();
     let ok_res = conn.send_command(&valid_cmd).unwrap();
     assert_eq!(ok_res.stdout_string().unwrap().trim(), "fault_recovery_ok");
 
@@ -53,7 +129,7 @@ fn test_control_fault_command_failure() {
 #[test]
 fn test_control_fault_concurrent_command_rejection() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
@@ -71,12 +147,14 @@ fn test_control_fault_concurrent_command_rejection() {
         let c2 = Arc::clone(&conn2);
 
         let h1 = thread::spawn(move || {
-            let cmd = Command::new("display-message", &["-p", &format!("msg_1_{i}")]).unwrap();
+            let cmd =
+                Command::with_args("display-message", &["-p", &format!("msg_1_{i}")]).unwrap();
             return c1.send_command(&cmd);
         });
 
         let h2 = thread::spawn(move || {
-            let cmd = Command::new("display-message", &["-p", &format!("msg_2_{i}")]).unwrap();
+            let cmd =
+                Command::with_args("display-message", &["-p", &format!("msg_2_{i}")]).unwrap();
             return c2.send_command(&cmd);
         });
 
@@ -92,7 +170,7 @@ fn test_control_fault_concurrent_command_rejection() {
     }
 
     // Either a collision occurred or both succeeded sequentially without wire corruption
-    let valid_cmd = Command::new("display-message", &["-p", "wire_still_healthy"]).unwrap();
+    let valid_cmd = Command::with_args("display-message", &["-p", "wire_still_healthy"]).unwrap();
     let res = conn_arc.send_command(&valid_cmd).unwrap();
     assert_eq!(res.stdout_string().unwrap().trim(), "wire_still_healthy");
 
@@ -125,8 +203,7 @@ fn test_control_fault_unsolicited_exit_on_kill_session() {
             saw_exit = true;
             break;
         }
-        if let Ok(Some(Event::Exit { .. })) = stream.next_event_timeout(Duration::from_millis(100))
-        {
+        if let Ok(Event::Exit { .. }) = stream.recv_timeout(Duration::from_millis(100)) {
             saw_exit = true;
             break;
         }
@@ -134,9 +211,10 @@ fn test_control_fault_unsolicited_exit_on_kill_session() {
     }
 
     assert!(saw_exit, "connection failed to notice unsolicited exit");
+    assert_event_stream_disconnected(&stream);
 
     // Subsequent command must return Closed error
-    let cmd = Command::new("display-message", &["-p", "should_fail"]).unwrap();
+    let cmd = Command::with_args("display-message", &["-p", "should_fail"]).unwrap();
     let res = conn.send_command(&cmd);
     assert!(
         matches!(res, Err(Error::Closed)),
@@ -149,7 +227,7 @@ fn test_control_fault_unsolicited_exit_on_kill_session() {
 #[test]
 fn test_control_fault_closed_connection_rejects_commands() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
@@ -158,7 +236,7 @@ fn test_control_fault_closed_connection_rejects_commands() {
     conn.close().unwrap();
     assert!(conn.is_closed());
 
-    let cmd = Command::new("display-message", &["-p", "test_closed"]).unwrap();
+    let cmd = Command::with_args("display-message", &["-p", "test_closed"]).unwrap();
     let res = conn.send_command(&cmd);
     assert!(matches!(res, Err(Error::Closed)));
     return;
@@ -168,7 +246,7 @@ fn test_control_fault_closed_connection_rejects_commands() {
 #[test]
 fn test_control_fault_closed_connection_rejects_events() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
@@ -186,7 +264,7 @@ fn test_control_fault_closed_connection_rejects_events() {
 #[test]
 fn test_control_fault_idempotent_close() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
@@ -203,11 +281,12 @@ fn test_control_fault_idempotent_close() {
 #[test]
 fn test_control_fault_kill_child_process() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
+    let stream = conn.events(EventOptions::default()).unwrap();
 
     // Obtain child PID
     let clients = server.clients().unwrap();
@@ -241,8 +320,9 @@ fn test_control_fault_kill_child_process() {
         closed,
         "connection failed to mark itself closed after child was killed"
     );
+    assert_event_stream_disconnected(&stream);
 
-    let cmd = Command::new("display-message", &["-p", "test_dead_proc"]).unwrap();
+    let cmd = Command::with_args("display-message", &["-p", "test_dead_proc"]).unwrap();
     let res = conn.send_command(&cmd);
     assert!(matches!(res, Err(Error::Closed)));
     return;
@@ -252,7 +332,7 @@ fn test_control_fault_kill_child_process() {
 #[test]
 fn test_control_fault_server_survives_control_client_death() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let _conn = server
         .open_control(&sess, ControlOptions::default())
@@ -286,7 +366,7 @@ fn test_control_fault_server_survives_control_client_death() {
         .unwrap();
     assert!(!conn2.is_closed());
 
-    let cmd = Command::new("display-message", &["-p", "server_alive"]).unwrap();
+    let cmd = Command::with_args("display-message", &["-p", "server_alive"]).unwrap();
     let res = conn2.send_command(&cmd).unwrap();
     assert_eq!(res.stdout_string().unwrap().trim(), "server_alive");
 
@@ -294,11 +374,11 @@ fn test_control_fault_server_survives_control_client_death() {
     return;
 }
 
-/// Verifies next_event_timeout returns Ok(None) on an idle connection without error.
+/// Verifies recv_timeout returns Err(RecvTimeoutError::Timeout) on an idle connection without error.
 #[test]
 fn test_control_fault_event_stream_timeout_on_idle() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
@@ -306,12 +386,10 @@ fn test_control_fault_event_stream_timeout_on_idle() {
     let stream = conn.events(EventOptions::default()).unwrap();
 
     let start = Instant::now();
-    let ev = stream
-        .next_event_timeout(Duration::from_millis(100))
-        .unwrap();
+    let ev = stream.recv_timeout(Duration::from_millis(100));
     let elapsed = start.elapsed();
 
-    assert!(ev.is_none(), "expected no event on idle connection");
+    assert_eq!(ev, Err(RecvTimeoutError::Timeout));
     assert!(elapsed >= Duration::from_millis(80));
 
     conn.close().unwrap();
@@ -322,14 +400,14 @@ fn test_control_fault_event_stream_timeout_on_idle() {
 #[test]
 fn test_control_fault_detach_client_exit() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
 
     // Detach client over wire
-    let cmd = Command::new("detach-client", &[] as &[&str]).unwrap();
+    let cmd = Command::new("detach-client").unwrap();
     let _ = conn.send_command(&cmd);
 
     // Await connection closed
@@ -350,7 +428,7 @@ fn test_control_fault_detach_client_exit() {
 /// Verifies Command::new with empty name returns InvalidArgument error before dispatch.
 #[test]
 fn test_control_fault_invalid_command_empty() {
-    let res = Command::new("", &[] as &[&str]);
+    let res = Command::new("");
     assert!(matches!(res, Err(Error::InvalidArgument(_))));
     return;
 }

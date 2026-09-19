@@ -14,13 +14,13 @@ use rstmux::testing::TmuxTestServer;
 #[test]
 fn test_hook_execution_order_append() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
-    let cmd1 = Command::new("set-option", &["@step1", "first"]).unwrap();
-    let seq1 = CommandSequence::new(vec![cmd1]).unwrap();
+    let cmd1 = Command::with_args("set-option", &["@step1", "first"]).unwrap();
+    let seq1 = CommandSequence::new(vec![cmd1]);
 
-    let cmd2 = Command::new("set-option", &["@step2", "second"]).unwrap();
-    let seq2 = CommandSequence::new(vec![cmd2]).unwrap();
+    let cmd2 = Command::with_args("set-option", &["@step2", "second"]).unwrap();
+    let seq2 = CommandSequence::new(vec![cmd2]);
 
     // Set initial hook
     sess.hooks().set("session-created", &seq1).unwrap();
@@ -46,16 +46,16 @@ fn test_hook_execution_order_append() {
 #[test]
 fn test_hook_set_replaces_appended_commands() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
-    let cmd1 = Command::new("set-option", &["@replace_test", "step1"]).unwrap();
-    let seq1 = CommandSequence::new(vec![cmd1]).unwrap();
+    let cmd1 = Command::with_args("set-option", &["@replace_test", "step1"]).unwrap();
+    let seq1 = CommandSequence::new(vec![cmd1]);
 
-    let cmd2 = Command::new("set-option", &["@replace_test", "step2"]).unwrap();
-    let seq2 = CommandSequence::new(vec![cmd2]).unwrap();
+    let cmd2 = Command::with_args("set-option", &["@replace_test", "step2"]).unwrap();
+    let seq2 = CommandSequence::new(vec![cmd2]);
 
-    let cmd3 = Command::new("set-option", &["@replace_test", "replaced"]).unwrap();
-    let seq3 = CommandSequence::new(vec![cmd3]).unwrap();
+    let cmd3 = Command::with_args("set-option", &["@replace_test", "replaced"]).unwrap();
+    let seq3 = CommandSequence::new(vec![cmd3]);
 
     // Set and append
     sess.hooks().set("pane-died", &seq1).unwrap();
@@ -77,10 +77,10 @@ fn test_hook_set_replaces_appended_commands() {
 #[test]
 fn test_hook_execution_after_new_window() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
-    let cmd = Command::new("set-option", &["@after_win_hook", "triggered"]).unwrap();
-    let seq = CommandSequence::new(vec![cmd]).unwrap();
+    let cmd = Command::with_args("set-option", &["@after_win_hook", "triggered"]).unwrap();
+    let seq = CommandSequence::new(vec![cmd]);
 
     // Register after-new-window hook in session scope
     sess.hooks().set("after-new-window", &seq).unwrap();
@@ -90,7 +90,7 @@ fn test_hook_execution_after_new_window() {
         .new_window(
             NewWindowOptions::default()
                 .name("hook-trigger-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
@@ -107,8 +107,8 @@ fn test_hook_execution_after_new_window() {
 fn test_hook_execution_session_created() {
     let server = TmuxTestServer::new().unwrap();
 
-    let cmd = Command::new("set-option", &["-g", "@g_sess_created_ran", "done"]).unwrap();
-    let seq = CommandSequence::new(vec![cmd]).unwrap();
+    let cmd = Command::with_args("set-option", &["-g", "@g_sess_created_ran", "done"]).unwrap();
+    let seq = CommandSequence::new(vec![cmd]);
 
     // Register global session-created hook
     server.global_hooks().set("session-created", &seq).unwrap();
@@ -118,7 +118,7 @@ fn test_hook_execution_session_created() {
         .new_session(
             NewSessionOptions::default()
                 .name("sess-trigger-hook")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
@@ -136,10 +136,10 @@ fn test_hook_execution_session_created() {
 #[test]
 fn test_hook_run_immediate() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
-    let cmd = Command::new("set-option", &["@run_now_ran", "immediate"]).unwrap();
-    let seq = CommandSequence::new(vec![cmd]).unwrap();
+    let cmd = Command::with_args("set-option", &["@run_now_ran", "immediate"]).unwrap();
+    let seq = CommandSequence::new(vec![cmd]);
 
     sess.hooks().set("client-attached", &seq).unwrap();
 
@@ -158,10 +158,10 @@ fn test_hook_run_immediate() {
 #[test]
 fn test_hook_unset_lifecycle() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
-    let cmd = Command::new("set-option", &["@lifecycle", "ok"]).unwrap();
-    let seq = CommandSequence::new(vec![cmd]).unwrap();
+    let cmd = Command::with_args("set-option", &["@lifecycle", "ok"]).unwrap();
+    let seq = CommandSequence::new(vec![cmd]);
 
     // Set hook
     sess.hooks().set("session-closed", &seq).unwrap();
@@ -186,17 +186,19 @@ fn test_hook_unset_lifecycle() {
 #[test]
 fn test_window_scoped_hook_execution() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
 
-    let cmd = Command::new("set-option", &["-w", "@win_hook_ran", "yes"]).unwrap();
-    let seq = CommandSequence::new(vec![cmd]).unwrap();
+    let cmd = Command::with_args("set-option", &["-w", "@win_hook_ran", "yes"]).unwrap();
+    let seq = CommandSequence::new(vec![cmd]);
 
     // Set window hook
     win.hooks().set("pane-died", &seq).unwrap();
@@ -218,18 +220,20 @@ fn test_window_scoped_hook_execution() {
 #[test]
 fn test_pane_scoped_hook_execution() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
     let pane = win.active_pane().unwrap();
 
-    let cmd = Command::new("set-option", &["-p", "@pane_hook_ran", "yes"]).unwrap();
-    let seq = CommandSequence::new(vec![cmd]).unwrap();
+    let cmd = Command::with_args("set-option", &["-p", "@pane_hook_ran", "yes"]).unwrap();
+    let seq = CommandSequence::new(vec![cmd]);
 
     // Set pane hook
     pane.hooks().set("pane-exited", &seq).unwrap();
@@ -257,8 +261,8 @@ fn test_key_binding_repeat_flag() {
     let server = TmuxTestServer::new().unwrap();
 
     let key = Key::new("F10").unwrap();
-    let cmd = Command::new("display-message", &["repeat key pressed"]).unwrap();
-    let seq = CommandSequence::new(vec![cmd]).unwrap();
+    let cmd = Command::with_args("display-message", &["repeat key pressed"]).unwrap();
+    let seq = CommandSequence::new(vec![cmd]);
 
     // Bind with repeat: true
     server.bind(&key, &seq, Some("prefix"), true, None).unwrap();
@@ -273,8 +277,8 @@ fn test_key_binding_with_documentation_note() {
     let server = TmuxTestServer::new().unwrap();
 
     let key = Key::new("F11").unwrap();
-    let cmd = Command::new("display-message", &["note key pressed"]).unwrap();
-    let seq = CommandSequence::new(vec![cmd]).unwrap();
+    let cmd = Command::with_args("display-message", &["note key pressed"]).unwrap();
+    let seq = CommandSequence::new(vec![cmd]);
 
     // Bind with documentation note
     server
@@ -299,8 +303,8 @@ fn test_key_binding_custom_table() {
     let key_x = Key::new("C-x").unwrap();
     let key_y = Key::new("C-y").unwrap();
 
-    let cmd = Command::new("display-message", &["custom table command"]).unwrap();
-    let seq = CommandSequence::new(vec![cmd]).unwrap();
+    let cmd = Command::with_args("display-message", &["custom table command"]).unwrap();
+    let seq = CommandSequence::new(vec![cmd]);
 
     // Bind keys into custom table
     server
@@ -320,9 +324,9 @@ fn test_key_binding_custom_table() {
 fn test_key_binding_multicommand_sequence() {
     let server = TmuxTestServer::new().unwrap();
 
-    let c1 = Command::new("display-message", &["first message"]).unwrap();
-    let c2 = Command::new("display-message", &["second message"]).unwrap();
-    let seq = CommandSequence::new(vec![c1, c2]).unwrap();
+    let c1 = Command::with_args("display-message", &["first message"]).unwrap();
+    let c2 = Command::with_args("display-message", &["second message"]).unwrap();
+    let seq = CommandSequence::new(vec![c1, c2]);
 
     let key = Key::new("F12").unwrap();
 
@@ -338,8 +342,8 @@ fn test_key_binding_multicommand_sequence() {
 fn test_key_binding_mouse_and_function_keys() {
     let server = TmuxTestServer::new().unwrap();
 
-    let cmd = Command::new("display-message", &["event received"]).unwrap();
-    let seq = CommandSequence::new(vec![cmd]).unwrap();
+    let cmd = Command::with_args("display-message", &["event received"]).unwrap();
+    let seq = CommandSequence::new(vec![cmd]);
 
     // MouseDown1Pane key
     let mouse_key = Key::new("MouseDown1Pane").unwrap();
@@ -403,11 +407,11 @@ fn test_key_validation_edge_cases() {
 #[test]
 fn test_hook_payload_preserves_special_characters() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let complex_val = "literal ; #{pane_id} $() 'quoted'";
-    let cmd = Command::new("set-option", &["@complex_probe", complex_val]).unwrap();
-    let seq = CommandSequence::new(vec![cmd]).unwrap();
+    let cmd = Command::with_args("set-option", &["@complex_probe", complex_val]).unwrap();
+    let seq = CommandSequence::new(vec![cmd]);
 
     sess.hooks().set("after-new-window", &seq).unwrap();
 
@@ -427,8 +431,8 @@ fn test_hook_payload_preserves_special_characters() {
 fn test_global_hooks_lifecycle() {
     let server = TmuxTestServer::new().unwrap();
 
-    let cmd = Command::new("set-option", &["-g", "@g_probe_hook", "ran"]).unwrap();
-    let seq = CommandSequence::new(vec![cmd]).unwrap();
+    let cmd = Command::with_args("set-option", &["-g", "@g_probe_hook", "ran"]).unwrap();
+    let seq = CommandSequence::new(vec![cmd]);
 
     let hooks = server.global_hooks();
 

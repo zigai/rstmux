@@ -19,10 +19,14 @@ use rstmux::testing::TmuxTestServer;
 #[test]
 fn test_directional_splits_horizontal_vertical() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let windows = sess.windows().unwrap();
     let active_link = windows.iter().find(|w| return w.active).unwrap();
-    let win = active_link.handle(server.server().clone()).window();
+    let win = active_link
+        .handle(server.server().clone())
+        .unwrap()
+        .window()
+        .unwrap();
 
     let initial_pane = win.active_pane().unwrap();
 
@@ -31,7 +35,7 @@ fn test_directional_splits_horizontal_vertical() {
         .split(
             SplitOptions::default()
                 .direction(Direction::Horizontal)
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
@@ -44,7 +48,7 @@ fn test_directional_splits_horizontal_vertical() {
         .split(
             SplitOptions::default()
                 .direction(Direction::Vertical)
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
@@ -57,15 +61,15 @@ fn test_directional_splits_horizontal_vertical() {
 #[test]
 fn test_directional_splits_with_size_and_before() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let link = sess
         .new_window(
             NewWindowOptions::default()
                 .name("split-size-test")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
-    let win = link.window();
+    let win = link.window().unwrap();
     let p1 = win.active_pane().unwrap();
 
     // Split with explicit percentage (30%)
@@ -74,7 +78,7 @@ fn test_directional_splits_with_size_and_before() {
             SplitOptions::default()
                 .direction(Direction::Horizontal)
                 .size(SplitSize::Percent(30))
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
@@ -84,7 +88,7 @@ fn test_directional_splits_with_size_and_before() {
             direction: Direction::Vertical,
             size: Some(SplitSize::Cells(5)),
             before: true,
-            program: Some(Program::exec("/bin/sh", &[] as &[&str])),
+            program: Some(Program::exec("/bin/sh")),
             ..Default::default()
         })
         .unwrap();
@@ -98,15 +102,16 @@ fn test_directional_splits_with_size_and_before() {
 #[test]
 fn test_split_full_span_flag() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .new_window(
             NewWindowOptions::default()
                 .name("full-span-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap()
-        .window();
+        .window()
+        .unwrap();
 
     let p1 = win.active_pane().unwrap();
 
@@ -115,7 +120,7 @@ fn test_split_full_span_flag() {
         .split(
             SplitOptions::default()
                 .direction(Direction::Horizontal)
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
@@ -124,7 +129,7 @@ fn test_split_full_span_flag() {
         .split(SplitOptions {
             direction: Direction::Vertical,
             full_span: true,
-            program: Some(Program::exec("/bin/sh", &[] as &[&str])),
+            program: Some(Program::exec("/bin/sh")),
             ..Default::default()
         })
         .unwrap();
@@ -138,15 +143,16 @@ fn test_split_full_span_flag() {
 #[test]
 fn test_split_with_environment_variables() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .new_window(
             NewWindowOptions::default()
                 .name("split-env-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap()
-        .window();
+        .window()
+        .unwrap();
 
     let p1 = win.active_pane().unwrap();
 
@@ -160,7 +166,7 @@ fn test_split_with_environment_variables() {
         .split(SplitOptions {
             direction: Direction::Horizontal,
             tmux_env: Some(tmux_env),
-            program: Some(Program::exec("/bin/sh", &[] as &[&str])),
+            program: Some(Program::exec("/bin/sh")),
             ..Default::default()
         })
         .unwrap();
@@ -174,15 +180,15 @@ fn test_split_with_environment_variables() {
 #[test]
 fn test_window_renaming_edge_cases() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let link = sess
         .new_window(
             NewWindowOptions::default()
                 .name("initial-name")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
-    let win = link.window();
+    let win = link.window().unwrap();
 
     // Rename with spaces
     win.rename("editor and logs").unwrap();
@@ -209,13 +215,13 @@ fn test_window_renaming_edge_cases() {
 #[test]
 fn test_window_renaming_conflict_and_isolation() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let link1 = sess
         .new_window(
             NewWindowOptions::default()
                 .name("win-alpha")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
@@ -223,12 +229,12 @@ fn test_window_renaming_conflict_and_isolation() {
         .new_window(
             NewWindowOptions::default()
                 .name("win-beta")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
-    let w1 = link1.window();
-    let w2 = link2.window();
+    let w1 = link1.window().unwrap();
+    let w2 = link2.window().unwrap();
 
     w1.rename("win-alpha-renamed").unwrap();
     assert_eq!(w1.name().unwrap(), "win-alpha-renamed");
@@ -248,22 +254,23 @@ fn test_window_renaming_conflict_and_isolation() {
 #[test]
 fn test_zoom_preservation_and_toggle() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .new_window(
             NewWindowOptions::default()
                 .name("zoom-test-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap()
-        .window();
+        .window()
+        .unwrap();
 
     let p1 = win.active_pane().unwrap();
     let _p2 = p1
         .split(
             SplitOptions::default()
                 .direction(Direction::Horizontal)
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
@@ -301,22 +308,23 @@ fn test_zoom_preservation_and_toggle() {
 #[test]
 fn test_pane_swap_lifecycle() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .new_window(
             NewWindowOptions::default()
                 .name("swap-panes-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap()
-        .window();
+        .window()
+        .unwrap();
 
     let p1 = win.active_pane().unwrap();
     let p2 = p1
         .split(
             SplitOptions::default()
                 .direction(Direction::Horizontal)
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
@@ -337,32 +345,32 @@ fn test_pane_swap_lifecycle() {
 #[test]
 fn test_pane_move_between_windows() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let link1 = sess
         .new_window(
             NewWindowOptions::default()
                 .name("move-src-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
-    let w1 = link1.window();
+    let w1 = link1.window().unwrap();
 
     let link2 = sess
         .new_window(
             NewWindowOptions::default()
                 .name("move-dst-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
-    let w2 = link2.window();
+    let w2 = link2.window().unwrap();
 
     let p1 = w1.active_pane().unwrap();
     let p2 = p1
         .split(
             SplitOptions::default()
                 .direction(Direction::Horizontal)
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
@@ -389,32 +397,34 @@ fn test_pane_move_between_windows() {
 #[test]
 fn test_pane_join_with_options() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let w1 = sess
         .new_window(
             NewWindowOptions::default()
                 .name("join-src-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap()
-        .window();
+        .window()
+        .unwrap();
 
     let w2 = sess
         .new_window(
             NewWindowOptions::default()
                 .name("join-dst-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap()
-        .window();
+        .window()
+        .unwrap();
 
     let p1 = w1.active_pane().unwrap();
     let p2 = p1
         .split(
             SplitOptions::default()
                 .direction(Direction::Horizontal)
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
@@ -440,15 +450,16 @@ fn test_pane_join_with_options() {
 #[test]
 fn test_pane_marks_and_unmarks() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .new_window(
             NewWindowOptions::default()
                 .name("marks-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap()
-        .window();
+        .window()
+        .unwrap();
 
     let pane = win.active_pane().unwrap();
 
@@ -463,22 +474,23 @@ fn test_pane_marks_and_unmarks() {
 #[test]
 fn test_pane_resize_relative_directions() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .new_window(
             NewWindowOptions::default()
                 .name("resize-rel-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap()
-        .window();
+        .window()
+        .unwrap();
 
     let p1 = win.active_pane().unwrap();
     let p2 = p1
         .split(
             SplitOptions::default()
                 .direction(Direction::Horizontal)
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
@@ -497,27 +509,28 @@ fn test_pane_resize_relative_directions() {
 #[test]
 fn test_window_layout_cycling() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .new_window(
             NewWindowOptions::default()
                 .name("layout-cycle-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap()
-        .window();
+        .window()
+        .unwrap();
 
     let p1 = win.active_pane().unwrap();
     let _p2 = p1
         .split(
             SplitOptions::default()
                 .direction(Direction::Horizontal)
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
     // Select explicit layout
-    win.select_layout(Layout::EVEN_HORIZONTAL).unwrap();
+    win.select_layout(&Layout::EVEN_HORIZONTAL).unwrap();
 
     // Cycle to next layout
     win.next_layout().unwrap();
@@ -526,20 +539,20 @@ fn test_window_layout_cycling() {
     win.previous_layout().unwrap();
 
     // Select tiled layout
-    win.select_layout(Layout::TILED).unwrap();
+    win.select_layout(&Layout::TILED).unwrap();
 }
 
 /// Tests selecting windows and navigating via last-window, next-window, and previous-window.
 #[test]
 fn test_window_navigation_and_last_window() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let link1 = sess
         .new_window(
             NewWindowOptions::default()
                 .name("nav-win-1")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
@@ -547,7 +560,7 @@ fn test_window_navigation_and_last_window() {
         .new_window(
             NewWindowOptions::default()
                 .name("nav-win-2")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
@@ -569,15 +582,16 @@ fn test_window_navigation_and_last_window() {
 #[test]
 fn test_pane_pipe_output_lifecycle() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .new_window(
             NewWindowOptions::default()
                 .name("pipe-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap()
-        .window();
+        .window()
+        .unwrap();
 
     let pane = win.active_pane().unwrap();
 
@@ -599,15 +613,16 @@ fn test_pane_pipe_output_lifecycle() {
 #[test]
 fn test_pane_capture_with_various_flags() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .new_window(
             NewWindowOptions::default()
                 .name("capture-flags-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap()
-        .window();
+        .window()
+        .unwrap();
 
     let pane = win.active_pane().unwrap();
 
@@ -646,7 +661,7 @@ fn test_new_session_with_session_env() {
         .new_session(
             NewSessionOptions::default()
                 .name("custom-sess-env")
-                .program(Program::exec("/bin/sh", &[] as &[&str]))
+                .program(Program::exec("/bin/sh"))
                 .size(Size {
                     width: 80,
                     height: 24,
@@ -666,21 +681,21 @@ fn test_new_session_with_session_env() {
 #[test]
 fn test_window_and_pane_respawn() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let link = sess
         .new_window(
             NewWindowOptions::default()
                 .name("respawn-test-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
-    let win = link.window();
+    let win = link.window().unwrap();
     let pane = win.active_pane().unwrap();
 
     // Respawn pane with kill: true
     pane.respawn(RespawnOptions {
         kill: true,
-        program: Some(Program::exec("/bin/sh", &[] as &[&str])),
+        program: Some(Program::exec("/bin/sh")),
         ..Default::default()
     })
     .unwrap();
@@ -688,7 +703,7 @@ fn test_window_and_pane_respawn() {
     // Respawn window with kill: true
     win.respawn(RespawnOptions {
         kill: true,
-        program: Some(Program::exec("/bin/sh", &[] as &[&str])),
+        program: Some(Program::exec("/bin/sh")),
         ..Default::default()
     })
     .unwrap();

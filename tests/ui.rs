@@ -7,7 +7,7 @@ use rstmux::testing::TmuxTestServer;
 #[test]
 fn test_client_display_panes_and_refresh() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
@@ -34,7 +34,7 @@ fn test_client_display_panes_and_refresh() {
 #[test]
 fn test_client_popup_and_close() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
@@ -58,14 +58,16 @@ fn test_client_popup_and_close() {
 #[test]
 fn test_pane_message() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
     let pane = win.active_pane().unwrap();
 
     pane.message("test status message").unwrap();

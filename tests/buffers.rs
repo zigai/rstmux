@@ -78,14 +78,16 @@ fn test_buffer_file_operations() {
 #[test]
 fn test_paste_buffer_into_pane() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
     let pane = win.active_pane().unwrap();
 
     // Write buffer with a known string

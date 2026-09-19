@@ -8,20 +8,22 @@ fn test_graph_shared_window_link_and_unlink() {
     let server = TmuxTestServer::new().unwrap();
 
     // 1. Session A (fixture) has its initial window
-    let sess_a = server.find_session("fixture").unwrap();
+    let sess_a = server.require_session("fixture").unwrap();
     let _win_a = sess_a
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
 
     // Create a new window in Session A
     let link_a = sess_a
         .new_window(NewWindowOptions::default().name("shared-win"))
         .unwrap();
-    let shared_win = link_a.window();
+    let shared_win = link_a.window().unwrap();
 
     // 2. Create Session B
     let sess_b = server
@@ -77,7 +79,7 @@ fn test_graph_shared_window_link_and_unlink() {
 #[test]
 fn test_graph_swap_and_move_window_links() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let link1 = sess
         .new_window(NewWindowOptions::default().name("win-1"))

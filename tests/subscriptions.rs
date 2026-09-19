@@ -12,14 +12,16 @@ use rstmux::testing::TmuxTestServer;
 #[test]
 fn test_subscription_format_watch_pane_title() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
     let pane = win.active_pane().unwrap();
 
     let conn = server
@@ -35,14 +37,12 @@ fn test_subscription_format_watch_pane_title() {
     // Await subscription changed notification
     let mut saw_sub = false;
     for _ in 0..20 {
-        if let Some(Event::SubscriptionChanged {
+        if let Ok(Event::SubscriptionChanged {
             name,
             value,
             pane_id,
             ..
-        }) = stream
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
+        }) = stream.recv_timeout(Duration::from_millis(300))
         {
             if name == "watched_title" && value == "title_alpha" {
                 assert_eq!(pane_id.as_ref(), Some(pane.id()));
@@ -64,14 +64,16 @@ fn test_subscription_format_watch_pane_title() {
 #[test]
 fn test_subscription_unwatch_format() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
     let pane = win.active_pane().unwrap();
 
     let conn = server
@@ -86,9 +88,8 @@ fn test_subscription_unwatch_format() {
 
     let mut saw_phase1 = false;
     for _ in 0..20 {
-        if let Some(Event::SubscriptionChanged { name, value, .. }) = stream
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
+        if let Ok(Event::SubscriptionChanged { name, value, .. }) =
+            stream.recv_timeout(Duration::from_millis(300))
         {
             if name == "unwatch_target" && value == "phase1" {
                 saw_phase1 = true;
@@ -99,11 +100,12 @@ fn test_subscription_unwatch_format() {
     assert!(saw_phase1, "failed to receive phase1 event");
 
     // 2. Unwatch target format
-    let unwatch_cmd = Command::new("refresh-client", &["-B", "unwatch_target"]).unwrap();
+    let unwatch_cmd = Command::with_args("refresh-client", &["-B", "unwatch_target"]).unwrap();
     conn.send_command(&unwatch_cmd).unwrap();
 
     // 3. Register barrier watch to establish causal synchronization
-    let barrier_cmd = Command::new("refresh-client", &["-B", "barrier:%*:#{pane_title}"]).unwrap();
+    let barrier_cmd =
+        Command::with_args("refresh-client", &["-B", "barrier:%*:#{pane_title}"]).unwrap();
     conn.send_command(&barrier_cmd).unwrap();
 
     pane.set_title("phase2").unwrap();
@@ -112,9 +114,8 @@ fn test_subscription_unwatch_format() {
     let mut saw_unwatched_phase2 = false;
 
     for _ in 0..30 {
-        if let Some(Event::SubscriptionChanged { name, value, .. }) = stream
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
+        if let Ok(Event::SubscriptionChanged { name, value, .. }) =
+            stream.recv_timeout(Duration::from_millis(300))
         {
             if name == "unwatch_target" && value == "phase2" {
                 saw_unwatched_phase2 = true;
@@ -140,14 +141,16 @@ fn test_subscription_unwatch_format() {
 #[test]
 fn test_subscription_reregister_replacement() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
     let pane = win.active_pane().unwrap();
 
     let conn = server
@@ -162,9 +165,8 @@ fn test_subscription_reregister_replacement() {
 
     let mut saw_first = false;
     for _ in 0..20 {
-        if let Some(Event::SubscriptionChanged { name, value, .. }) = stream
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
+        if let Ok(Event::SubscriptionChanged { name, value, .. }) =
+            stream.recv_timeout(Duration::from_millis(300))
         {
             if name == "replace_target" && value == "first_title" {
                 saw_first = true;
@@ -176,7 +178,7 @@ fn test_subscription_reregister_replacement() {
 
     // Re-register with compound format
     let spec = "replace_target:%*:#{pane_id}:#{pane_title}".to_string();
-    let cmd = Command::new("refresh-client", &["-B", &spec]).unwrap();
+    let cmd = Command::with_args("refresh-client", &["-B", &spec]).unwrap();
     conn.send_command(&cmd).unwrap();
 
     pane.set_title("second_title").unwrap();
@@ -184,9 +186,8 @@ fn test_subscription_reregister_replacement() {
     let expected_pattern = format!("{}:second_title", pane.id().as_str());
     let mut saw_replaced = false;
     for _ in 0..20 {
-        if let Some(Event::SubscriptionChanged { name, value, .. }) = stream
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
+        if let Ok(Event::SubscriptionChanged { name, value, .. }) =
+            stream.recv_timeout(Duration::from_millis(300))
         {
             if name == "replace_target" && value == expected_pattern {
                 saw_replaced = true;
@@ -207,14 +208,16 @@ fn test_subscription_reregister_replacement() {
 #[test]
 fn test_subscription_target_all_panes() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
     let pane1 = win.active_pane().unwrap();
 
     let conn = server
@@ -235,14 +238,12 @@ fn test_subscription_target_all_panes() {
 
     let mut saw_pane2_event = false;
     for _ in 0..20 {
-        if let Some(Event::SubscriptionChanged {
+        if let Ok(Event::SubscriptionChanged {
             name,
             value,
             pane_id,
             ..
-        }) = stream
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
+        }) = stream.recv_timeout(Duration::from_millis(300))
         {
             if name == "all_panes_watch"
                 && value == "pane_two_special"
@@ -266,14 +267,16 @@ fn test_subscription_target_all_panes() {
 #[test]
 fn test_subscription_target_window() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
@@ -281,21 +284,19 @@ fn test_subscription_target_window() {
     let stream = conn.events(EventOptions::default()).unwrap();
 
     let spec = "win_sub:@*:#{window_name}";
-    let cmd = Command::new("refresh-client", &["-B", spec]).unwrap();
+    let cmd = Command::with_args("refresh-client", &["-B", spec]).unwrap();
     conn.send_command(&cmd).unwrap();
 
     win.rename("renamed_win_for_sub").unwrap();
 
     let mut saw_win_event = false;
     for _ in 0..20 {
-        if let Some(Event::SubscriptionChanged {
+        if let Ok(Event::SubscriptionChanged {
             name,
             value,
             window_id,
             ..
-        }) = stream
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
+        }) = stream.recv_timeout(Duration::from_millis(300))
         {
             if name == "win_sub"
                 && value == "renamed_win_for_sub"
@@ -316,7 +317,7 @@ fn test_subscription_target_window() {
 #[test]
 fn test_subscription_target_session() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
@@ -324,16 +325,15 @@ fn test_subscription_target_session() {
     let stream = conn.events(EventOptions::default()).unwrap();
 
     let spec = "sess_sub::#{session_name}";
-    let cmd = Command::new("refresh-client", &["-B", spec]).unwrap();
+    let cmd = Command::with_args("refresh-client", &["-B", spec]).unwrap();
     conn.send_command(&cmd).unwrap();
 
     sess.rename("sess_renamed_sub").unwrap();
 
     let mut saw_sess_event = false;
     for _ in 0..20 {
-        if let Some(Event::SubscriptionChanged { name, value, .. }) = stream
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
+        if let Ok(Event::SubscriptionChanged { name, value, .. }) =
+            stream.recv_timeout(Duration::from_millis(300))
         {
             if name == "sess_sub" && value == "sess_renamed_sub" {
                 saw_sess_event = true;
@@ -354,14 +354,16 @@ fn test_subscription_target_session() {
 #[test]
 fn test_subscription_pane_output_control() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
     let pane = win.active_pane().unwrap();
 
     let conn = server
@@ -379,23 +381,21 @@ fn test_subscription_pane_output_control() {
     conn.set_pane_output(pane.id(), false).unwrap();
 
     // Send suppressed output
-    let _ =
-        conn.send_command(&Command::new("display-message", &["-p", "suppressed_marker"]).unwrap());
+    let _ = conn.send_command(
+        &Command::with_args("display-message", &["-p", "suppressed_marker"]).unwrap(),
+    );
 
     // Re-enable output forwarding
     conn.set_pane_output(pane.id(), true).unwrap();
 
     // Trigger visible output
-    let echo_cmd = Command::new("display-message", &["-p", "visible_marker_123"]).unwrap();
+    let echo_cmd = Command::with_args("display-message", &["-p", "visible_marker_123"]).unwrap();
     let _ = conn.send_command(&echo_cmd).unwrap();
 
     // Read events
     let mut saw_visible = false;
     for _ in 0..20 {
-        if let Some(Event::Output { data, .. }) = stream
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
-        {
+        if let Ok(Event::Output { data, .. }) = stream.recv_timeout(Duration::from_millis(300)) {
             let s = String::from_utf8_lossy(&data);
             if s.contains("visible_marker_123") {
                 saw_visible = true;
@@ -413,7 +413,7 @@ fn test_subscription_pane_output_control() {
 #[test]
 fn test_subscription_multiple_subscribers() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
@@ -427,9 +427,8 @@ fn test_subscription_multiple_subscribers() {
     let mut stream2_saw = false;
 
     for _ in 0..20 {
-        if let Some(Event::SessionRenamed { name, .. }) = stream1
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
+        if let Ok(Event::SessionRenamed { name, .. }) =
+            stream1.recv_timeout(Duration::from_millis(300))
         {
             if name == "broadcast_sess_name" {
                 stream1_saw = true;
@@ -439,9 +438,8 @@ fn test_subscription_multiple_subscribers() {
     }
 
     for _ in 0..20 {
-        if let Some(Event::SessionRenamed { name, .. }) = stream2
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
+        if let Ok(Event::SessionRenamed { name, .. }) =
+            stream2.recv_timeout(Duration::from_millis(300))
         {
             if name == "broadcast_sess_name" {
                 stream2_saw = true;
@@ -466,7 +464,7 @@ fn test_subscription_multiple_subscribers() {
 #[test]
 fn test_subscription_stream_drop_isolation() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
@@ -482,9 +480,8 @@ fn test_subscription_stream_drop_isolation() {
 
     let mut stream2_saw = false;
     for _ in 0..20 {
-        if let Some(Event::SessionRenamed { name, .. }) = stream2
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
+        if let Ok(Event::SessionRenamed { name, .. }) =
+            stream2.recv_timeout(Duration::from_millis(300))
         {
             if name == "surviving_stream_sess" {
                 stream2_saw = true;
@@ -505,7 +502,7 @@ fn test_subscription_stream_drop_isolation() {
 #[test]
 fn test_subscription_invalid_format_arguments() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
@@ -525,7 +522,7 @@ fn test_subscription_invalid_format_arguments() {
 #[test]
 fn test_subscription_event_options_custom_capacity() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
@@ -541,9 +538,8 @@ fn test_subscription_event_options_custom_capacity() {
 
     let mut received = false;
     for _ in 0..20 {
-        if let Some(Event::SessionRenamed { name, .. }) = stream
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
+        if let Ok(Event::SessionRenamed { name, .. }) =
+            stream.recv_timeout(Duration::from_millis(300))
         {
             if name == "custom_cap_sess" {
                 received = true;

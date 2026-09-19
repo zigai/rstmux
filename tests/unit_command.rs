@@ -1,14 +1,11 @@
 //! Unit tests covering tmux command creation, sequence parsing, wire argument
 //! formatting, control line quoting, and root flag command-line argument parsing.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rstmux::command::{
     Command, CommandSequence, ParsedCommandLine, RootActionKind, parse_command_line, parse_sequence,
 };
-use rstmux::config::{LogLevel, StartPolicy, UTF8Mode};
-use rstmux::wire::{
-    escape_argv, parse_words, quote_command_text, valid_command_name, valid_string,
-};
+use rstmux::config::{LogLevel, Socket, StartPolicy, Utf8Mode};
 
 /// Helper to convert a string slice into a `Vec<String>` for `parse_command_line`.
 fn to_args(args: &[&str]) -> Vec<String> {
@@ -18,12 +15,12 @@ fn to_args(args: &[&str]) -> Vec<String> {
 /// Tests valid command creation, name, args, and valid predicate.
 #[test]
 fn test_command_new_valid() {
-    let cmd = Command::new("new-session", &["-d", "-s", "my-session"]).unwrap();
+    let cmd = Command::with_args("new-session", &["-d", "-s", "my-session"]).unwrap();
     assert_eq!(cmd.name(), "new-session");
     assert_eq!(cmd.args(), &["-d", "-s", "my-session"]);
     assert!(cmd.valid());
 
-    let no_args = Command::new("list-sessions", &[] as &[&str]).unwrap();
+    let no_args = Command::new("list-sessions").unwrap();
     assert_eq!(no_args.name(), "list-sessions");
     assert!(no_args.args().is_empty());
     assert!(no_args.valid());
@@ -32,41 +29,29 @@ fn test_command_new_valid() {
 /// Tests that invalid command names (empty, leading hyphen, spaces, separators, control chars) are rejected.
 #[test]
 fn test_command_new_invalid_names() {
-    assert!(Command::new("", &["-d"]).is_err());
-    assert!(Command::new("-S", &["/tmp/sock"]).is_err());
-    assert!(Command::new("bad name", &[] as &[&str]).is_err());
-    assert!(Command::new("x;y", &[] as &[&str]).is_err());
-    assert!(Command::new("x\ny", &[] as &[&str]).is_err());
-    assert!(Command::new("x\ty", &[] as &[&str]).is_err());
-    assert!(Command::new("{display}", &[] as &[&str]).is_err());
-    assert!(Command::new("123bad", &[] as &[&str]).is_err());
-
-    assert!(!valid_command_name(""));
-    assert!(!valid_command_name("-a"));
-    assert!(!valid_command_name("cmd with space"));
-    assert!(!valid_command_name("x;y"));
-    assert!(valid_command_name("new-session"));
-    assert!(valid_command_name("split_window"));
-    assert!(valid_command_name("select-pane"));
+    assert!(Command::new("").is_err());
+    assert!(Command::new("-S").is_err());
+    assert!(Command::new("bad name").is_err());
+    assert!(Command::new("x;y").is_err());
+    assert!(Command::new("x\ny").is_err());
+    assert!(Command::new("x\ty").is_err());
+    assert!(Command::new("{display}").is_err());
+    assert!(Command::new("123bad").is_err());
 }
 
 /// Tests that command arguments containing embedded NUL bytes are rejected.
 #[test]
 fn test_command_new_invalid_arguments_nul() {
-    assert!(Command::new("send-keys", &["bad\0arg"]).is_err());
-    assert!(Command::new("send-keys", &["\0"]).is_err());
-    assert!(Command::new("send-keys", &["valid", "prefix\0suffix"]).is_err());
-
-    assert!(!valid_string("bad\0arg"));
-    assert!(!valid_string("\0"));
-    assert!(valid_string("clean string without nul"));
+    assert!(Command::with_args("send-keys", &["bad\0arg"]).is_err());
+    assert!(Command::with_args("send-keys", &["\0"]).is_err());
+    assert!(Command::with_args("send-keys", &["valid", "prefix\0suffix"]).is_err());
 }
 
 /// Tests that command arguments preserve special characters without modification.
 #[test]
 fn test_command_valid_arguments_special_chars() {
     let args = ["a;b", "$HOME", "#{pane_id}", "", "two words", "\\;"];
-    let cmd = Command::new("display-message", &args).unwrap();
+    let cmd = Command::with_args("display-message", &args).unwrap();
     assert_eq!(cmd.args().len(), 6);
     assert_eq!(cmd.args()[0], "a;b");
     assert_eq!(cmd.args()[1], "$HOME");
@@ -76,33 +61,10 @@ fn test_command_valid_arguments_special_chars() {
     assert_eq!(cmd.args()[5], "\\;");
 }
 
-/// Tests trailing semicolon escaping in command arguments per the tmux argv convention.
-#[test]
-fn test_escape_argv_trailing_semicolons() {
-    for input in &[";", "x;", r"x\;", r"x\\;", "a;b", "\\", "", ";;"] {
-        let encoded = escape_argv(input);
-        if input.ends_with(';') {
-            assert!(
-                encoded.ends_with(r"\;"),
-                "expected {input:?} -> {encoded:?} to end with escaped semicolon"
-            );
-        } else {
-            assert_eq!(&encoded, input);
-        }
-    }
-
-    assert_eq!(escape_argv(";"), r"\;");
-    assert_eq!(escape_argv("x;"), r"x\;");
-    assert_eq!(escape_argv("foo;"), r"foo\;");
-    assert_eq!(escape_argv(r"foo\;"), r"foo\\;");
-    assert_eq!(escape_argv("normal"), "normal");
-    assert_eq!(escape_argv(""), "");
-}
-
 /// Tests formatting a command into wire argv tokens with trailing semicolon escapes.
 #[test]
 fn test_command_wire_args_formatting() {
-    let cmd = Command::new("run-shell", &["echo 1;", "simple"]).unwrap();
+    let cmd = Command::with_args("run-shell", &["echo 1;", "simple"]).unwrap();
     let wire = cmd.wire_args();
     assert_eq!(wire, vec!["run-shell", r"echo 1\;", "simple"]);
 }
@@ -110,55 +72,27 @@ fn test_command_wire_args_formatting() {
 /// Tests control line formatting with octal quoting for arguments with special characters.
 #[test]
 fn test_command_to_control_line_quoting() {
-    let cmd = Command::new("send-keys", &["-t", "0", "hello world"]).unwrap();
+    let cmd = Command::with_args("send-keys", &["-t", "0", "hello world"]).unwrap();
     let line = cmd.to_control_line().unwrap();
     assert_eq!(line, r#"send-keys -t 0 "hello\040world""#);
 
-    let quoted_semi = Command::new("display-message", &["status;done"]).unwrap();
+    let quoted_semi = Command::with_args("display-message", &["status;done"]).unwrap();
     let semi_line = quoted_semi.to_control_line().unwrap();
     assert!(semi_line.starts_with("display-message "));
     assert!(semi_line.contains(r#""status\073done""#));
 
-    let clean = Command::new("list-windows", &["-a"]).unwrap();
+    let clean = Command::with_args("list-windows", &["-a"]).unwrap();
     assert_eq!(clean.to_control_line().unwrap(), "list-windows -a");
-}
-
-/// Tests quoting and round-tripping special characters through quote_command_text and parse_words.
-#[test]
-fn test_quoted_words_round_trip() {
-    let test_strings = [
-        "",
-        "a b",
-        "a\tb\n",
-        r#";'"\$#{}"#,
-        r"\;",
-        "--",
-        "${HOME}",
-        "$(touch never)",
-        "`date`",
-    ];
-
-    for text in &test_strings {
-        let quoted = quote_command_text(text).unwrap();
-        let words = parse_words(&quoted).unwrap();
-        assert_eq!(
-            words,
-            vec![*text],
-            "round-trip mismatch for {text:?} -> {quoted:?} -> {words:?}"
-        );
-    }
-
-    assert!(quote_command_text("x\0y").is_err());
 }
 
 /// Tests constructing a CommandSequence, verifying length, immutability, and wire args flattening.
 #[test]
 fn test_command_sequence_construction_and_flattening() {
-    let cmd1 = Command::new("new-session", &["-d", "-s", "dev"]).unwrap();
-    let cmd2 = Command::new("split-window", &["-h"]).unwrap();
-    let cmd3 = Command::new("select-pane", &["-t", "0"]).unwrap();
+    let cmd1 = Command::with_args("new-session", &["-d", "-s", "dev"]).unwrap();
+    let cmd2 = Command::with_args("split-window", &["-h"]).unwrap();
+    let cmd3 = Command::with_args("select-pane", &["-t", "0"]).unwrap();
 
-    let seq = CommandSequence::new(vec![cmd1, cmd2, cmd3]).unwrap();
+    let seq = CommandSequence::new(vec![cmd1, cmd2, cmd3]);
     assert_eq!(seq.len(), 3);
     assert!(!seq.is_empty());
     assert_eq!(seq.commands()[0].name(), "new-session");
@@ -193,7 +127,7 @@ fn test_command_sequence_empty() {
     assert!(seq.commands().is_empty());
     assert!(seq.to_wire_args().is_empty());
 
-    let explicit_empty = CommandSequence::new(Vec::new()).unwrap();
+    let explicit_empty = CommandSequence::new(Vec::new());
     assert!(explicit_empty.is_empty());
     assert_eq!(explicit_empty.len(), 0);
 }
@@ -263,8 +197,8 @@ fn test_parse_command_line_standard() {
     let parsed: ParsedCommandLine = parse_command_line(&args).unwrap();
 
     assert_eq!(
-        parsed.config.socket_path.as_deref(),
-        Some(Path::new("/tmp/custom.sock"))
+        parsed.config.socket,
+        Some(Socket::Path(PathBuf::from("/tmp/custom.sock")))
     );
     assert_eq!(
         parsed.config.config_file.as_deref(),
@@ -283,7 +217,7 @@ fn test_parse_command_line_attached_socket_name() {
     let args = to_args(&["-Lwork", "list-panes"]);
     let parsed = parse_command_line(&args).unwrap();
 
-    assert_eq!(parsed.config.socket_name.as_deref(), Some("work"));
+    assert_eq!(parsed.config.socket, Some(Socket::Name("work".to_string())));
     assert_eq!(parsed.action, RootActionKind::Command);
 
     let cmd = parsed.single_command().unwrap();
@@ -298,7 +232,7 @@ fn test_parse_command_line_flags_only() {
     let parsed = parse_command_line(&args).unwrap();
 
     assert_eq!(parsed.action, RootActionKind::Default);
-    assert_eq!(parsed.config.utf8, UTF8Mode::Force);
+    assert_eq!(parsed.config.utf8, Utf8Mode::Force);
     assert_eq!(parsed.config.log_level, LogLevel::Verbose);
     assert!(parsed.single_command().is_none());
 }
@@ -339,7 +273,7 @@ fn test_parse_command_line_bundled_flags() {
     let parsed = parse_command_line(&args).unwrap();
 
     assert!(parsed.config.colors_256);
-    assert_eq!(parsed.config.utf8, UTF8Mode::Force);
+    assert_eq!(parsed.config.utf8, Utf8Mode::Force);
     assert!(parsed.config.login_shell);
     assert_eq!(parsed.config.log_level, LogLevel::Debug);
     assert_eq!(parsed.start_policy, StartPolicy::ExistingOnly);
@@ -355,7 +289,7 @@ fn test_parse_command_line_double_dash_delimiter() {
     let args = to_args(&["-u", "--", "list-panes", "-a"]);
     let parsed = parse_command_line(&args).unwrap();
 
-    assert_eq!(parsed.config.utf8, UTF8Mode::Force);
+    assert_eq!(parsed.config.utf8, Utf8Mode::Force);
     assert_eq!(parsed.action, RootActionKind::Command);
     let cmd = parsed.single_command().unwrap();
     assert_eq!(cmd.name(), "list-panes");

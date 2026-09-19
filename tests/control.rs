@@ -10,7 +10,7 @@ use rstmux::testing::TmuxTestServer;
 #[test]
 fn test_control_mode_send_command() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
@@ -18,7 +18,7 @@ fn test_control_mode_send_command() {
     assert!(!conn.is_closed());
 
     // Send a command over the control wire
-    let cmd = Command::new("display-message", &["-p", "hello from control"]).unwrap();
+    let cmd = Command::with_args("display-message", &["-p", "hello from control"]).unwrap();
     let res = conn.send_command(&cmd).unwrap();
     assert_eq!(res.exit_code, Some(0));
     assert!(res.stdout_string().unwrap().contains("hello from control"));
@@ -30,7 +30,7 @@ fn test_control_mode_send_command() {
 #[test]
 fn test_control_mode_event_streaming() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let conn = server
         .open_control(&sess, ControlOptions::default())
@@ -43,9 +43,8 @@ fn test_control_mode_event_streaming() {
     // Read event from stream with timeout
     let mut saw_session_renamed = false;
     for _ in 0..10 {
-        if let Some(Event::SessionRenamed { name, .. }) = stream
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
+        if let Ok(Event::SessionRenamed { name, .. }) =
+            stream.recv_timeout(Duration::from_millis(300))
         {
             if name == "streaming-sess" {
                 saw_session_renamed = true;
@@ -62,9 +61,8 @@ fn test_control_mode_event_streaming() {
 
     let mut saw_window_add = false;
     for _ in 0..10 {
-        if let Some(Event::WindowAdd { window_id, .. }) = stream
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
+        if let Ok(Event::WindowAdd { window_id, .. }) =
+            stream.recv_timeout(Duration::from_millis(300))
         {
             if &window_id == link.window_id() {
                 saw_window_add = true;
@@ -75,16 +73,15 @@ fn test_control_mode_event_streaming() {
     assert!(saw_window_add, "expected %window-add event");
 
     // Trigger another event: split pane causing layout change
-    let win = link.window();
+    let win = link.window().unwrap();
     let pane = win.active_pane().unwrap();
     pane.split(SplitOptions::default().direction(Direction::Horizontal))
         .unwrap();
 
     let mut saw_layout_change = false;
     for _ in 0..10 {
-        if let Some(Event::LayoutChange { window_id, .. }) = stream
-            .next_event_timeout(Duration::from_millis(300))
-            .unwrap()
+        if let Ok(Event::LayoutChange { window_id, .. }) =
+            stream.recv_timeout(Duration::from_millis(300))
         {
             if &window_id == win.id() {
                 saw_layout_change = true;
@@ -110,7 +107,7 @@ fn test_control_new_session() {
 
     assert!(!conn.is_closed());
 
-    let cmd = Command::new("display-message", &["-p", "-F", "#{session_name}"]).unwrap();
+    let cmd = Command::with_args("display-message", &["-p", "-F", "#{session_name}"]).unwrap();
     let res = conn.send_command(&cmd).unwrap();
     assert_eq!(res.stdout_string().unwrap().trim(), "ctrl-new-sess");
 

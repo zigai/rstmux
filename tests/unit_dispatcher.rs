@@ -12,7 +12,7 @@ use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use rstmux::command::Command;
 use rstmux::control::{ControlOptions, Event, EventOptions};
 use rstmux::error::Error;
-use rstmux::handles::PaneID;
+use rstmux::handles::PaneId;
 use rstmux::testing::TmuxTestServer;
 
 /// Verifies sequential commands dispatched over a single control connection
@@ -20,25 +20,25 @@ use rstmux::testing::TmuxTestServer;
 #[test]
 fn test_dispatcher_sequential_dispatch() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
 
     // First command
-    let cmd1 = Command::new("display-message", &["-p", "first-sequence"]).unwrap();
+    let cmd1 = Command::with_args("display-message", &["-p", "first-sequence"]).unwrap();
     let res1 = conn.send_command(&cmd1).unwrap();
     assert_eq!(res1.exit_code, Some(0));
     assert!(res1.stdout_string().unwrap().contains("first-sequence"));
 
     // Second command
-    let cmd2 = Command::new("display-message", &["-p", "second-sequence"]).unwrap();
+    let cmd2 = Command::with_args("display-message", &["-p", "second-sequence"]).unwrap();
     let res2 = conn.send_command(&cmd2).unwrap();
     assert_eq!(res2.exit_code, Some(0));
     assert!(res2.stdout_string().unwrap().contains("second-sequence"));
 
     // Third command
-    let cmd3 = Command::new("display-message", &["-p", "third-sequence"]).unwrap();
+    let cmd3 = Command::with_args("display-message", &["-p", "third-sequence"]).unwrap();
     let res3 = conn.send_command(&cmd3).unwrap();
     assert_eq!(res3.exit_code, Some(0));
     assert!(res3.stdout_string().unwrap().contains("third-sequence"));
@@ -51,12 +51,12 @@ fn test_dispatcher_sequential_dispatch() {
 #[test]
 fn test_dispatcher_multiline_response_matching() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
 
-    let cmd = Command::new("display-message", &["-p", "alpha\nbeta\ngamma\ndelta"]).unwrap();
+    let cmd = Command::with_args("display-message", &["-p", "alpha\nbeta\ngamma\ndelta"]).unwrap();
     let res = conn.send_command(&cmd).unwrap();
 
     assert_eq!(res.exit_code, Some(0));
@@ -74,13 +74,13 @@ fn test_dispatcher_multiline_response_matching() {
 #[test]
 fn test_dispatcher_command_failure_diagnostics() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
 
     // Invalid flag to trigger %error from tmux
-    let cmd = Command::new("display-message", &["-invalid-flag-xyz"]).unwrap();
+    let cmd = Command::with_args("display-message", &["-invalid-flag-xyz"]).unwrap();
     let res = conn.send_command(&cmd);
 
     match res {
@@ -104,7 +104,7 @@ fn test_dispatcher_command_failure_diagnostics() {
 #[test]
 fn test_dispatcher_concurrent_command_conflict() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
@@ -113,7 +113,8 @@ fn test_dispatcher_concurrent_command_conflict() {
     for i in 0..10 {
         let c = conn.clone();
         handles.push(thread::spawn(move || {
-            let cmd = Command::new("display-message", &["-p", &format!("probe-{i}")]).unwrap();
+            let cmd =
+                Command::with_args("display-message", &["-p", &format!("probe-{i}")]).unwrap();
             return c.send_command(&cmd);
         }));
     }
@@ -138,7 +139,7 @@ fn test_dispatcher_concurrent_command_conflict() {
 #[test]
 fn test_dispatcher_post_close_command_rejection() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
@@ -146,7 +147,7 @@ fn test_dispatcher_post_close_command_rejection() {
     conn.close().unwrap();
     assert!(conn.is_closed());
 
-    let cmd = Command::new("display-message", &["-p", "post-close"]).unwrap();
+    let cmd = Command::with_args("display-message", &["-p", "post-close"]).unwrap();
     let res = conn.send_command(&cmd);
 
     assert!(
@@ -160,7 +161,7 @@ fn test_dispatcher_post_close_command_rejection() {
 #[test]
 fn test_dispatcher_connection_state_lifecycle() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
@@ -186,7 +187,7 @@ fn test_dispatcher_connection_state_lifecycle() {
 #[test]
 fn test_dispatcher_concurrent_close_safe() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
@@ -211,7 +212,7 @@ fn test_dispatcher_concurrent_close_safe() {
 #[test]
 fn test_dispatcher_event_stream_while_dispatching() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
@@ -219,7 +220,7 @@ fn test_dispatcher_event_stream_while_dispatching() {
     let stream = conn.events(EventOptions::default()).unwrap();
 
     // Command before mutation
-    let cmd1 = Command::new("display-message", &["-p", "before-event"]).unwrap();
+    let cmd1 = Command::with_args("display-message", &["-p", "before-event"]).unwrap();
     let res1 = conn.send_command(&cmd1).unwrap();
     assert!(res1.stdout_string().unwrap().contains("before-event"));
 
@@ -227,14 +228,14 @@ fn test_dispatcher_event_stream_while_dispatching() {
     sess.rename("dispatched-rename-sess").unwrap();
 
     // Command immediately following mutation
-    let cmd2 = Command::new("display-message", &["-p", "after-event"]).unwrap();
+    let cmd2 = Command::with_args("display-message", &["-p", "after-event"]).unwrap();
     let res2 = conn.send_command(&cmd2).unwrap();
     assert!(res2.stdout_string().unwrap().contains("after-event"));
 
     // Read event from stream
     let mut saw_event = false;
     for _ in 0..20 {
-        if let Ok(Some(ev)) = stream.next_event_timeout(Duration::from_millis(100)) {
+        if let Ok(ev) = stream.recv_timeout(Duration::from_millis(100)) {
             if matches!(
                 ev,
                 Event::SessionRenamed { .. } | Event::SessionChanged { .. }
@@ -253,7 +254,7 @@ fn test_dispatcher_event_stream_while_dispatching() {
 #[test]
 fn test_dispatcher_watch_format() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
@@ -268,7 +269,7 @@ fn test_dispatcher_watch_format() {
 #[test]
 fn test_dispatcher_watch_format_invalid_arguments() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
@@ -294,12 +295,12 @@ fn test_dispatcher_watch_format_invalid_arguments() {
 #[test]
 fn test_dispatcher_set_pane_output() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
 
-    let pane_id = PaneID::new("%0").unwrap();
+    let pane_id = PaneId::new("%0").unwrap();
 
     // Enable pane output
     let res_on = conn.set_pane_output(&pane_id, true);
@@ -322,14 +323,14 @@ fn test_dispatcher_set_pane_output() {
 #[test]
 fn test_dispatcher_client_lookup() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
 
     let client = conn.client().unwrap();
     assert!(
-        !client.name().is_empty(),
+        !client.name().as_str().is_empty(),
         "client terminal name should not be empty"
     );
 
@@ -341,7 +342,7 @@ fn test_dispatcher_client_lookup() {
 #[test]
 fn test_dispatcher_no_echo_control_connection() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let pty_system = native_pty_system();
     let pair = pty_system

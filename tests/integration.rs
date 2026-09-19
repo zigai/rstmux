@@ -37,7 +37,7 @@ fn test_session_lifecycle() {
     assert!(!server.has_session("test-sess").unwrap());
 
     // Find session
-    let found = server.find_session("renamed-sess").unwrap();
+    let found = server.require_session("renamed-sess").unwrap();
     assert_eq!(found.id(), sess.id());
 
     // Kill session
@@ -48,18 +48,18 @@ fn test_session_lifecycle() {
 #[test]
 fn test_window_lifecycle() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     // Create new window
     let link = sess
         .new_window(
             NewWindowOptions::default()
                 .name("test-win")
-                .program(Program::exec("/bin/sh", &[] as &[&str])),
+                .program(Program::exec("/bin/sh")),
         )
         .unwrap();
 
-    let win = link.window();
+    let win = link.window().unwrap();
     assert_eq!(win.name().unwrap(), "test-win");
 
     // Rename window
@@ -92,10 +92,14 @@ fn test_window_lifecycle() {
 #[test]
 fn test_pane_lifecycle_and_splits() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let windows = sess.windows().unwrap();
     let active_link = windows.iter().find(|w| return w.active).unwrap();
-    let win = active_link.handle(server.server().clone()).window();
+    let win = active_link
+        .handle(server.server().clone())
+        .unwrap()
+        .window()
+        .unwrap();
 
     let initial_pane = win.active_pane().unwrap();
 
@@ -149,14 +153,16 @@ fn test_pane_lifecycle_and_splits() {
 #[test]
 fn test_break_and_join_pane() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
     let pane = win.active_pane().unwrap();
 
     let pane2 = pane
@@ -171,10 +177,10 @@ fn test_break_and_join_pane() {
         })
         .unwrap();
 
-    assert_eq!(broken_link.window().name().unwrap(), "broken-win");
+    assert_eq!(broken_link.window().unwrap().name().unwrap(), "broken-win");
 
     // Join it back
-    let broken_pane = broken_link.window().active_pane().unwrap();
+    let broken_pane = broken_link.window().unwrap().active_pane().unwrap();
     broken_pane
         .join(
             &pane,
@@ -191,14 +197,16 @@ fn test_break_and_join_pane() {
 #[test]
 fn test_send_keys_and_capture() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
     let pane = win.active_pane().unwrap();
 
     // Send text and enter
@@ -225,7 +233,7 @@ fn test_send_keys_and_capture() {
 #[test]
 fn test_format_evaluation() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let res = server
         .format(Some(sess.id().as_str()), "#{session_name}")

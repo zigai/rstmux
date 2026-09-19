@@ -41,35 +41,53 @@ fn test_client_flag_constants_and_types() {
 #[test]
 fn test_menu_item_entry_and_separator() {
     let key = Key::new("x").unwrap();
-    let item = MenuItem::entry("Close Pane", Some(key.clone()), Some("kill-pane"));
+    let item = MenuItem::entry(
+        "Close Pane",
+        Some(key.clone()),
+        Some("kill-pane".to_string()),
+    );
 
-    assert_eq!(item.name, "Close Pane");
-    assert_eq!(item.key, Some(key));
-    assert_eq!(item.command.as_deref(), Some("kill-pane"));
+    assert_eq!(
+        item,
+        MenuItem::Entry {
+            name: "Close Pane".to_string(),
+            key: Some(key),
+            command: Some("kill-pane".to_string()),
+        }
+    );
     assert!(!item.is_separator());
 
     let sep = MenuItem::separator();
     assert!(sep.is_separator());
-    assert!(sep.name.is_empty());
-    assert!(sep.key.is_none());
-    assert!(sep.command.is_none());
+    assert_eq!(sep, MenuItem::Separator);
 }
 
 /// Tests menu items without shortcut keys or commands (such as section headers or mouse-only items).
 #[test]
 fn test_menu_item_keyless_and_commandless() {
-    let header = MenuItem::entry("Section Title", None, None::<String>);
-    assert_eq!(header.name, "Section Title");
-    assert!(header.key.is_none());
-    assert!(header.command.is_none());
+    let header = MenuItem::entry("Section Title", None, None);
+    assert_eq!(
+        header,
+        MenuItem::Entry {
+            name: "Section Title".to_string(),
+            key: None,
+            command: None,
+        }
+    );
     assert!(!header.is_separator());
 
-    let mouse_only = MenuItem::entry("Click Me", None, Some("display-message 'clicked'"));
-    assert_eq!(mouse_only.name, "Click Me");
-    assert!(mouse_only.key.is_none());
+    let mouse_only = MenuItem::entry(
+        "Click Me",
+        None,
+        Some("display-message 'clicked'".to_string()),
+    );
     assert_eq!(
-        mouse_only.command.as_deref(),
-        Some("display-message 'clicked'")
+        mouse_only,
+        MenuItem::Entry {
+            name: "Click Me".to_string(),
+            key: None,
+            command: Some("display-message 'clicked'".to_string()),
+        }
     );
 }
 
@@ -77,9 +95,17 @@ fn test_menu_item_keyless_and_commandless() {
 #[test]
 fn test_menu_construction() {
     let items = vec![
-        MenuItem::entry("Item One", Some(Key::new("1").unwrap()), Some("cmd1")),
+        MenuItem::entry(
+            "Item One",
+            Some(Key::new("1").unwrap()),
+            Some("cmd1".to_string()),
+        ),
         MenuItem::separator(),
-        MenuItem::entry("Item Two", Some(Key::new("2").unwrap()), Some("cmd2")),
+        MenuItem::entry(
+            "Item Two",
+            Some(Key::new("2").unwrap()),
+            Some("cmd2".to_string()),
+        ),
     ];
 
     let menu = Menu::new("Window Actions", items);
@@ -269,7 +295,7 @@ fn test_display_panes_options_flags() {
 #[test]
 fn test_client_message_validation_nul() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
@@ -289,7 +315,7 @@ fn test_client_message_validation_nul() {
 #[test]
 fn test_client_prompt_validation_nul() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
@@ -308,7 +334,7 @@ fn test_client_prompt_validation_nul() {
 #[test]
 fn test_client_refresh_and_display_panes_live() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
@@ -336,7 +362,7 @@ fn test_client_refresh_and_display_panes_live() {
 #[test]
 fn test_client_popup_and_close_live() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
@@ -362,7 +388,7 @@ fn test_client_popup_and_close_live() {
 #[test]
 fn test_server_clients_query_and_handle() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let conn = server
         .open_control(&sess, ControlOptions::default())
         .unwrap();
@@ -381,7 +407,7 @@ fn test_server_clients_query_and_handle() {
     assert!(!ctrl_client.name.as_str().is_empty());
     assert_eq!(ctrl_client.session_id.as_ref(), Some(sess.id()));
 
-    let client_handle = ctrl_client.handle(server.server().clone());
+    let client_handle = ctrl_client.handle(server.server().clone()).unwrap();
     assert_eq!(client_handle.name(), &ctrl_client.name);
 
     conn.close().unwrap();

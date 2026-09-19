@@ -15,7 +15,7 @@ use rstmux::testing::TmuxTestServer;
 #[test]
 fn test_interactive_pty_terminal_and_menu() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     // 1. Open a real OS pseudo-terminal pair via portable-pty
     let pty_system = native_pty_system();
@@ -68,7 +68,11 @@ fn test_interactive_pty_terminal_and_menu() {
         let raw_out = String::from_utf8_lossy(&guard);
         panic!("expected attached client on PTY, pty output: {raw_out:?}");
     }
-    let client = clients.first().unwrap().handle(server.server().clone());
+    let client = clients
+        .first()
+        .unwrap()
+        .handle(server.server().clone())
+        .unwrap();
 
     // 3. Display an interactive menu on this real terminal client
     let menu = Menu::new(
@@ -77,13 +81,13 @@ fn test_interactive_pty_terminal_and_menu() {
             MenuItem::entry(
                 "Option 1",
                 Some(Key::new("1").unwrap()),
-                Some("set-option -g @menu_result opt1"),
+                Some("set-option -g @menu_result opt1".to_string()),
             ),
             MenuItem::separator(),
             MenuItem::entry(
                 "Option 2",
                 Some(Key::new("2").unwrap()),
-                Some("set-option -g @menu_result opt2"),
+                Some("set-option -g @menu_result opt2".to_string()),
             ),
         ],
     );

@@ -13,7 +13,7 @@ use rstmux::testing::TmuxTestServer;
 #[test]
 fn test_option_inheritance_global_to_session() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     // Set user option in global session scope
     server
@@ -30,7 +30,7 @@ fn test_option_inheritance_global_to_session() {
 #[test]
 fn test_option_local_override_and_inheritance() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     // Set global default
     server
@@ -58,14 +58,16 @@ fn test_option_local_override_and_inheritance() {
 #[test]
 fn test_option_cascade_unset_from_window() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
 
     // Set global window option
     server
@@ -98,7 +100,7 @@ fn test_option_cascade_unset_from_window() {
 #[test]
 fn test_option_list_with_inherited_flag() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     // Query options with inherited flag
     let entries_inherited = sess
@@ -129,11 +131,11 @@ fn test_option_list_with_inherited_flag() {
 #[test]
 fn test_option_list_with_hooks_flag() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     // Register a hook in session scope
-    let cmd = Command::new("set-option", &["@hook_ran", "1"]).unwrap();
-    let seq = CommandSequence::new(vec![cmd]).unwrap();
+    let cmd = Command::with_args("set-option", &["@hook_ran", "1"]).unwrap();
+    let seq = CommandSequence::new(vec![cmd]);
     sess.hooks().set("after-new-window", &seq).unwrap();
 
     // Query options with hooks: true
@@ -156,7 +158,7 @@ fn test_option_list_with_hooks_flag() {
 #[test]
 fn test_option_format_expansion() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     // Set option expanding #{session_windows}
     sess.options()
@@ -179,7 +181,7 @@ fn test_option_format_expansion() {
 #[test]
 fn test_option_append_string() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     // Set initial value
     sess.options().set_user("append_probe", "hello").unwrap();
@@ -204,7 +206,7 @@ fn test_option_append_string() {
 #[test]
 fn test_option_only_if_unset() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     // Set initially with only_if_unset: true
     sess.options()
@@ -240,7 +242,7 @@ fn test_option_only_if_unset() {
 #[test]
 fn test_option_toggle_without_value() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     // Set monitor-activity to "on" explicitly
     sess.options()
@@ -292,7 +294,7 @@ fn test_option_toggle_without_value() {
 #[test]
 fn test_array_options_sparse_indexing() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     // Set sparse array entries
     sess.options()
@@ -330,7 +332,7 @@ fn test_array_options_sparse_indexing() {
 #[test]
 fn test_array_options_update_array() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let updates = vec![
         ArrayUpdate {
@@ -377,7 +379,7 @@ fn test_array_options_update_array() {
 #[test]
 fn test_environment_variables_lifecycle() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let env = sess.environment();
 
     // Set variable
@@ -409,7 +411,7 @@ fn test_environment_hidden_variables() {
 #[test]
 fn test_environment_list_entries() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let env = sess.environment();
 
     env.set("RSTMUX_LIST_A", "val_a").unwrap();
@@ -430,7 +432,7 @@ fn test_environment_list_entries() {
 #[test]
 fn test_typed_options_boundary_values() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     // Server escape-time at 0 ms
     server.options().set_escape_time(0).unwrap();
@@ -459,7 +461,7 @@ fn test_typed_options_boundary_values() {
 #[test]
 fn test_options_validation_invalid_inputs() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     // Empty option name
     let err_empty = sess.options().set("", SetOptionOptions::default());

@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use rstmux::control::codec::{ControlFrame, parse_control_line};
 use rstmux::control::events::Event;
 use rstmux::error::Error;
-use rstmux::handles::PaneID;
+use rstmux::handles::PaneId;
 
 /// Helper function to parse a line into a [`ControlFrame`] after trimming trailing CRLF.
 fn parse_line(raw: &[u8]) -> Result<ControlFrame, Error> {
@@ -23,8 +23,8 @@ fn parse_line(raw: &[u8]) -> Result<ControlFrame, Error> {
 /// Verifies `%begin`, `%end`, and `%error` frame boundary markers parse timestamps and flags.
 #[test]
 fn test_codec_frame_boundary_markers() {
-    // %begin timestamp flags
-    let frame1 = parse_line(b"%begin 1234567890 42\n").unwrap();
+    // %begin timestamp command-number flags
+    let frame1 = parse_line(b"%begin 1234567890 0 42\n").unwrap();
     assert_eq!(
         frame1,
         ControlFrame::Begin {
@@ -33,8 +33,8 @@ fn test_codec_frame_boundary_markers() {
         }
     );
 
-    // %end timestamp flags
-    let frame2 = parse_line(b"%end 1234567890 42\n").unwrap();
+    // %end timestamp command-number flags
+    let frame2 = parse_line(b"%end 1234567890 0 42\n").unwrap();
     assert_eq!(
         frame2,
         ControlFrame::End {
@@ -43,8 +43,8 @@ fn test_codec_frame_boundary_markers() {
         }
     );
 
-    // %error timestamp flags
-    let frame3 = parse_line(b"%error 1234567890 1\n").unwrap();
+    // %error timestamp command-number flags
+    let frame3 = parse_line(b"%error 1234567890 0 1\n").unwrap();
     assert_eq!(
         frame3,
         ControlFrame::Error {
@@ -76,12 +76,12 @@ fn test_codec_data_lines() {
 #[test]
 fn test_codec_command_numbers_may_have_gaps() {
     let lines: [(&[u8], u64, u32); 6] = [
-        (b"%begin 100 42\n", 100, 42),
-        (b"%end 100 42\n", 100, 42),
-        (b"%begin 100 928\n", 100, 928),
-        (b"%end 100 928\n", 100, 928),
-        (b"%begin 999999999 1048576\n", 999_999_999, 1_048_576),
-        (b"%end 999999999 1048576\n", 999_999_999, 1_048_576),
+        (b"%begin 100 42 1\n", 100, 1),
+        (b"%end 100 42 1\n", 100, 1),
+        (b"%begin 100 928 1\n", 100, 1),
+        (b"%end 100 928 1\n", 100, 1),
+        (b"%begin 999999999 4294967296 0\n", 999_999_999, 0),
+        (b"%end 999999999 4294967296 0\n", 999_999_999, 0),
     ];
 
     for (line, expected_ts, expected_flags) in lines {
@@ -114,7 +114,7 @@ fn test_codec_error_preserves_diagnostic() {
         frames[0],
         ControlFrame::Begin {
             timestamp: 1,
-            flags: 4,
+            flags: 1,
         }
     );
     assert_eq!(
@@ -125,7 +125,7 @@ fn test_codec_error_preserves_diagnostic() {
         frames[2],
         ControlFrame::Error {
             timestamp: 1,
-            flags: 4,
+            flags: 1,
         }
     );
 }
@@ -178,12 +178,12 @@ fn test_codec_interleaved_notifications_in_framing() {
         frames[0],
         ControlFrame::Begin {
             timestamp: 1,
-            flags: 10,
+            flags: 1,
         }
     );
     match &frames[1] {
         ControlFrame::Notification(Event::Output { pane_id, data, .. }) => {
-            assert_eq!(pane_id, &PaneID::new("%1").unwrap());
+            assert_eq!(pane_id, &PaneId::new("%1").unwrap());
             assert_eq!(data, b"payload-chunk-1");
         }
         other => panic!("expected Output notification, got {other:?}"),
@@ -194,7 +194,7 @@ fn test_codec_interleaved_notifications_in_framing() {
     );
     match &frames[3] {
         ControlFrame::Notification(Event::Output { pane_id, data, .. }) => {
-            assert_eq!(pane_id, &PaneID::new("%1").unwrap());
+            assert_eq!(pane_id, &PaneId::new("%1").unwrap());
             assert_eq!(data, b"payload-chunk-2");
         }
         other => panic!("expected Output notification, got {other:?}"),
@@ -203,7 +203,7 @@ fn test_codec_interleaved_notifications_in_framing() {
         frames[4],
         ControlFrame::End {
             timestamp: 1,
-            flags: 10,
+            flags: 1,
         }
     );
 }
@@ -236,7 +236,7 @@ fn test_codec_chunked_stream_line_accumulator() {
         parsed_frames[0],
         ControlFrame::Begin {
             timestamp: 100,
-            flags: 1,
+            flags: 0,
         }
     );
     assert_eq!(
@@ -247,7 +247,7 @@ fn test_codec_chunked_stream_line_accumulator() {
         parsed_frames[2],
         ControlFrame::End {
             timestamp: 100,
-            flags: 1,
+            flags: 0,
         }
     );
     assert_eq!(
@@ -276,9 +276,9 @@ impl ControlFrameExt for ControlFrame {
 /// Verifies CRLF (`\r\n`) and LF (`\n`) line endings produce identical control frames.
 #[test]
 fn test_codec_crlf_and_lf_line_endings() {
-    let crlf_line = b"%begin 500 2\r\n";
-    let lf_line = b"%begin 500 2\n";
-    let raw_line = b"%begin 500 2";
+    let crlf_line = b"%begin 500 0 2\r\n";
+    let lf_line = b"%begin 500 0 2\n";
+    let raw_line = b"%begin 500 0 2";
 
     let f1 = parse_line(crlf_line).unwrap();
     let f2 = parse_line(lf_line).unwrap();
@@ -311,7 +311,7 @@ fn test_codec_dsc_preamble_stripping() {
         frame,
         ControlFrame::Begin {
             timestamp: 1,
-            flags: 10,
+            flags: 1,
         }
     );
 }
@@ -329,7 +329,7 @@ fn test_codec_terminal_noise_and_exit_trailer() {
         frame,
         ControlFrame::Begin {
             timestamp: 1,
-            flags: 1,
+            flags: 0,
         }
     );
 
@@ -352,7 +352,7 @@ fn test_codec_torn_record_frame_preserved() {
 }
 
 /// Verifies malformed frame headers and invalid UTF-8 bytes trigger appropriate error handling
-/// or safe defaults.
+/// without substituting default values.
 #[test]
 fn test_codec_malformed_headers_and_invalid_utf8() {
     // Non-UTF-8 bytes in begin header
@@ -367,25 +367,36 @@ fn test_codec_malformed_headers_and_invalid_utf8() {
     let invalid_utf8_error = b"%error \xff 1";
     assert!(parse_line(invalid_utf8_error).is_err());
 
-    // Frame header with missing flags defaults flags to 0
-    let partial_header = b"%begin 999";
-    let frame = parse_line(partial_header).unwrap();
-    assert_eq!(
-        frame,
-        ControlFrame::Begin {
-            timestamp: 999,
-            flags: 0,
-        }
-    );
+    for header in [
+        "%begin",
+        "%end",
+        "%error",
+        "%begin 999",
+        "%begin 999 1",
+        "%begin bad 1 0",
+        "%end 1 invalid 0",
+        "%error 1 1 nope",
+        "%begin -1 1 0",
+        "%begin +1 1 0",
+        "%begin 1 1 0 extra",
+        "%begin 18446744073709551616 1 0",
+        "%begin 1 18446744073709551616 0",
+        "%end 1 1 4294967296",
+    ] {
+        assert!(
+            matches!(parse_line(header.as_bytes()), Err(Error::Protocol(_))),
+            "accepted {header:?}"
+        );
+    }
+}
 
-    // Bare %begin with no numbers defaults both timestamp and flags to 0
-    let bare_begin = b"%begin";
-    let frame_bare = parse_line(bare_begin).unwrap();
-    // starts_with(b"%begin ") is false, but starts_with(b"%") is true -> parsed as unknown notification
-    match frame_bare {
-        ControlFrame::Notification(Event::Unknown { name, .. }) => {
-            assert_eq!(name, "begin");
-        }
-        other => panic!("expected unknown notification for bare %begin, got {other:?}"),
+#[test]
+fn test_codec_rejects_invalid_extended_output_age() {
+    for age in ["bad", "-1", "+1", "18446744073709551616"] {
+        let line = format!("%extended-output %0 {age} : data");
+        assert!(matches!(
+            parse_line(line.as_bytes()),
+            Err(Error::Protocol(_))
+        ));
     }
 }

@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use rstmux::create::NewSessionOptions;
-use rstmux::error::{Effect, Error, ObjectKind, Outcome, StepOutcome};
-use rstmux::handles::{ClientName, Pane, PaneID, SessionID, WindowID};
+use rstmux::error::{Error, ObjectKind};
+use rstmux::handles::{ClientName, Pane, PaneId, SessionId, WindowId};
 use rstmux::input::CaptureOptions;
 use rstmux::query::QueryOptions;
 use rstmux::server::ServerIdentity;
@@ -70,28 +70,28 @@ fn test_server_identity_equality_and_hashing() {
 /// display formatting, and Deref to str.
 #[test]
 fn test_session_id_validation_and_equality() {
-    assert!(SessionID::is_valid("$0"));
-    assert!(SessionID::is_valid("$1"));
-    assert!(SessionID::is_valid("$42"));
-    assert!(SessionID::is_valid("$99999"));
+    assert!(SessionId::is_valid("$0"));
+    assert!(SessionId::is_valid("$1"));
+    assert!(SessionId::is_valid("$42"));
+    assert!(SessionId::is_valid("$99999"));
 
-    assert!(!SessionID::is_valid("$01"), "leading zero not allowed");
-    assert!(!SessionID::is_valid("$"), "bare prefix not allowed");
-    assert!(!SessionID::is_valid("0"), "missing $ prefix not allowed");
-    assert!(!SessionID::is_valid("$-1"), "negative number not allowed");
-    assert!(!SessionID::is_valid(""), "empty string not allowed");
+    assert!(!SessionId::is_valid("$01"), "leading zero not allowed");
+    assert!(!SessionId::is_valid("$"), "bare prefix not allowed");
+    assert!(!SessionId::is_valid("0"), "missing $ prefix not allowed");
+    assert!(!SessionId::is_valid("$-1"), "negative number not allowed");
+    assert!(!SessionId::is_valid(""), "empty string not allowed");
 
-    let sid1 = SessionID::new("$42").unwrap();
-    let sid2 = SessionID::new("$42").unwrap();
-    let sid3 = SessionID::new("$0").unwrap();
+    let sid1 = SessionId::new("$42").unwrap();
+    let sid2 = SessionId::new("$42").unwrap();
+    let sid3 = SessionId::new("$0").unwrap();
 
     assert_eq!(sid1, sid2);
     assert_ne!(sid1, sid3);
     assert_eq!(sid1.as_str(), "$42");
-    assert_eq!(&*sid1, "$42");
+    assert_eq!(sid1.as_ref(), "$42");
     assert_eq!(format!("{sid1}"), "$42");
 
-    let err = SessionID::new("$02").unwrap_err();
+    let err = SessionId::new("$02").unwrap_err();
     assert!(matches!(err, Error::InvalidArgument(_)));
 }
 
@@ -99,26 +99,25 @@ fn test_session_id_validation_and_equality() {
 /// display formatting, and Deref to str.
 #[test]
 fn test_window_id_validation_and_equality() {
-    assert!(WindowID::is_valid("@0"));
-    assert!(WindowID::is_valid("@12"));
-    assert!(WindowID::is_valid("@100"));
+    assert!(WindowId::is_valid("@0"));
+    assert!(WindowId::is_valid("@12"));
+    assert!(WindowId::is_valid("@100"));
+    assert!(!WindowId::is_valid("@02"), "leading zero not allowed");
+    assert!(!WindowId::is_valid("@"), "bare prefix not allowed");
+    assert!(!WindowId::is_valid("12"), "missing @ prefix not allowed");
+    assert!(!WindowId::is_valid(""), "empty string not allowed");
 
-    assert!(!WindowID::is_valid("@02"), "leading zero not allowed");
-    assert!(!WindowID::is_valid("@"), "bare prefix not allowed");
-    assert!(!WindowID::is_valid("12"), "missing @ prefix not allowed");
-    assert!(!WindowID::is_valid(""), "empty string not allowed");
-
-    let wid1 = WindowID::new("@12").unwrap();
-    let wid2 = WindowID::new("@12").unwrap();
-    let wid3 = WindowID::new("@0").unwrap();
+    let wid1 = WindowId::new("@12").unwrap();
+    let wid2 = WindowId::new("@12").unwrap();
+    let wid3 = WindowId::new("@0").unwrap();
 
     assert_eq!(wid1, wid2);
     assert_ne!(wid1, wid3);
     assert_eq!(wid1.as_str(), "@12");
-    assert_eq!(&*wid1, "@12");
+    assert_eq!(wid1.as_ref(), "@12");
     assert_eq!(format!("{wid1}"), "@12");
 
-    let err = WindowID::new("@bad").unwrap_err();
+    let err = WindowId::new("@bad").unwrap_err();
     assert!(matches!(err, Error::InvalidArgument(_)));
 }
 
@@ -126,26 +125,25 @@ fn test_window_id_validation_and_equality() {
 /// display formatting, and Deref to str.
 #[test]
 fn test_pane_id_validation_and_equality() {
-    assert!(PaneID::is_valid("%0"));
-    assert!(PaneID::is_valid("%99"));
-    assert!(PaneID::is_valid("%1001"));
+    assert!(PaneId::is_valid("%0"));
+    assert!(PaneId::is_valid("%99"));
+    assert!(PaneId::is_valid("%1001"));
+    assert!(!PaneId::is_valid("%099"), "leading zero not allowed");
+    assert!(!PaneId::is_valid("%"), "bare prefix not allowed");
+    assert!(!PaneId::is_valid("99"), "missing % prefix not allowed");
+    assert!(!PaneId::is_valid(""), "empty string not allowed");
 
-    assert!(!PaneID::is_valid("%099"), "leading zero not allowed");
-    assert!(!PaneID::is_valid("%"), "bare prefix not allowed");
-    assert!(!PaneID::is_valid("99"), "missing % prefix not allowed");
-    assert!(!PaneID::is_valid(""), "empty string not allowed");
-
-    let pid1 = PaneID::new("%99").unwrap();
-    let pid2 = PaneID::new("%99").unwrap();
-    let pid3 = PaneID::new("%0").unwrap();
+    let pid1 = PaneId::new("%99").unwrap();
+    let pid2 = PaneId::new("%99").unwrap();
+    let pid3 = PaneId::new("%0").unwrap();
 
     assert_eq!(pid1, pid2);
     assert_ne!(pid1, pid3);
     assert_eq!(pid1.as_str(), "%99");
-    assert_eq!(&*pid1, "%99");
+    assert_eq!(pid1.as_ref(), "%99");
     assert_eq!(format!("{pid1}"), "%99");
 
-    let err = PaneID::new("%01").unwrap_err();
+    let err = PaneId::new("%01").unwrap_err();
     assert!(matches!(err, Error::InvalidArgument(_)));
 }
 
@@ -174,7 +172,7 @@ fn test_client_name_validation_and_equality() {
     assert_eq!(c1, c2);
     assert_ne!(c1, c3);
     assert_eq!(c1.as_str(), "/dev/pts/1");
-    assert_eq!(&*c1, "/dev/pts/1");
+    assert_eq!(c1.as_ref(), "/dev/pts/1");
     assert_eq!(format!("{c1}"), "/dev/pts/1");
 
     let err = ClientName::new("").unwrap_err();
@@ -202,35 +200,6 @@ fn test_object_kind_display_and_properties() {
         set.len(),
         5,
         "all 5 ObjectKind variants must be distinct in a set"
-    );
-}
-
-/// Verifies `Effect` mutation status enum variants, defaults, and `Outcome` step aggregation.
-#[test]
-fn test_effect_classification_and_outcome() {
-    assert_eq!(Effect::default(), Effect::NotSent);
-
-    let mut outcome = Outcome::new(Effect::Confirmed);
-    assert_eq!(outcome.effect, Effect::Confirmed);
-    assert!(outcome.steps.is_empty());
-
-    outcome.push_step(0, Effect::Confirmed);
-    outcome.push_step(1, Effect::Unknown);
-
-    assert_eq!(outcome.steps.len(), 2);
-    assert_eq!(
-        outcome.steps[0],
-        StepOutcome {
-            index: 0,
-            effect: Effect::Confirmed,
-        }
-    );
-    assert_eq!(
-        outcome.steps[1],
-        StepOutcome {
-            index: 1,
-            effect: Effect::Unknown,
-        }
     );
 }
 
@@ -278,7 +247,7 @@ fn test_error_display_and_classification() {
 #[test]
 fn test_missing_object_lookup_error() {
     let server = TmuxTestServer::new().unwrap();
-    let res = server.find_session("$99999");
+    let res = server.require_session("$99999");
     assert!(
         matches!(res, Err(Error::NotFound(_))),
         "expected NotFound error looking up nonexistent session"
@@ -303,7 +272,7 @@ fn test_invalid_session_name_error() {
         "expected InvalidArgument for name with period"
     );
 
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let res3 = sess.rename("bad:name");
     assert!(
         matches!(res3, Err(Error::InvalidArgument(_))),
@@ -316,7 +285,7 @@ fn test_invalid_session_name_error() {
 #[test]
 fn test_window_infos_and_link_names() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
 
     let links = sess.windows().unwrap();
     assert!(!links.is_empty(), "expected at least one window link");
@@ -329,7 +298,11 @@ fn test_window_infos_and_link_names() {
     );
     assert!(first.active, "fixture window should be active");
 
-    let win_handle = first.handle(server.server().clone()).window();
+    let win_handle = first
+        .handle(server.server().clone())
+        .unwrap()
+        .window()
+        .unwrap();
     assert_eq!(win_handle.name().unwrap(), first.window_name);
 }
 
@@ -338,7 +311,7 @@ fn test_window_infos_and_link_names() {
 #[test]
 fn test_pane_info_parent_metadata() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let panes = server.panes().unwrap();
 
     assert!(!panes.is_empty(), "expected at least one pane on server");
@@ -385,8 +358,8 @@ fn test_unprobed_pane_handle_capture() {
     let panes = server.panes().unwrap();
     assert!(!panes.is_empty());
 
-    let inspected_pane = panes[0].handle(server.server().clone());
-    let direct_pane = Pane::from_id(server.server().clone(), panes[0].id.clone());
+    let inspected_pane = panes[0].handle(server.server().clone()).unwrap();
+    let direct_pane = Pane::from_id(server.server().clone(), panes[0].id.clone()).unwrap();
 
     let output_inspected = inspected_pane.capture(CaptureOptions::default()).unwrap();
     let output_direct = direct_pane.capture(CaptureOptions::default()).unwrap();
@@ -401,7 +374,7 @@ fn test_unprobed_pane_handle_capture() {
 #[test]
 fn test_server_format_and_format_multi() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let sid_str = sess.id().as_str();
 
     let evaluated_name = server.format(Some(sid_str), "#{session_name}").unwrap();

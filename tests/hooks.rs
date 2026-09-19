@@ -9,8 +9,8 @@ fn test_global_hooks() {
     let server = TmuxTestServer::new().unwrap();
     let hooks = server.global_hooks();
 
-    let cmd1 = Command::new("set-option", &["-g", "@hook_fired", "1"]).unwrap();
-    let seq = CommandSequence::new(vec![cmd1]).unwrap();
+    let cmd1 = Command::with_args("set-option", &["-g", "@hook_fired", "1"]).unwrap();
+    let seq = CommandSequence::new(vec![cmd1]);
 
     // Set hook
     hooks.set("session-created", &seq).unwrap();
@@ -41,17 +41,19 @@ fn test_global_hooks() {
 #[test]
 fn test_session_and_window_hooks() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
 
-    let cmd = Command::new("set-option", &["@sess_hook", "ok"]).unwrap();
-    let seq = CommandSequence::new(vec![cmd]).unwrap();
+    let cmd = Command::with_args("set-option", &["@sess_hook", "ok"]).unwrap();
+    let seq = CommandSequence::new(vec![cmd]);
 
     // Session hook
     sess.hooks().set("pane-died", &seq).unwrap();
@@ -67,8 +69,8 @@ fn test_key_bindings() {
     let server = TmuxTestServer::new().unwrap();
 
     let key = Key::new("C-x").unwrap();
-    let cmd = Command::new("display-message", &["hello key binding"]).unwrap();
-    let seq = CommandSequence::new(vec![cmd]).unwrap();
+    let cmd = Command::with_args("display-message", &["hello key binding"]).unwrap();
+    let seq = CommandSequence::new(vec![cmd]);
 
     // Bind key
     server

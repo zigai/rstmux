@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process};
 
-use rstmux::config::{Config, Limits, LogLevel, UTF8Mode};
+use rstmux::config::{Config, Limits, LogLevel, Socket, Utf8Mode};
 use rstmux::create::{NewSessionOptions, Program, Size};
 use rstmux::error::Error;
 use rstmux::server::Server;
@@ -36,13 +36,12 @@ fn test_daemon_replacement_stale_handle_rejection() {
 
     let config_a = Config {
         binary: binary.clone(),
-        socket_path: Some(socket_path.clone()),
-        socket_name: None,
+        socket: Some(Socket::Path(socket_path.clone())),
         config_file: Some(config_file.clone()),
         env: Some(env.clone()),
         dir: Some(dir.path().to_path_buf()),
         limits: Limits::default(),
-        utf8: UTF8Mode::Default,
+        utf8: Utf8Mode::Default,
         colors_256: false,
         terminal_features: Vec::new(),
         log_level: LogLevel::None,
@@ -55,7 +54,7 @@ fn test_daemon_replacement_stale_handle_rejection() {
         .new_session(
             NewSessionOptions::default()
                 .name("fixture")
-                .program(Program::exec("/bin/sh", &[] as &[&str]))
+                .program(Program::exec("/bin/sh"))
                 .size(Size {
                     width: 80,
                     height: 24,
@@ -76,13 +75,12 @@ fn test_daemon_replacement_stale_handle_rejection() {
     // 3. Start Server B on the EXACT same socket path with a new session "replacement"
     let config_b = Config {
         binary,
-        socket_path: Some(socket_path),
-        socket_name: None,
+        socket: Some(Socket::Path(socket_path)),
         config_file: Some(config_file),
         env: Some(env),
         dir: Some(dir.path().to_path_buf()),
         limits: Limits::default(),
-        utf8: UTF8Mode::Default,
+        utf8: Utf8Mode::Default,
         colors_256: false,
         terminal_features: Vec::new(),
         log_level: LogLevel::None,
@@ -94,7 +92,7 @@ fn test_daemon_replacement_stale_handle_rejection() {
         .new_session(
             NewSessionOptions::default()
                 .name("replacement")
-                .program(Program::exec("/bin/sh", &[] as &[&str]))
+                .program(Program::exec("/bin/sh"))
                 .size(Size {
                     width: 80,
                     height: 24,

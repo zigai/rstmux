@@ -24,7 +24,7 @@ fn test_server_options() {
 #[test]
 fn test_session_options() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let opts = sess.options();
 
     // mouse
@@ -46,14 +46,16 @@ fn test_session_options() {
 #[test]
 fn test_window_options() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
     let opts = win.options();
 
     // aggressive-resize
@@ -72,14 +74,16 @@ fn test_window_options() {
 #[test]
 fn test_pane_options() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let win = sess
         .windows()
         .unwrap()
         .first()
         .unwrap()
         .handle(server.server().clone())
-        .window();
+        .unwrap()
+        .window()
+        .unwrap();
     let pane = win.active_pane().unwrap();
     let opts = pane.options();
 
@@ -95,7 +99,7 @@ fn test_pane_options() {
 #[test]
 fn test_user_options() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let opts = sess.options();
 
     // Set custom @my-user-opt
@@ -109,7 +113,7 @@ fn test_user_options() {
 #[test]
 fn test_array_options() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let opts = sess.options();
 
     // Update terminal-features or command-alias array
@@ -132,7 +136,7 @@ fn test_array_options() {
 #[test]
 fn test_list_options() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let opts = sess.options();
 
     opts.set_mouse(true).unwrap();

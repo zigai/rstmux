@@ -46,7 +46,7 @@ const METAMORPHIC_CORPUS: &[&str] = &[
 #[test]
 fn test_metamorphic_user_options_roundtrip() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.find_session("fixture").unwrap();
+    let sess = server.require_session("fixture").unwrap();
     let opts = sess.options();
 
     for (idx, &val) in METAMORPHIC_CORPUS.iter().enumerate() {

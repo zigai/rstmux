@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rstmux::config::{
     Config, DEFAULT_COMMAND_TIMEOUT, DEFAULT_CONCURRENT, DEFAULT_INPUT_BYTES, DEFAULT_OUTPUT_BYTES,
-    Endpoint, Limits, LogLevel, StartPolicy, UTF8Mode,
+    Endpoint, Limits, LogLevel, Socket, StartPolicy, Utf8Mode,
 };
 use rstmux::error::Error;
 use rstmux::server::Server;
@@ -17,12 +17,11 @@ fn test_config_default_values() {
     let cfg = Config::default();
 
     assert_eq!(cfg.binary, PathBuf::from("tmux"));
-    assert!(cfg.socket_path.is_none());
-    assert!(cfg.socket_name.is_none());
+    assert!(cfg.socket.is_none());
     assert!(cfg.config_file.is_none());
     assert!(cfg.env.is_none());
     assert!(cfg.dir.is_none());
-    assert_eq!(cfg.utf8, UTF8Mode::Default);
+    assert_eq!(cfg.utf8, Utf8Mode::Default);
     assert!(!cfg.colors_256);
     assert!(cfg.terminal_features.is_empty());
     assert_eq!(cfg.log_level, LogLevel::None);
@@ -51,7 +50,7 @@ fn test_config_limits_constants() {
 #[test]
 fn test_config_socket_name_validation_valid() {
     for name in &["default", "work", "my-sock", "custom_42", "session.name"] {
-        let cfg = Config::new().with_socket_name(*name);
+        let cfg = Config::new().socket_name(*name);
         assert!(
             cfg.validate().is_ok(),
             "expected valid socket name {name:?} to pass validation"
@@ -62,7 +61,7 @@ fn test_config_socket_name_validation_valid() {
 /// Tests that an empty socket name is rejected.
 #[test]
 fn test_config_socket_name_validation_empty() {
-    let cfg = Config::new().with_socket_name("");
+    let cfg = Config::new().socket_name("");
     assert!(cfg.validate().is_err());
 }
 
@@ -72,7 +71,7 @@ fn test_config_socket_name_validation_path_traversal() {
     let invalid_names = [".", "..", "../escape", "foo/bar", "/tmp/sock", "a/b/c"];
 
     for name in &invalid_names {
-        let cfg = Config::new().with_socket_name(*name);
+        let cfg = Config::new().socket_name(*name);
         assert!(
             cfg.validate().is_err(),
             "expected path traversal socket name {name:?} to be rejected"
@@ -83,34 +82,41 @@ fn test_config_socket_name_validation_path_traversal() {
 /// Tests that socket names containing embedded NUL bytes are rejected.
 #[test]
 fn test_config_socket_name_validation_nul_byte() {
-    let cfg = Config::new().with_socket_name("bad\0name");
+    let cfg = Config::new().socket_name("bad\0name");
     assert!(cfg.validate().is_err());
 
-    let cfg_bare_nul = Config::new().with_socket_name("\0");
+    let cfg_bare_nul = Config::new().socket_name("\0");
     assert!(cfg_bare_nul.validate().is_err());
 }
 
-/// Tests that specifying both socket_path and socket_name is rejected.
+/// Tests that socket path and socket name are mutually exclusive via the Socket enum.
 #[test]
 fn test_config_socket_path_and_name_mutual_exclusion() {
-    let mut cfg = Config::new();
-    cfg.socket_path = Some(PathBuf::from("/tmp/custom.sock"));
-    cfg.socket_name = Some("custom".to_string());
+    let cfg1 = Config::new()
+        .socket_name("custom")
+        .socket_path("/tmp/custom.sock");
+    assert_eq!(
+        cfg1.socket,
+        Some(Socket::Path(PathBuf::from("/tmp/custom.sock")))
+    );
 
-    assert!(cfg.validate().is_err());
+    let cfg2 = Config::new()
+        .socket_path("/tmp/custom.sock")
+        .socket_name("custom");
+    assert_eq!(cfg2.socket, Some(Socket::Name("custom".to_string())));
 }
 
 /// Tests that socket paths containing embedded NUL bytes are rejected.
 #[test]
 fn test_config_socket_path_nul_byte_rejection() {
-    let cfg = Config::new().with_socket_path("/tmp/bad\0path.sock");
+    let cfg = Config::new().socket_path("/tmp/bad\0path.sock");
     assert!(cfg.validate().is_err());
 }
 
 /// Tests that config file paths containing embedded NUL bytes are rejected.
 #[test]
 fn test_config_file_nul_byte_rejection() {
-    let cfg = Config::new().with_config_file("/tmp/bad\0tmux.conf");
+    let cfg = Config::new().config_file("/tmp/bad\0tmux.conf");
     assert!(cfg.validate().is_err());
 }
 
@@ -123,7 +129,7 @@ fn test_config_terminal_features_valid() {
         "bidi".to_string(),
         "clipboard".to_string(),
     ];
-    let cfg = Config::new().with_terminal_features(features);
+    let cfg = Config::new().terminal_features(features);
     assert!(cfg.validate().is_ok());
 }
 
@@ -141,7 +147,7 @@ fn test_config_terminal_features_invalid() {
     ];
 
     for bad in &bad_feature_sets {
-        let cfg = Config::new().with_terminal_features(bad.clone());
+        let cfg = Config::new().terminal_features(bad.clone());
         assert!(
             cfg.validate().is_err(),
             "expected terminal features {bad:?} to be rejected"
@@ -153,11 +159,10 @@ fn test_config_terminal_features_invalid() {
 #[test]
 fn test_config_builder_socket_name_clears_path() {
     let cfg = Config::new()
-        .with_socket_path("/tmp/custom.sock")
-        .with_socket_name("mysock");
+        .socket_path("/tmp/custom.sock")
+        .socket_name("mysock");
 
-    assert!(cfg.socket_path.is_none());
-    assert_eq!(cfg.socket_name.as_deref(), Some("mysock"));
+    assert_eq!(cfg.socket, Some(Socket::Name("mysock".to_string())));
     assert!(cfg.validate().is_ok());
 }
 
@@ -165,13 +170,12 @@ fn test_config_builder_socket_name_clears_path() {
 #[test]
 fn test_config_builder_socket_path_clears_name() {
     let cfg = Config::new()
-        .with_socket_name("mysock")
-        .with_socket_path("/tmp/custom.sock");
+        .socket_name("mysock")
+        .socket_path("/tmp/custom.sock");
 
-    assert!(cfg.socket_name.is_none());
     assert_eq!(
-        cfg.socket_path.as_deref(),
-        Some(Path::new("/tmp/custom.sock"))
+        cfg.socket,
+        Some(Socket::Path(PathBuf::from("/tmp/custom.sock")))
     );
     assert!(cfg.validate().is_ok());
 }
@@ -187,16 +191,16 @@ fn test_config_builder_all_setters() {
     };
 
     let cfg = Config::new()
-        .with_socket_name("custom")
-        .with_config_file("/etc/tmux.conf")
-        .with_dir("/tmp")
-        .with_limits(limits)
-        .with_colors_256(true)
-        .with_utf8(UTF8Mode::Force)
-        .with_log_level(LogLevel::Debug)
-        .with_terminal_features(vec!["256".to_string(), "RGB".to_string()]);
+        .socket_name("custom")
+        .config_file("/etc/tmux.conf")
+        .dir("/tmp")
+        .limits(limits)
+        .colors_256(true)
+        .utf8(Utf8Mode::Force)
+        .log_level(LogLevel::Debug)
+        .terminal_features(vec!["256".to_string(), "RGB".to_string()]);
 
-    assert_eq!(cfg.socket_name.as_deref(), Some("custom"));
+    assert_eq!(cfg.socket, Some(Socket::Name("custom".to_string())));
     assert_eq!(
         cfg.config_file.as_deref(),
         Some(Path::new("/etc/tmux.conf"))
@@ -204,7 +208,7 @@ fn test_config_builder_all_setters() {
     assert_eq!(cfg.dir.as_deref(), Some(Path::new("/tmp")));
     assert_eq!(cfg.limits, limits);
     assert!(cfg.colors_256);
-    assert_eq!(cfg.utf8, UTF8Mode::Force);
+    assert_eq!(cfg.utf8, Utf8Mode::Force);
     assert_eq!(cfg.log_level, LogLevel::Debug);
     assert_eq!(cfg.terminal_features, vec!["256", "RGB"]);
     assert!(cfg.validate().is_ok());
@@ -214,8 +218,7 @@ fn test_config_builder_all_setters() {
 #[test]
 fn test_endpoint_display_explicit_socket_path() {
     let ep = Endpoint {
-        socket_path: Some(PathBuf::from("/var/run/tmux.sock")),
-        socket_name: None,
+        socket: Some(Socket::Path(PathBuf::from("/var/run/tmux.sock"))),
         temp_dir: PathBuf::from("/tmp"),
         uid: 1000,
     };
@@ -227,8 +230,7 @@ fn test_endpoint_display_explicit_socket_path() {
 #[test]
 fn test_endpoint_display_named_socket() {
     let ep = Endpoint {
-        socket_path: None,
-        socket_name: Some("work".to_string()),
+        socket: Some(Socket::Name("work".to_string())),
         temp_dir: PathBuf::from("/tmp"),
         uid: 1000,
     };
@@ -240,8 +242,7 @@ fn test_endpoint_display_named_socket() {
 #[test]
 fn test_endpoint_display_default_socket() {
     let ep = Endpoint {
-        socket_path: None,
-        socket_name: None,
+        socket: None,
         temp_dir: PathBuf::from("/tmp"),
         uid: 1000,
     };
@@ -253,9 +254,9 @@ fn test_endpoint_display_default_socket() {
 #[test]
 fn test_server_base_args_flag_emission() {
     let mut cfg = Config::new();
-    cfg.socket_name = Some("custom".to_string());
+    cfg.socket = Some(Socket::Name("custom".to_string()));
     cfg.config_file = Some(PathBuf::from("/path/to/tmux.conf"));
-    cfg.utf8 = UTF8Mode::Force;
+    cfg.utf8 = Utf8Mode::Force;
     cfg.colors_256 = true;
     cfg.login_shell = true;
     cfg.log_level = LogLevel::Debug;
@@ -289,8 +290,8 @@ fn test_server_base_args_flag_emission() {
 #[test]
 fn test_server_base_args_utf8_omit_and_verbose() {
     let mut cfg = Config::new();
-    cfg.socket_name = Some("sock".to_string());
-    cfg.utf8 = UTF8Mode::Omit;
+    cfg.socket = Some(Socket::Name("sock".to_string()));
+    cfg.utf8 = Utf8Mode::Omit;
     cfg.log_level = LogLevel::Verbose;
 
     let server = Server::new(cfg).unwrap();
@@ -309,23 +310,23 @@ fn test_server_endpoint_resolution_from_env() {
     cfg.env = Some(vec!["TMUX=/tmp/from-env.sock,123,0".to_string()]);
     let server = Server::new(cfg).unwrap();
     assert_eq!(
-        server.endpoint().socket_path,
-        Some(PathBuf::from("/tmp/from-env.sock"))
+        server.endpoint().socket,
+        Some(Socket::Path(PathBuf::from("/tmp/from-env.sock")))
     );
 
     // 2. Explicit socket_path overrides TMUX in env
     let mut cfg_override = Config::new();
-    cfg_override.socket_path = Some(PathBuf::from("/tmp/explicit.sock"));
+    cfg_override.socket = Some(Socket::Path(PathBuf::from("/tmp/explicit.sock")));
     cfg_override.env = Some(vec!["TMUX=/tmp/from-env.sock,123,0".to_string()]);
     let server_override = Server::new(cfg_override).unwrap();
     assert_eq!(
-        server_override.endpoint().socket_path,
-        Some(PathBuf::from("/tmp/explicit.sock"))
+        server_override.endpoint().socket,
+        Some(Socket::Path(PathBuf::from("/tmp/explicit.sock")))
     );
 
     // 3. TMUX_TMPDIR in env overrides default temp dir
     let mut cfg_tmpdir = Config::new();
-    cfg_tmpdir.socket_name = Some("work".to_string());
+    cfg_tmpdir.socket = Some(Socket::Name("work".to_string()));
     cfg_tmpdir.env = Some(vec!["TMUX_TMPDIR=/var/run/tmux".to_string()]);
     let server_tmpdir = Server::new(cfg_tmpdir).unwrap();
     assert_eq!(
@@ -338,8 +339,7 @@ fn test_server_endpoint_resolution_from_env() {
 #[test]
 fn test_server_new_validation_purity() {
     let mut bad_cfg = Config::new();
-    bad_cfg.socket_name = Some("../escape".to_string());
-
+    bad_cfg.socket = Some(Socket::Name("../escape".to_string()));
     let res = Server::new(bad_cfg);
     assert!(res.is_err());
 }
@@ -354,7 +354,7 @@ fn test_start_policy_variants() {
 /// Tests that configuration validation error is specifically Error::InvalidArgument.
 #[test]
 fn test_config_validation_error_type() {
-    let cfg = Config::new().with_socket_name("");
+    let cfg = Config::new().socket_name("");
     match cfg.validate() {
         Err(Error::InvalidArgument(msg)) => {
             assert!(msg.contains("invalid socket name"));
