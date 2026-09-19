@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::command::{Command, RunOptions, StartPolicy};
 use crate::error::{Error, Result};
 use crate::server::Server;
-use crate::wire::{parse_records, record_format, valid_string};
+use crate::wire::{parse_field, parse_optional_field, parse_records, record_format, valid_string};
 
 /// Identifies a tmux paste buffer by explicit name or the automatic most recent stack top.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -80,19 +80,15 @@ impl Server {
     pub fn buffers(&self) -> Result<Vec<BufferInfo>> {
         let fields = ["buffer_name", "buffer_size", "buffer_created"];
         let fmt = record_format(&fields);
-        let cmd = Command::new("list-buffers", &["-F", &fmt])?;
+        let cmd = Command::with_args("list-buffers", &["-F", &fmt])?;
 
-        let res = self.run_with(
-            cmd,
+        let res = self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
-
-        if res.exit_code != Some(0) {
-            return Ok(Vec::new());
-        }
 
         let rows = parse_records(&res.stdout, fields.len())?;
         let mut out = Vec::with_capacity(rows.len());
@@ -103,12 +99,9 @@ impl Server {
                 None => continue,
             };
 
-            let size = row
-                .get(1)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
+            let size = parse_field::<usize>(row.get(1), "buffer_size")?;
 
-            let created = row.get(2).and_then(|c| return c.parse::<i64>().ok());
+            let created = parse_optional_field::<i64>(row.get(2), "buffer_created")?;
 
             out.push(BufferInfo {
                 name,
@@ -130,9 +123,9 @@ impl Server {
             }
         }
 
-        let cmd = Command::new("show-buffer", &args)?;
+        let cmd = Command::with_args("show-buffer", &args)?;
         let res = self.run_with(
-            cmd,
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -140,16 +133,12 @@ impl Server {
         )?;
 
         if res.exit_code != Some(0) {
-            let stderr = res.stderr_string().unwrap_or_default();
+            let stderr = String::from_utf8_lossy(&res.stderr);
             if stderr.contains("no buffer") {
                 return Err(Error::NotFound("buffer not found".to_string()));
             }
-            return Err(Error::CommandFailed {
-                command: "show-buffer".to_string(),
-                exit_code: res.exit_code,
-                stderr,
-            });
         }
+        res.check_success(cmd.name())?;
 
         return Ok(res.stdout);
     }
@@ -171,22 +160,14 @@ impl Server {
             args.insert(0, "-b");
         }
 
-        let cmd = Command::new("load-buffer", &args)?;
-        let res = self.run_with(
-            cmd,
+        let cmd = Command::with_args("load-buffer", &args)?;
+        self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: Some(data.to_vec()),
             },
         )?;
-
-        if res.exit_code != Some(0) {
-            return Err(Error::CommandFailed {
-                command: "load-buffer".to_string(),
-                exit_code: res.exit_code,
-                stderr: res.stderr_string().unwrap_or_default(),
-            });
-        }
 
         return Ok(());
     }
@@ -201,9 +182,9 @@ impl Server {
             }
         }
 
-        let cmd = Command::new("delete-buffer", &args)?;
+        let cmd = Command::with_args("delete-buffer", &args)?;
         let res = self.run_with(
-            cmd,
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -211,16 +192,12 @@ impl Server {
         )?;
 
         if res.exit_code != Some(0) {
-            let stderr = res.stderr_string().unwrap_or_default();
+            let stderr = String::from_utf8_lossy(&res.stderr);
             if stderr.contains("no buffer") {
                 return Err(Error::NotFound("buffer not found".to_string()));
             }
-            return Err(Error::CommandFailed {
-                command: "delete-buffer".to_string(),
-                exit_code: res.exit_code,
-                stderr,
-            });
         }
+        res.check_success(cmd.name())?;
 
         return Ok(());
     }
@@ -242,22 +219,14 @@ impl Server {
         }
         args.push(&path_str);
 
-        let cmd = Command::new("load-buffer", &args)?;
-        let res = self.run_with(
-            cmd,
+        let cmd = Command::with_args("load-buffer", &args)?;
+        self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
-
-        if res.exit_code != Some(0) {
-            return Err(Error::CommandFailed {
-                command: "load-buffer".to_string(),
-                exit_code: res.exit_code,
-                stderr: res.stderr_string().unwrap_or_default(),
-            });
-        }
 
         return Ok(());
     }
@@ -282,22 +251,14 @@ impl Server {
         }
         args.push(&path_str);
 
-        let cmd = Command::new("save-buffer", &args)?;
-        let res = self.run_with(
-            cmd,
+        let cmd = Command::with_args("save-buffer", &args)?;
+        self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
-
-        if res.exit_code != Some(0) {
-            return Err(Error::CommandFailed {
-                command: "save-buffer".to_string(),
-                exit_code: res.exit_code,
-                stderr: res.stderr_string().unwrap_or_default(),
-            });
-        }
 
         return Ok(());
     }

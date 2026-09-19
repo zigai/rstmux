@@ -2,6 +2,7 @@
 
 use crate::command::{Command, CommandSequence, RunOptions, StartPolicy};
 use crate::error::{Error, Result};
+use crate::handles::{PaneId, SessionId, WindowId};
 use crate::input::Key;
 use crate::server::Server;
 use crate::wire::valid_string;
@@ -51,31 +52,31 @@ impl HookScope {
 
     /// Session-specific hook scope.
     #[must_use]
-    pub fn session(server: Server, session_id: impl Into<String>) -> Self {
+    pub fn session(server: Server, session_id: SessionId) -> Self {
         return Self {
             server,
             flag: None,
-            target_id: Some(session_id.into()),
+            target_id: Some(session_id.to_string()),
         };
     }
 
     /// Window-specific hook scope (`-w` flag).
     #[must_use]
-    pub fn window(server: Server, window_id: impl Into<String>) -> Self {
+    pub fn window(server: Server, window_id: WindowId) -> Self {
         return Self {
             server,
             flag: Some("-w"),
-            target_id: Some(window_id.into()),
+            target_id: Some(window_id.to_string()),
         };
     }
 
     /// Pane-specific hook scope (`-p` flag).
     #[must_use]
-    pub fn pane(server: Server, pane_id: impl Into<String>) -> Self {
+    pub fn pane(server: Server, pane_id: PaneId) -> Self {
         return Self {
             server,
             flag: Some("-p"),
-            target_id: Some(pane_id.into()),
+            target_id: Some(pane_id.to_string()),
         };
     }
 
@@ -94,11 +95,11 @@ impl HookScope {
             args.push(t.clone());
         }
         args.push(hook.to_string());
-        args.push(command.to_wire_args().join(" "));
+        args.push(command.to_command_text()?);
 
-        let cmd = Command::new("set-hook", &args)?;
-        self.server.run_with(
-            cmd,
+        let cmd = Command::with_args("set-hook", &args)?;
+        self.server.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -122,11 +123,11 @@ impl HookScope {
             args.push(t.clone());
         }
         args.push(hook.to_string());
-        args.push(command.to_wire_args().join(" "));
+        args.push(command.to_command_text()?);
 
-        let cmd = Command::new("set-hook", &args)?;
-        self.server.run_with(
-            cmd,
+        let cmd = Command::with_args("set-hook", &args)?;
+        self.server.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -151,9 +152,9 @@ impl HookScope {
         }
         args.push(hook.to_string());
 
-        let cmd = Command::new("set-hook", &args)?;
-        self.server.run_with(
-            cmd,
+        let cmd = Command::with_args("set-hook", &args)?;
+        self.server.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -178,9 +179,9 @@ impl HookScope {
         }
         args.push(hook.to_string());
 
-        let cmd = Command::new("set-hook", &args)?;
-        self.server.run_with(
-            cmd,
+        let cmd = Command::with_args("set-hook", &args)?;
+        self.server.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -200,18 +201,14 @@ impl HookScope {
             args.push(t.clone());
         }
 
-        let cmd = Command::new("show-hooks", &args)?;
-        let res = self.server.run_with(
-            cmd,
+        let cmd = Command::with_args("show-hooks", &args)?;
+        let res = self.server.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
-
-        if res.exit_code != Some(0) {
-            return Ok(Vec::new());
-        }
 
         let output_str = res.stdout_string()?;
         let mut out = Vec::new();
@@ -269,11 +266,11 @@ impl Server {
         }
 
         args.push(key.to_string());
-        args.push(command.to_wire_args().join(" "));
+        args.push(command.to_command_text()?);
 
-        let cmd = Command::new("bind-key", &args)?;
-        self.run_with(
-            cmd,
+        let cmd = Command::with_args("bind-key", &args)?;
+        self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -299,9 +296,9 @@ impl Server {
 
         args.push(key.to_string());
 
-        let cmd = Command::new("unbind-key", &args)?;
-        self.run_with(
-            cmd,
+        let cmd = Command::with_args("unbind-key", &args)?;
+        self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,

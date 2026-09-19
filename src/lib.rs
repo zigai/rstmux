@@ -22,7 +22,7 @@ pub mod create;
 pub mod current;
 pub mod environment;
 pub mod error;
-pub mod executor;
+pub(crate) mod executor;
 pub mod handles;
 pub mod hooks;
 pub mod input;
@@ -33,7 +33,7 @@ pub mod query;
 pub mod records;
 pub mod server;
 pub mod testing;
-pub mod wire;
+pub(crate) mod wire;
 
 // Re-exports of primary types
 pub use attach::{AttachOptions, PreparedCommand};
@@ -48,21 +48,22 @@ pub use command::{
 };
 pub use config::{
     Config, DEFAULT_COMMAND_TIMEOUT, DEFAULT_CONCURRENT, DEFAULT_INPUT_BYTES, DEFAULT_OUTPUT_BYTES,
-    Endpoint, Limits, LogLevel, StartPolicy, UTF8Mode,
+    Endpoint, Limits, LogLevel, Socket, StartPolicy, Utf8Mode,
 };
 pub use control::{
     ControlConnection, ControlNewSessionOptions, ControlOptions, Event, EventOptions, EventStream,
+    RecvError, RecvTimeoutError,
 };
 pub use coordination::SourceOptions;
 pub use create::{
-    Direction, NewSessionOptions, NewWindowOptions, Program, RespawnOptions, Size, SplitOptions,
-    SplitSize,
+    Direction, NewSessionOptions, NewWindowOptions, Placement, Program, RespawnOptions, Size,
+    SplitOptions, SplitSize,
 };
 pub use current::{CurrentSession, EnvironmentDiscovery, current, discover_environment};
 pub use environment::EnvironmentScope;
-pub use error::{Effect, Error, ObjectKind, Outcome, Result, StepOutcome};
+pub use error::{Error, ObjectKind, Result};
 pub use handles::{
-    Client, ClientName, Pane, PaneID, Session, SessionID, Window, WindowID, WindowLink,
+    Client, ClientName, Pane, PaneId, Session, SessionId, Window, WindowId, WindowLink,
 };
 pub use hooks::{HookEntry, HookScope, KeyBinding};
 pub use input::{CaptureOptions, CaptureScreen, CopyAction, CopyModeOptions, Key, SendKeysOptions};

@@ -1,13 +1,14 @@
 //! Window handle operations and layout management.
 
 use crate::create::{RespawnOptions, SplitOptions, build_program_args};
-use crate::error::{Error, ObjectKind, Result};
+use crate::error::{Error, Result};
 use crate::handles::inner::Handle;
-use crate::handles::{Pane, PaneID, Session, SessionID, WindowID, WindowLink};
+use crate::handles::{Pane, PaneId, Session, SessionId, WindowId, WindowLink};
 use crate::hooks::HookScope;
+use crate::layout::Layout;
 use crate::options::WindowOptions;
 use crate::records::PaneInfo;
-use crate::server::{Server, ServerIdentity};
+use crate::server::Server;
 use crate::wire::{literal_format, valid_string};
 
 /// An opaque handle to a shared tmux window object.
@@ -16,31 +17,22 @@ use crate::wire::{literal_format, valid_string};
 #[derive(Debug, Clone)]
 pub struct Window {
     handle: Handle,
-    id: WindowID,
+    id: WindowId,
 }
 
 impl Window {
     /// Constructs a window handle from a canonical window ID and server.
-    #[must_use]
-    pub fn from_id(server: Server, id: WindowID) -> Self {
-        let origin = server.probe().map_or(
-            ServerIdentity {
-                pid: 0,
-                start_time: 0,
-                socket_path: String::new(),
-                version: String::new(),
-            },
-            |info| return info.identity,
-        );
-        return Self {
-            handle: Handle::new(server, origin, id.as_str(), ObjectKind::Window),
+    pub fn from_id(server: Server, id: WindowId) -> Result<Self> {
+        let info = server.probe()?;
+        return Ok(Self {
+            handle: Handle::new(server, info.identity, id.as_str()),
             id,
-        };
+        });
     }
 
     /// Returns the window's canonical identifier (e.g. `"@0"`).
     #[must_use]
-    pub fn id(&self) -> &WindowID {
+    pub fn id(&self) -> &WindowId {
         return &self.id;
     }
 
@@ -99,13 +91,14 @@ impl Window {
     }
 
     /// Applies a specific layout algorithm or geometry via `select-layout`.
-    pub fn select_layout(&self, layout: &str) -> Result<()> {
-        if !valid_string(layout) || layout.is_empty() {
+    pub fn select_layout(&self, layout: &Layout) -> Result<()> {
+        let s = layout.as_str();
+        if !valid_string(s) || s.is_empty() {
             return Err(Error::InvalidArgument("invalid layout".to_string()));
         }
 
         self.handle
-            .act("select-layout", &["-t", self.id.as_str(), layout])?;
+            .act("select-layout", &["-t", self.id.as_str(), s])?;
         return Ok(());
     }
 
@@ -147,7 +140,7 @@ impl Window {
     /// Links this window into an additional session slot via `link-window`.
     pub fn link(
         &self,
-        target_session: &SessionID,
+        target_session: &SessionId,
         index: Option<usize>,
         select: bool,
     ) -> Result<WindowLink> {
@@ -169,10 +162,9 @@ impl Window {
         self.handle.act("link-window", &args)?;
 
         let slot_idx = index.unwrap_or_else(|| {
-            let sess = Session::from_id(self.server().clone(), target_session.clone());
+            let sess = Session::from_id(self.server().clone(), target_session.clone()).ok();
             return sess
-                .windows()
-                .ok()
+                .and_then(|s| return s.windows().ok())
                 .and_then(|wins| {
                     return wins
                         .iter()
@@ -182,12 +174,12 @@ impl Window {
                 .unwrap_or(0);
         });
 
-        return Ok(WindowLink::new(
+        return WindowLink::new(
             self.handle.server().clone(),
             target_session.clone(),
             self.id.clone(),
             slot_idx,
-        ));
+        );
     }
 
     /// Lists all panes inside this window via `list-panes`.
@@ -202,8 +194,8 @@ impl Window {
             &["-p", "-t", self.id.as_str(), "#{pane_id}"],
         )?;
         let pane_id_str = res.stdout_string()?.trim().to_string();
-        let pane_id = PaneID::new(pane_id_str)?;
-        return Ok(Pane::from_id(self.server().clone(), pane_id));
+        let pane_id = PaneId::new(pane_id_str)?;
+        return Pane::from_id(self.server().clone(), pane_id);
     }
 
     /// Splits the currently active pane in this window.
@@ -221,6 +213,6 @@ impl Window {
     /// Returns an accessor for window-scoped hooks.
     #[must_use]
     pub fn hooks(&self) -> HookScope {
-        return HookScope::window(self.handle.server().clone(), self.id.as_str().to_string());
+        return HookScope::window(self.handle.server().clone(), self.id.clone());
     }
 }

@@ -1,22 +1,42 @@
 //! Netstring record encoding, decoding, and tmux format string generators.
 
 use std::io::{BufRead, Cursor};
-use std::str::from_utf8;
+use std::str::{FromStr, from_utf8};
 
 use crate::error::{Error, Result};
 
 /// Primary record prefix used by rstmux netstrings.
-pub const RECORD_PREFIX: &str = "TRST1:";
+pub(crate) const RECORD_PREFIX: &str = "TRST1:";
 
 /// Legacy/compatible record prefix from gotmux.
-pub const COMPAT_RECORD_PREFIX: &str = "TGO1:";
+#[cfg(test)]
+pub(crate) const COMPAT_RECORD_PREFIX: &str = "TGO1:";
 
 const MAX_HEADER_FIELDS: usize = 1024;
 const MIN_RECORD_OVERHEAD: usize = 3;
 
+/// Parses a required typed field without substituting a default on malformed input.
+pub(crate) fn parse_field<T: FromStr>(value: Option<&String>, name: &str) -> Result<T> {
+    let value = value.ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
+    return value
+        .parse()
+        .map_err(|_| return Error::Protocol(format!("invalid {name}: {value:?}")));
+}
+
+/// An empty optional field represents absence; malformed nonempty values are errors.
+pub(crate) fn parse_optional_field<T: FromStr>(
+    value: Option<&String>,
+    name: &str,
+) -> Result<Option<T>> {
+    if value.is_some_and(String::is_empty) {
+        return Ok(None);
+    }
+    return parse_field(value, name).map(Some);
+}
+
 /// Generates a tmux format string that formats requested field names into a length-prefixed netstring record.
 #[must_use]
-pub fn record_format(fields: &[&str]) -> String {
+pub(crate) fn record_format(fields: &[&str]) -> String {
     let mut out = format!("{RECORD_PREFIX}{}:", fields.len());
     for &f in fields {
         use std::fmt::Write as _;
@@ -27,7 +47,7 @@ pub fn record_format(fields: &[&str]) -> String {
 
 /// Generates a tmux format string that formats multiple format expressions into a netstring record.
 #[must_use]
-pub fn expressions_format(exprs: &[&str]) -> String {
+pub(crate) fn expressions_format(exprs: &[&str]) -> String {
     let mut out = format!("{RECORD_PREFIX}{}:", exprs.len());
     for &expr in exprs {
         use std::fmt::Write as _;
@@ -37,14 +57,16 @@ pub fn expressions_format(exprs: &[&str]) -> String {
 }
 
 /// Generates a tmux format string that formats a single expression into a netstring record.
+#[cfg(test)]
 #[must_use]
-pub fn expression_format(expr: &str) -> String {
+pub(crate) fn expression_format(expr: &str) -> String {
     return expressions_format(&[expr]);
 }
 
 /// Encodes a list of string values into wire record bytes with terminating LF.
+#[cfg(test)]
 #[must_use]
-pub fn encode_record(values: &[&str]) -> Vec<u8> {
+pub(crate) fn encode_record(values: &[&str]) -> Vec<u8> {
     let mut out = Vec::new();
     let header = format!("{RECORD_PREFIX}{}:", values.len());
     out.extend_from_slice(header.as_bytes());
@@ -178,7 +200,7 @@ fn scan_field<R: BufRead>(r: &mut R, max_remaining: usize) -> Result<(Vec<u8>, u
 }
 
 /// Reads one complete record from a buffered reader and decodes its fields.
-pub fn read_record_fields<R: BufRead>(r: &mut R, max_bytes: usize) -> Result<Vec<String>> {
+pub(crate) fn read_record_fields<R: BufRead>(r: &mut R, max_bytes: usize) -> Result<Vec<String>> {
     let (count, mut used) = scan_record_header(r, max_bytes)?;
     let mut fields = Vec::with_capacity(count);
 
@@ -208,7 +230,7 @@ pub fn read_record_fields<R: BufRead>(r: &mut R, max_bytes: usize) -> Result<Vec
 }
 
 /// Parses all records from the provided raw byte output, verifying expected field count on each row.
-pub fn parse_records(data: &[u8], field_count: usize) -> Result<Vec<Vec<String>>> {
+pub(crate) fn parse_records(data: &[u8], field_count: usize) -> Result<Vec<Vec<String>>> {
     let mut out = Vec::new();
     let mut cursor = Cursor::new(data);
 
@@ -233,7 +255,7 @@ pub fn parse_records(data: &[u8], field_count: usize) -> Result<Vec<Vec<String>>
 }
 
 /// Decodes octal escape sequences (`\ooo`) in tmux control output into raw bytes.
-pub fn decode_octal(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
+pub(crate) fn decode_octal(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(data.len().min(max_bytes));
     let mut i = 0;
 
@@ -288,39 +310,228 @@ pub fn decode_octal(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     #[test]
-    fn test_record_format() {
-        let fmt = record_format(&["session_name", "session_id"]);
+    fn test_record_round_trip() {
+        let large_string = "x".repeat(1000);
+        let values = [
+            "",
+            "a\tb\r\nc",
+            "\\\"'$;#{pane_id}",
+            "\0\u{00ff}\u{0100}",
+            "%end 1 9 1\n%begin 1 10 1\n",
+            &large_string,
+        ];
+
+        let wire = encode_record(&values);
+        let mut cursor = Cursor::new(&wire);
+        let decoded = read_record_fields(&mut cursor, wire.len()).unwrap();
+        assert_eq!(decoded, values);
+
+        let rows = parse_records(&wire, values.len()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0], values);
+    }
+
+    #[test]
+    fn test_record_prefix_and_wire_format() {
+        let wire = encode_record(&["hello", "world"]);
+        let wire_str = String::from_utf8(wire).unwrap();
+
+        assert!(wire_str.starts_with(RECORD_PREFIX));
+        assert!(wire_str.ends_with('\n'));
+        assert_eq!(wire_str, "TRST1:2:5:hello,5:world,\n");
+    }
+
+    #[test]
+    fn test_compat_record_prefix_support() {
+        let legacy = b"TGO1:2:3:foo,3:bar,\n";
+        assert!(legacy.starts_with(COMPAT_RECORD_PREFIX.as_bytes()));
+        let rows = parse_records(legacy, 2).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0], vec!["foo", "bar"]);
+
+        let mut cursor = Cursor::new(legacy);
+        let fields = read_record_fields(&mut cursor, legacy.len()).unwrap();
+        assert_eq!(fields, vec!["foo", "bar"]);
+
+        let mut mixed = encode_record(&["one", "two"]);
+        mixed.extend_from_slice(b"TGO1:2:5:three,4:four,\n");
+        let mixed_rows = parse_records(&mixed, 2).unwrap();
+        assert_eq!(mixed_rows.len(), 2);
+        assert_eq!(mixed_rows[0], vec!["one", "two"]);
+        assert_eq!(mixed_rows[1], vec!["three", "four"]);
+    }
+
+    #[test]
+    fn test_record_format_string_generators() {
+        let fmt = record_format(&["session_name", "window_name"]);
         assert_eq!(
             fmt,
-            "TRST1:2:#{n:session_name}:#{session_name},#{n:session_id}:#{session_id},"
+            "TRST1:2:#{n:session_name}:#{session_name},#{n:window_name}:#{window_name},"
         );
-    }
 
-    #[test]
-    fn test_encode_and_parse_record() {
-        let data = encode_record(&["my-session", "$0", "editor"]);
-        let records = parse_records(&data, 3).unwrap();
-        assert_eq!(records.len(), 1);
+        let single_expr = expression_format("#{pane_id}");
+        assert_eq!(single_expr, "TRST1:1:#{n:#{l:}#{pane_id}}:#{pane_id},");
+
+        let empty_exprs = expressions_format(&[]);
+        assert_eq!(empty_exprs, "TRST1:0:");
+
+        let multi_exprs = expressions_format(&["#{session_name}", "#{window_name}"]);
         assert_eq!(
-            records.first().cloned().unwrap(),
-            vec!["my-session", "$0", "editor"]
+            multi_exprs,
+            "TRST1:2:#{n:#{l:}#{session_name}}:#{session_name},#{n:#{l:}#{window_name}}:#{window_name},"
         );
     }
 
     #[test]
-    fn test_compat_prefix() {
-        let compat_data = b"TGO1:2:3:foo,3:bar,\n";
-        let records = parse_records(compat_data, 2).unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records.first().cloned().unwrap(), vec!["foo", "bar"]);
+    fn test_parse_records_multiple_rows() {
+        let mut wire = Vec::new();
+        wire.extend(encode_record(&["row0_col0", "row0_col1"]));
+        wire.extend(encode_record(&["row1_col0", "row1_col1"]));
+        wire.extend(encode_record(&["row2_col0", "row2_col1"]));
+
+        let rows = parse_records(&wire, 2).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], vec!["row0_col0", "row0_col1"]);
+        assert_eq!(rows[1], vec!["row1_col0", "row1_col1"]);
+        assert_eq!(rows[2], vec!["row2_col0", "row2_col1"]);
     }
 
     #[test]
-    fn test_decode_octal() {
-        let input = b"hello\\040world\\012";
-        let decoded = decode_octal(input, 100).unwrap();
-        assert_eq!(decoded, b"hello world\n");
+    fn test_parse_records_empty_input() {
+        let rows = parse_records(&[], 2).unwrap();
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn test_parse_records_field_count_mismatch() {
+        let wire = encode_record(&["only_one"]);
+        assert!(parse_records(&wire, 2).is_err());
+        assert!(parse_records(&wire, 0).is_err());
+    }
+
+    #[test]
+    fn test_malformed_records_header_syntax() {
+        let malformed_cases = [
+            "TRST1:0:\r\n",
+            "TUNKNOWN:0:\n",
+            "TRST1:01:0:,\n",
+            "TRST1:1:00:,\n",
+            "TRST1:-1:\n",
+            "TRST1:1:0:;\n",
+        ];
+
+        for case in &malformed_cases {
+            let bytes = case.as_bytes();
+            let mut cursor = Cursor::new(bytes);
+            assert!(read_record_fields(&mut cursor, bytes.len()).is_err());
+        }
+    }
+
+    #[test]
+    fn test_malicious_record_length_bounds() {
+        let overflow_len = b"TRST1:1:9999999999999999999999999999999999999999999999999:\n";
+        let mut cursor = Cursor::new(overflow_len);
+        assert!(read_record_fields(&mut cursor, 1024).is_err());
+
+        let u64_overflow = b"TRST1:18446744073709551616:0:,\n";
+        let mut cursor2 = Cursor::new(u64_overflow);
+        assert!(read_record_fields(&mut cursor2, 1024).is_err());
+    }
+
+    #[test]
+    fn test_malicious_header_field_count_limit() {
+        let huge_fields = b"TRST1:1025:\n";
+        let mut cursor = Cursor::new(huge_fields);
+        assert!(read_record_fields(&mut cursor, 1024).is_err());
+    }
+
+    #[test]
+    fn test_truncated_record_buffers() {
+        let truncated_cases: &[&[u8]] = &[
+            b"",
+            b"TRST1:",
+            b"TRST1:1:",
+            b"TRST1:1:5",
+            b"TRST1:1:5:ab,\n",
+            b"TRST1:1:2:ab",
+            b"TRST1:1:1:a,",
+        ];
+
+        for case in truncated_cases {
+            let mut cursor = Cursor::new(case);
+            assert!(read_record_fields(&mut cursor, 1024).is_err());
+        }
+    }
+
+    #[test]
+    fn test_corrupt_record_delimiters() {
+        let corrupt_cases: &[&[u8]] = &[
+            b"TRST1:1:0:;\n",
+            b"TRST1:1:2:ab;\n",
+            b"TRST1:1#2:ab,\n",
+            b"TRST1:1:2:ab,\r",
+        ];
+
+        for case in corrupt_cases {
+            let mut cursor = Cursor::new(case);
+            assert!(read_record_fields(&mut cursor, 1024).is_err());
+        }
+    }
+
+    #[test]
+    fn test_record_reader_byte_limit() {
+        let wire = encode_record(&["field1", "field2"]);
+        let full_len = wire.len();
+
+        let mut cursor_ok = Cursor::new(&wire);
+        assert!(read_record_fields(&mut cursor_ok, full_len).is_ok());
+
+        let mut cursor_err = Cursor::new(&wire);
+        assert!(read_record_fields(&mut cursor_err, full_len.saturating_sub(1)).is_err());
+    }
+
+    #[test]
+    fn test_decode_octal_valid_sequences() {
+        let input = b"a\\000\\012\\015\\134\\377";
+        let decoded = decode_octal(input, 10).unwrap();
+        assert_eq!(decoded, vec![b'a', 0, b'\n', b'\r', b'\\', 255]);
+
+        let plain = b"hello world";
+        let decoded_plain = decode_octal(plain, 20).unwrap();
+        assert_eq!(decoded_plain, plain);
+    }
+
+    #[test]
+    fn test_decode_octal_invalid_escapes() {
+        let invalid_cases: &[&[u8]] = &[b"\\", b"\\12", b"\\12x", b"\\400", b"\\999"];
+        for case in invalid_cases {
+            assert!(decode_octal(case, 100).is_err());
+        }
+    }
+
+    #[test]
+    fn test_decode_octal_byte_limit() {
+        assert!(decode_octal(b"abc", 2).is_err());
+        assert_eq!(decode_octal(b"abc", 3).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn test_utf8_multibyte_records() {
+        let emoji = "🦀";
+        let cjk = "日本語";
+        let accent = "café";
+
+        let wire = encode_record(&[emoji, cjk, accent]);
+        let wire_str = String::from_utf8(wire.clone()).unwrap();
+
+        assert!(wire_str.contains("4:🦀,"));
+        assert!(wire_str.contains("9:日本語,"));
+        assert!(wire_str.contains("5:café,"));
+
+        let rows = parse_records(&wire, 3).unwrap();
+        assert_eq!(rows[0], vec![emoji, cjk, accent]);
     }
 }

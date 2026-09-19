@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use crate::command::{Command, RunOptions, StartPolicy};
 use crate::error::{Error, Result};
+use crate::handles::SessionId;
 use crate::server::Server;
 use crate::wire::valid_string;
 
@@ -23,7 +24,7 @@ fn valid_env_name(name: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct EnvironmentScope {
     server: Server,
-    session_id: Option<String>,
+    session_id: Option<SessionId>,
 }
 
 impl EnvironmentScope {
@@ -38,10 +39,10 @@ impl EnvironmentScope {
 
     /// Session-specific environment scope.
     #[must_use]
-    pub fn session(server: Server, session_id: impl Into<String>) -> Self {
+    pub fn session(server: Server, session_id: SessionId) -> Self {
         return Self {
             server,
-            session_id: Some(session_id.into()),
+            session_id: Some(session_id),
         };
     }
 
@@ -58,41 +59,35 @@ impl EnvironmentScope {
         let mut args = Vec::new();
         if let Some(s) = &self.session_id {
             args.push("-t".to_string());
-            args.push(s.clone());
+            args.push(s.to_string());
         } else {
             args.push("-g".to_string());
         }
         args.push(name.to_string());
 
-        let cmd = Command::new("show-environment", &args)?;
-        let res = self.server.run_with(
-            cmd,
-            RunOptions {
-                start: StartPolicy::ExistingOnly,
-                input: None,
-            },
-        )?;
-
-        let mut out = if res.exit_code == Some(0) && !res.stdout.is_empty() {
-            res.stdout_string()?
-        } else {
-            String::new()
-        };
-
-        if out.is_empty() {
-            let mut hidden_args = args;
-            hidden_args.insert(hidden_args.len().saturating_sub(1), "-h".to_string());
-            let hidden_cmd = Command::new("show-environment", &hidden_args)?;
-            if let Ok(hidden_res) = self.server.run_with(
-                hidden_cmd,
+        let mut out = String::new();
+        for hidden in [false, true] {
+            if hidden {
+                args.insert(args.len().saturating_sub(1), "-h".to_string());
+            }
+            let cmd = Command::with_args("show-environment", &args)?;
+            let res = self.server.run_with(
+                &cmd,
                 RunOptions {
                     start: StartPolicy::ExistingOnly,
                     input: None,
                 },
-            ) {
-                if hidden_res.exit_code == Some(0) {
-                    out = hidden_res.stdout_string()?;
-                }
+            )?;
+            if res.exit_code != Some(0)
+                && String::from_utf8_lossy(&res.stderr).trim()
+                    == format!("unknown variable: {name}")
+            {
+                continue;
+            }
+            res.check_success(cmd.name())?;
+            out = res.into_stdout_string()?;
+            if !out.is_empty() {
+                break;
             }
         }
 
@@ -125,16 +120,16 @@ impl EnvironmentScope {
         let mut args = Vec::new();
         if let Some(s) = &self.session_id {
             args.push("-t".to_string());
-            args.push(s.clone());
+            args.push(s.to_string());
         } else {
             args.push("-g".to_string());
         }
         args.push(name.to_string());
         args.push(value.to_string());
 
-        let cmd = Command::new("set-environment", &args)?;
-        self.server.run_with(
-            cmd,
+        let cmd = Command::with_args("set-environment", &args)?;
+        self.server.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -157,16 +152,16 @@ impl EnvironmentScope {
         let mut args = vec!["-h".to_string()];
         if let Some(s) = &self.session_id {
             args.push("-t".to_string());
-            args.push(s.clone());
+            args.push(s.to_string());
         } else {
             args.push("-g".to_string());
         }
         args.push(name.to_string());
         args.push(value.to_string());
 
-        let cmd = Command::new("set-environment", &args)?;
-        self.server.run_with(
-            cmd,
+        let cmd = Command::with_args("set-environment", &args)?;
+        self.server.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -186,15 +181,15 @@ impl EnvironmentScope {
         let mut args = vec!["-u".to_string()];
         if let Some(s) = &self.session_id {
             args.push("-t".to_string());
-            args.push(s.clone());
+            args.push(s.to_string());
         } else {
             args.push("-g".to_string());
         }
         args.push(name.to_string());
 
-        let cmd = Command::new("set-environment", &args)?;
-        self.server.run_with(
-            cmd,
+        let cmd = Command::with_args("set-environment", &args)?;
+        self.server.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -214,15 +209,15 @@ impl EnvironmentScope {
         let mut args = vec!["-r".to_string()];
         if let Some(s) = &self.session_id {
             args.push("-t".to_string());
-            args.push(s.clone());
+            args.push(s.to_string());
         } else {
             args.push("-g".to_string());
         }
         args.push(name.to_string());
 
-        let cmd = Command::new("set-environment", &args)?;
-        self.server.run_with(
-            cmd,
+        let cmd = Command::with_args("set-environment", &args)?;
+        self.server.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -236,23 +231,19 @@ impl EnvironmentScope {
         let mut args = Vec::new();
         if let Some(s) = &self.session_id {
             args.push("-t".to_string());
-            args.push(s.clone());
+            args.push(s.to_string());
         } else {
             args.push("-g".to_string());
         }
 
-        let cmd = Command::new("show-environment", &args)?;
-        let res = self.server.run_with(
-            cmd,
+        let cmd = Command::with_args("show-environment", &args)?;
+        let res = self.server.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
-
-        if res.exit_code != Some(0) {
-            return Ok(HashMap::new());
-        }
 
         let out = res.stdout_string()?;
         let mut map = HashMap::new();

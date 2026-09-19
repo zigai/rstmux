@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::handles::{Pane, PaneID, Session, SessionID, Window, WindowID};
+use crate::handles::{Pane, PaneId, Session, SessionId, Window, WindowId};
 use crate::server::Server;
 
 /// Details extracted from the ambient `$TMUX` and `$TMUX_PANE` environment variables.
@@ -16,9 +16,9 @@ pub struct EnvironmentDiscovery {
     /// Tmux server PID reported in `$TMUX`.
     pub pid: u32,
     /// Canonical session ID reported in `$TMUX`.
-    pub session_id: SessionID,
+    pub session_id: SessionId,
     /// Ambient pane ID from `$TMUX_PANE` if present.
-    pub pane_id: Option<PaneID>,
+    pub pane_id: Option<PaneId>,
 }
 
 /// Identifies the ambient session, window, and pane enclosing the current process.
@@ -64,11 +64,11 @@ pub fn discover_environment() -> Result<EnvironmentDiscovery> {
     let pid = pid_str
         .parse::<u32>()
         .map_err(|_| return Error::Protocol(format!("invalid pid in $TMUX: {pid_str}")))?;
-    let session_id = SessionID::new(format!("${session_str}"))?;
+    let session_id = SessionId::new(format!("${session_str}"))?;
 
     let pane_id = env::var("TMUX_PANE")
         .ok()
-        .and_then(|p| return PaneID::new(p).ok());
+        .and_then(|p| return PaneId::new(p).ok());
 
     return Ok(EnvironmentDiscovery {
         socket_path,
@@ -83,7 +83,7 @@ pub fn discover_environment() -> Result<EnvironmentDiscovery> {
 /// Returns [`Error::NotInsideTmux`] if this process is not running inside a tmux session.
 pub fn current() -> Result<CurrentSession> {
     let disc = discover_environment()?;
-    let config = Config::new().with_socket_path(disc.socket_path);
+    let config = Config::new().socket_path(disc.socket_path);
     let server = Server::new(config)?;
 
     let target_str = if let Some(pane) = &disc.pane_id {
@@ -107,14 +107,14 @@ pub fn current() -> Result<CurrentSession> {
         return Error::Protocol("missing pane_id in current discovery".to_string());
     })?;
 
-    let sess_id = SessionID::new(sess_id_str)?;
-    let win_id = WindowID::new(win_id_str)?;
-    let pane_id = PaneID::new(pane_id_str)?;
+    let sess_id = SessionId::new(sess_id_str)?;
+    let win_id = WindowId::new(win_id_str)?;
+    let pane_id = PaneId::new(pane_id_str)?;
 
     return Ok(CurrentSession {
-        session: Session::from_id(server.clone(), sess_id),
-        window: Window::from_id(server.clone(), win_id),
-        pane: Pane::from_id(server.clone(), pane_id),
+        session: Session::from_id(server.clone(), sess_id)?,
+        window: Window::from_id(server.clone(), win_id)?,
+        pane: Pane::from_id(server.clone(), pane_id)?,
         server,
     });
 }

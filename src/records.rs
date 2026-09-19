@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 
+use crate::error::Result;
 use crate::handles::{
-    Client, ClientName, Pane, PaneID, Session, SessionID, Window, WindowID, WindowLink,
+    Client, ClientName, Pane, PaneId, Session, SessionId, Window, WindowId, WindowLink,
 };
 use crate::layout::Layout;
 use crate::server::Server;
@@ -29,7 +30,7 @@ pub struct SelectionInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionInfo {
     /// Canonical session ID (e.g. `"$0"`).
-    pub id: SessionID,
+    pub id: SessionId,
     /// Session name (`#{session_name}`).
     pub name: String,
     /// Working directory for the session (`#{session_path}`).
@@ -50,8 +51,7 @@ pub struct SessionInfo {
 
 impl SessionInfo {
     /// Returns a [`Session`] handle bound to this session's ID on the given server.
-    #[must_use]
-    pub fn handle(&self, server: Server) -> Session {
+    pub fn handle(&self, server: Server) -> Result<Session> {
         return Session::from_id(server, self.id.clone());
     }
 }
@@ -60,7 +60,7 @@ impl SessionInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowInfo {
     /// Canonical window ID (e.g. `"@0"`).
-    pub id: WindowID,
+    pub id: WindowId,
     /// Window name (`#{window_name}`).
     pub name: String,
     /// Window width in terminal columns.
@@ -79,8 +79,7 @@ pub struct WindowInfo {
 
 impl WindowInfo {
     /// Returns a [`Window`] handle bound to this window's ID on the given server.
-    #[must_use]
-    pub fn handle(&self, server: Server) -> Window {
+    pub fn handle(&self, server: Server) -> Result<Window> {
         return Window::from_id(server, self.id.clone());
     }
 }
@@ -89,9 +88,9 @@ impl WindowInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowLinkInfo {
     /// Parent session ID containing this link.
-    pub session_id: SessionID,
+    pub session_id: SessionId,
     /// Linked window ID.
-    pub window_id: WindowID,
+    pub window_id: WindowId,
     /// Window name at this slot.
     pub window_name: String,
     /// Slot index within the session.
@@ -106,8 +105,7 @@ pub struct WindowLinkInfo {
 
 impl WindowLinkInfo {
     /// Returns a [`WindowLink`] handle for this slot.
-    #[must_use]
-    pub fn handle(&self, server: Server) -> WindowLink {
+    pub fn handle(&self, server: Server) -> Result<WindowLink> {
         return WindowLink::new(
             server,
             self.session_id.clone(),
@@ -121,11 +119,11 @@ impl WindowLinkInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneInfo {
     /// Canonical pane ID (e.g. `"%0"`).
-    pub id: PaneID,
+    pub id: PaneId,
     /// Window ID containing this pane.
-    pub window_id: WindowID,
+    pub window_id: WindowId,
     /// Parent session ID if reported.
-    pub session_id: Option<SessionID>,
+    pub session_id: Option<SessionId>,
     /// Parent session name if reported.
     pub session_name: Option<String>,
     /// Parent window name if reported.
@@ -176,8 +174,7 @@ pub struct PaneInfo {
 
 impl PaneInfo {
     /// Returns a [`Pane`] handle bound to this pane's ID on the given server.
-    #[must_use]
-    pub fn handle(&self, server: Server) -> Pane {
+    pub fn handle(&self, server: Server) -> Result<Pane> {
         return Pane::from_id(server, self.id.clone());
     }
 }
@@ -200,7 +197,7 @@ pub struct ClientInfo {
     /// Terminal height in cells.
     pub height: usize,
     /// Session currently displayed on this client.
-    pub session_id: Option<SessionID>,
+    pub session_id: Option<SessionId>,
     /// Whether running in control mode (`-C`).
     pub control: bool,
     /// Whether in read-only mode (`-r`).
@@ -213,8 +210,138 @@ pub struct ClientInfo {
 
 impl ClientInfo {
     /// Returns a [`Client`] handle bound to this client's name on the given server.
-    #[must_use]
-    pub fn handle(&self, server: Server) -> Client {
+    pub fn handle(&self, server: Server) -> Result<Client> {
         return Client::from_name(server, self.name.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_selection_info_coordinates() {
+        let default_sel = SelectionInfo::default();
+        assert_eq!(default_sel.start_x, 0);
+        assert_eq!(default_sel.start_y, 0);
+        assert_eq!(default_sel.end_x, 0);
+        assert_eq!(default_sel.end_y, 0);
+        assert!(!default_sel.rectangle);
+        assert_eq!(default_sel.scroll_position, 0);
+
+        let custom_sel = SelectionInfo {
+            start_x: 5,
+            start_y: 10,
+            end_x: 25,
+            end_y: 12,
+            rectangle: true,
+            scroll_position: 100,
+        };
+        assert_eq!(custom_sel.start_x, 5);
+        assert_eq!(custom_sel.start_y, 10);
+        assert_eq!(custom_sel.end_x, 25);
+        assert_eq!(custom_sel.end_y, 12);
+        assert!(custom_sel.rectangle);
+        assert_eq!(custom_sel.scroll_position, 100);
+    }
+
+    #[test]
+    fn test_typed_records_construction_and_raw_ownership() {
+        let mut raw = HashMap::new();
+        raw.insert("custom_field".to_string(), "custom_val".to_string());
+
+        let session = SessionInfo {
+            id: SessionId::new("$1").unwrap(),
+            name: "test-session".to_string(),
+            path: "/home/user".to_string(),
+            created: 1000,
+            activity: 2000,
+            attached: 1,
+            window_count: 2,
+            group: None,
+            raw: raw.clone(),
+        };
+        assert_eq!(session.id.as_str(), "$1");
+        assert_eq!(session.name, "test-session");
+        assert_eq!(&session.raw["custom_field"], "custom_val");
+
+        let window = WindowInfo {
+            id: WindowId::new("@1").unwrap(),
+            name: "main".to_string(),
+            width: 80,
+            height: 24,
+            pane_count: 1,
+            layout: Layout::default(),
+            zoomed: false,
+            raw: raw.clone(),
+        };
+        assert_eq!(window.id.as_str(), "@1");
+        assert_eq!(window.name, "main");
+        assert_eq!(window.pane_count, 1);
+
+        let pane = PaneInfo {
+            id: PaneId::new("%0").unwrap(),
+            window_id: WindowId::new("@1").unwrap(),
+            session_id: Some(SessionId::new("$1").unwrap()),
+            session_name: Some("test-session".to_string()),
+            window_name: Some("test-window".to_string()),
+            window_index: Some(0),
+            index: 0,
+            title: "my-title".to_string(),
+            current_path: "/home/user".to_string(),
+            current_command: "zsh".to_string(),
+            pid: Some(1234),
+            tty: "/dev/pts/1".to_string(),
+            width: 80,
+            height: 24,
+            left: 0,
+            top: 0,
+            active: true,
+            history_size: 100,
+            alternate: false,
+            dead: false,
+            dead_status: None,
+            cursor_x: 0,
+            cursor_y: 0,
+            mode: None,
+            selection: None,
+            raw: raw.clone(),
+        };
+        assert_eq!(pane.id.as_str(), "%0");
+        assert_eq!(pane.window_id.as_str(), "@1");
+        assert_eq!(pane.width, 80);
+        assert_eq!(pane.height, 24);
+
+        let link = WindowLinkInfo {
+            session_id: SessionId::new("$1").unwrap(),
+            window_id: WindowId::new("@1").unwrap(),
+            window_name: "test-win".to_string(),
+            index: 0,
+            active: true,
+            flags: "*".to_string(),
+            raw: raw.clone(),
+        };
+        assert_eq!(link.session_id.as_str(), "$1");
+        assert_eq!(link.window_id.as_str(), "@1");
+        assert_eq!(link.index, 0);
+        assert!(link.active);
+
+        let client = ClientInfo {
+            name: ClientName::new("/dev/pts/1").unwrap(),
+            tty: "/dev/pts/1".to_string(),
+            pid: Some(1234),
+            created: 1000,
+            activity: 2000,
+            width: 80,
+            height: 24,
+            session_id: Some(SessionId::new("$1").unwrap()),
+            control: false,
+            read_only: false,
+            flags: vec!["read-only".to_string()],
+            raw: raw.clone(),
+        };
+        assert_eq!(client.name.as_str(), "/dev/pts/1");
+        assert!(!client.control);
+        assert_eq!(client.flags, vec!["read-only".to_string()]);
     }
 }

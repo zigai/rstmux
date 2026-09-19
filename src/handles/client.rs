@@ -4,10 +4,10 @@ use crate::clients::{
     DisplayPanesOptions, Menu, MenuOptions, PopupOptions, PromptOptions, RefreshOptions,
 };
 use crate::create::build_program_args;
-use crate::error::{Error, ObjectKind, Result};
+use crate::error::{Error, Result};
 use crate::handles::inner::Handle;
-use crate::handles::{ClientName, SessionID};
-use crate::server::{Server, ServerIdentity};
+use crate::handles::{ClientName, SessionId};
+use crate::server::Server;
 use crate::wire::valid_string;
 
 /// An opaque handle to an attached client terminal.
@@ -19,21 +19,12 @@ pub struct Client {
 
 impl Client {
     /// Constructs a client handle from a client terminal identifier and server.
-    #[must_use]
-    pub fn from_name(server: Server, name: ClientName) -> Self {
-        let origin = server.probe().map_or(
-            ServerIdentity {
-                pid: 0,
-                start_time: 0,
-                socket_path: String::new(),
-                version: String::new(),
-            },
-            |info| return info.identity,
-        );
-        return Self {
-            handle: Handle::new(server, origin, name.as_str(), ObjectKind::Client),
+    pub fn from_name(server: Server, name: ClientName) -> Result<Self> {
+        let info = server.probe()?;
+        return Ok(Self {
+            handle: Handle::new(server, info.identity, name.as_str()),
             name,
-        };
+        });
     }
 
     /// Returns the client terminal identifier (e.g. `"/dev/pts/1"`).
@@ -56,7 +47,7 @@ impl Client {
     }
 
     /// Switches this client to display a different session via `switch-client`.
-    pub fn switch(&self, target_session: &SessionID) -> Result<()> {
+    pub fn switch(&self, target_session: &SessionId) -> Result<()> {
         self.handle.act(
             "switch-client",
             &["-c", self.name.as_str(), "-t", target_session.as_str()],
@@ -138,18 +129,7 @@ impl Client {
         }
 
         for item in &menu.items {
-            if item.is_separator() {
-                args.push(String::new());
-            } else {
-                args.push(item.name.clone());
-                args.push(
-                    item.key
-                        .as_ref()
-                        .map(|k| return k.to_string())
-                        .unwrap_or_default(),
-                );
-                args.push(item.command.clone().unwrap_or_default());
-            }
+            item.append_args(&mut args)?;
         }
 
         self.handle.act("display-menu", &args)?;

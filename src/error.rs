@@ -1,4 +1,4 @@
-//! Error types and outcomes for tmux operations.
+//! Error types for tmux operations.
 
 use std::fmt;
 use std::io::Error as IoError;
@@ -6,6 +6,7 @@ use std::result::Result as StdResult;
 
 /// The primary error enum returned by tmux operations.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// Indicates `$TMUX` is missing from the environment when ambient discovery was requested.
     #[error("tmux: not inside tmux")]
@@ -106,21 +107,6 @@ pub enum Error {
 /// Specialized [`Result`] type alias for tmux operations.
 pub type Result<T, E = Error> = StdResult<T, E>;
 
-/// Describes whether a mutation was dispatched or acknowledged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Effect {
-    /// Indicates the command was never dispatched; no server state changed.
-    #[default]
-    NotSent,
-
-    /// Indicates the command was sent or partially processed, but an error occurred
-    /// before confirmation. Callers must not blindly retry without inspection.
-    Unknown,
-
-    /// Indicates tmux processed the command, but subsequent inspection failed.
-    Confirmed,
-}
-
 /// Classifies a tmux object type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ObjectKind {
@@ -145,39 +131,5 @@ impl fmt::Display for ObjectKind {
             Self::Client => return write!(f, "client"),
             Self::WindowLink => return write!(f, "window-link"),
         }
-    }
-}
-
-/// Records the outcome of an individual step in a batch operation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StepOutcome {
-    /// Zero-based index of the step in the batch.
-    pub index: usize,
-    /// Effect classification for this step.
-    pub effect: Effect,
-}
-
-/// Details the side-effect knowledge of an operation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Outcome {
-    /// Overall effect of the operation.
-    pub effect: Effect,
-    /// Step-by-step outcomes if this was a multi-step operation.
-    pub steps: Vec<StepOutcome>,
-}
-
-impl Outcome {
-    /// Creates a new outcome with a single overall effect.
-    #[must_use]
-    pub const fn new(effect: Effect) -> Self {
-        return Self {
-            effect,
-            steps: Vec::new(),
-        };
-    }
-
-    /// Adds a step outcome to this operation outcome.
-    pub fn push_step(&mut self, index: usize, effect: Effect) {
-        self.steps.push(StepOutcome { index, effect });
     }
 }

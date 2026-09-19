@@ -53,13 +53,50 @@ pub enum Program {
 }
 
 impl Program {
-    /// Creates a program that executes a binary with literal arguments.
+    /// Creates a program that executes a binary with no arguments.
     #[must_use]
-    pub fn exec(command: impl Into<String>, args: &[impl AsRef<str>]) -> Self {
+    pub fn exec(command: impl Into<String>) -> Self {
+        return Self::Exec {
+            command: command.into(),
+            args: Vec::new(),
+        };
+    }
+
+    /// Creates a program that executes a binary with arguments.
+    #[must_use]
+    pub fn exec_with_args(command: impl Into<String>, args: &[impl AsRef<str>]) -> Self {
         return Self::Exec {
             command: command.into(),
             args: args.iter().map(|a| return a.as_ref().to_string()).collect(),
         };
+    }
+
+    /// Adds a single argument to this program execution.
+    ///
+    /// Returns [`Error::InvalidArgument`] for [`Program::Shell`] or [`Program::Default`].
+    pub fn arg(mut self, arg: impl AsRef<str>) -> Result<Self> {
+        let Self::Exec { args, .. } = &mut self else {
+            return Err(Error::InvalidArgument(
+                "arguments can only be added to an executable program".to_string(),
+            ));
+        };
+        args.push(arg.as_ref().to_string());
+        return Ok(self);
+    }
+
+    /// Adds multiple arguments to this program execution.
+    ///
+    /// Returns [`Error::InvalidArgument`] for [`Program::Shell`] or [`Program::Default`].
+    pub fn args(mut self, new_args: &[impl AsRef<str>]) -> Result<Self> {
+        let Self::Exec { args, .. } = &mut self else {
+            return Err(Error::InvalidArgument(
+                "arguments can only be added to an executable program".to_string(),
+            ));
+        };
+        for a in new_args {
+            args.push(a.as_ref().to_string());
+        }
+        return Ok(self);
     }
 
     /// Creates a program that passes a script to the shell.
@@ -183,6 +220,15 @@ impl NewSessionOptions {
     }
 }
 
+/// Placement for a new window relative to the target window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Placement {
+    /// Insert new window before the target window (`-b` flag).
+    Before,
+    /// Insert new window after the target window (`-a` flag).
+    After,
+}
+
 /// Options for creating a new window via [`crate::handles::Session::new_window`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NewWindowOptions {
@@ -198,10 +244,8 @@ pub struct NewWindowOptions {
     pub tmux_env: Option<HashMap<String, String>>,
     /// Explicit window slot index in the session.
     pub index: Option<usize>,
-    /// Insert new window before the target window (`-b` flag).
-    pub before: bool,
-    /// Insert new window after the target window (`-a` flag).
-    pub after: bool,
+    /// Placement relative to the target window (`-b` or `-a` flag).
+    pub placement: Option<Placement>,
     /// Select the new window immediately upon creation.
     pub select: bool,
 }
@@ -225,6 +269,27 @@ impl NewWindowOptions {
     #[must_use]
     pub fn program(mut self, prog: Program) -> Self {
         self.program = Some(prog);
+        return self;
+    }
+
+    /// Sets the placement relative to the target window.
+    #[must_use]
+    pub const fn placement(mut self, placement: Placement) -> Self {
+        self.placement = Some(placement);
+        return self;
+    }
+
+    /// Insert new window before the target window (`-b` flag).
+    #[must_use]
+    pub const fn before(mut self) -> Self {
+        self.placement = Some(Placement::Before);
+        return self;
+    }
+
+    /// Insert new window after the target window (`-a` flag).
+    #[must_use]
+    pub const fn after(mut self) -> Self {
+        self.placement = Some(Placement::After);
         return self;
     }
 }
@@ -295,6 +360,29 @@ pub struct RespawnOptions {
     pub env: Option<HashMap<String, String>>,
     /// Native tmux environment variables (`-e KEY=VAL`).
     pub tmux_env: Option<HashMap<String, String>>,
+}
+
+impl RespawnOptions {
+    /// Sets whether to terminate active process before respawning.
+    #[must_use]
+    pub const fn kill(mut self, kill: bool) -> Self {
+        self.kill = kill;
+        return self;
+    }
+
+    /// Sets the working directory.
+    #[must_use]
+    pub fn dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.dir = Some(dir.into());
+        return self;
+    }
+
+    /// Sets the program to launch.
+    #[must_use]
+    pub fn program(mut self, prog: Program) -> Self {
+        self.program = Some(prog);
+        return self;
+    }
 }
 
 /// Formats program arguments, directory, and environment into tmux command tokens.

@@ -1,12 +1,14 @@
 //! Wire-level protocol encoding, decoding, and argument handling.
 
-pub mod argv;
-pub mod records;
-pub mod words;
+pub(crate) mod argv;
+pub(crate) mod records;
+pub(crate) mod words;
 
-pub use argv::{escape_argv, literal_format, quote_command_text, valid_command_name, valid_string};
-pub use records::{
-    COMPAT_RECORD_PREFIX, RECORD_PREFIX, decode_octal, encode_record, expression_format,
-    expressions_format, parse_records, read_record_fields, record_format,
+pub(crate) use argv::{
+    escape_argv, literal_format, quote_command_text, valid_command_name, valid_string,
 };
-pub use words::{parse_words, split_sequence};
+pub(crate) use records::{
+    decode_octal, expressions_format, parse_field, parse_optional_field, parse_records,
+    record_format,
+};
+pub(crate) use words::{parse_words, split_sequence};

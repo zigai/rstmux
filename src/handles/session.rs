@@ -3,46 +3,37 @@ use std::collections::HashMap;
 
 use crate::command::{Command, RunOptions};
 use crate::config::StartPolicy;
-use crate::create::{NewWindowOptions, build_program_args};
+use crate::create::{NewWindowOptions, Placement, build_program_args};
 use crate::environment::EnvironmentScope;
-use crate::error::{Error, ObjectKind, Result};
+use crate::error::{Error, Result};
 use crate::handles::inner::Handle;
-use crate::handles::{SessionID, WindowID, WindowLink};
+use crate::handles::{SessionId, WindowId, WindowLink};
 use crate::hooks::HookScope;
 use crate::options::SessionOptions;
 use crate::records::{PaneInfo, WindowLinkInfo};
-use crate::server::{Server, ServerIdentity};
+use crate::server::Server;
 use crate::wire::{literal_format, parse_records, record_format, valid_string};
 
 /// An opaque handle to a tmux session bound to a verified daemon identity.
 #[derive(Debug, Clone)]
 pub struct Session {
     handle: Handle,
-    id: SessionID,
+    id: SessionId,
 }
 
 impl Session {
     /// Constructs a session handle from a canonical session ID and server.
-    #[must_use]
-    pub fn from_id(server: Server, id: SessionID) -> Self {
-        let origin = server.probe().map_or(
-            ServerIdentity {
-                pid: 0,
-                start_time: 0,
-                socket_path: String::new(),
-                version: String::new(),
-            },
-            |info| return info.identity,
-        );
-        return Self {
-            handle: Handle::new(server, origin, id.as_str(), ObjectKind::Session),
+    pub fn from_id(server: Server, id: SessionId) -> Result<Self> {
+        let info = server.probe()?;
+        return Ok(Self {
+            handle: Handle::new(server, info.identity, id.as_str()),
             id,
-        };
+        });
     }
 
     /// Returns the session's canonical identifier (e.g. `"$0"`).
     #[must_use]
-    pub fn id(&self) -> &SessionID {
+    pub fn id(&self) -> &SessionId {
         return &self.id;
     }
 
@@ -122,10 +113,12 @@ impl Session {
         if let Some(idx) = opts.index {
             args.push("-t".to_string());
             args.push(format!("{}:{idx}", self.id.as_str()));
-        } else if opts.before {
-            args.push("-b".to_string());
-        } else if opts.after {
-            args.push("-a".to_string());
+        } else {
+            match opts.placement {
+                Some(Placement::Before) => args.push("-b".to_string()),
+                Some(Placement::After) => args.push("-a".to_string()),
+                None => {}
+            }
         }
 
         if opts.select {
@@ -149,19 +142,19 @@ impl Session {
             return Error::Protocol("unexpected output from new-window -P".to_string());
         })?;
 
-        let win_id = WindowID::new(w_id_str)?;
+        let win_id = WindowId::new(w_id_str)?;
         let win_idx = idx_str.parse::<usize>().map_err(|_| {
             return Error::Protocol(format!(
                 "invalid window index in new-window output: {idx_str}"
             ));
         })?;
 
-        return Ok(WindowLink::new(
+        return WindowLink::new(
             self.handle.server().clone(),
             self.id.clone(),
             win_id,
             win_idx,
-        ));
+        );
     }
 
     /// Lists all windows linked into this session via `list-windows`.
@@ -176,29 +169,25 @@ impl Session {
             "window_flags",
         ];
         let fmt = record_format(&fields);
-        let cmd = Command::new("list-windows", &["-t", self.id.as_str(), "-F", &fmt])?;
-        let res = server.run_with(
-            cmd,
+        let cmd = Command::with_args("list-windows", &["-t", self.id.as_str(), "-F", &fmt])?;
+        let res = server.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
 
-        if res.exit_code != Some(0) {
-            return Ok(Vec::new());
-        }
-
         let rows = parse_records(&res.stdout, fields.len())?;
         let mut out = Vec::with_capacity(rows.len());
 
         for row in rows {
             let sess_id = match row.first() {
-                Some(s) => SessionID::new(s)?,
+                Some(s) => SessionId::new(s)?,
                 None => continue,
             };
             let win_id = match row.get(1) {
-                Some(w) => WindowID::new(w)?,
+                Some(w) => WindowId::new(w)?,
                 None => continue,
             };
             let win_name = row.get(2).cloned().unwrap_or_default();
@@ -237,15 +226,12 @@ impl Session {
     /// Returns an accessor for session-scoped environment variables.
     #[must_use]
     pub fn environment(&self) -> EnvironmentScope {
-        return EnvironmentScope::session(
-            self.handle.server().clone(),
-            self.id.as_str().to_string(),
-        );
+        return EnvironmentScope::session(self.handle.server().clone(), self.id.clone());
     }
 
     /// Returns an accessor for session-scoped hooks.
     #[must_use]
     pub fn hooks(&self) -> HookScope {
-        return HookScope::session(self.handle.server().clone(), self.id.as_str().to_string());
+        return HookScope::session(self.handle.server().clone(), self.id.clone());
     }
 }

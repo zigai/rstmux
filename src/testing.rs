@@ -9,7 +9,7 @@ use rustix::process::{Pid, Signal, kill_process};
 
 use tempfile::TempDir;
 
-use crate::config::{Config, Limits, LogLevel, UTF8Mode};
+use crate::config::{Config, Limits, LogLevel, Socket, Utf8Mode};
 use crate::create::{NewSessionOptions, Program, Size};
 use crate::error::{Error, Result};
 use crate::server::{Server, ServerIdentity};
@@ -48,13 +48,12 @@ impl TmuxTestServer {
 
         let config = Config {
             binary,
-            socket_path: Some(socket_path),
-            socket_name: None,
+            socket: Some(Socket::Path(socket_path)),
             config_file: Some(config_file),
             env: Some(env),
             dir: Some(dir.path().to_path_buf()),
             limits: Limits::default(),
-            utf8: UTF8Mode::Default,
+            utf8: Utf8Mode::Default,
             colors_256: false,
             terminal_features: Vec::new(),
             log_level: LogLevel::None,
@@ -66,7 +65,7 @@ impl TmuxTestServer {
         let session = server.new_session(
             NewSessionOptions::default()
                 .name("fixture")
-                .program(Program::exec("/bin/sh", &[] as &[&str]))
+                .program(Program::exec("/bin/sh"))
                 .size(Size {
                     width: 100,
                     height: 30,

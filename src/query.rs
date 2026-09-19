@@ -5,11 +5,14 @@ use std::collections::HashMap;
 use crate::command::{Command, RunOptions, StartPolicy};
 use crate::create::{NewSessionOptions, build_program_args};
 use crate::error::{Error, Result};
-use crate::handles::{ClientName, PaneID, Session, SessionID, WindowID};
+use crate::handles::{ClientName, PaneId, Session, SessionId, WindowId};
 use crate::layout::Layout;
 use crate::records::{ClientInfo, PaneInfo, SelectionInfo, SessionInfo, WindowInfo};
 use crate::server::Server;
-use crate::wire::{expressions_format, literal_format, parse_records, record_format, valid_string};
+use crate::wire::{
+    expressions_format, literal_format, parse_field, parse_optional_field, parse_records,
+    record_format, valid_string,
+};
 
 /// Options for server-side filtering and extra field extraction in queries.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -76,57 +79,81 @@ impl Server {
         )?;
         args.extend(prog_args);
 
-        let cmd = Command::new("new-session", &args)?;
-        let res = self.run_with(
-            cmd,
+        let cmd = Command::with_args("new-session", &args)?;
+        let res = self.run_checked(
+            &cmd,
             RunOptions {
                 start: opts.start,
                 input: None,
             },
         )?;
 
-        if res.exit_code != Some(0) {
-            return Err(Error::CommandFailed {
-                command: "new-session".to_string(),
-                exit_code: res.exit_code,
-                stderr: res.stderr_string().unwrap_or_default(),
-            });
-        }
-
         let out = res.stdout_string()?;
         let id_str = out.trim();
-        let session_id = SessionID::new(id_str)?;
+        let session_id = SessionId::new(id_str)?;
 
-        return Ok(Session::from_id(self.clone(), session_id));
+        return Session::from_id(self.clone(), session_id);
     }
 
     /// Checks if a session with the given name or ID exists via `has-session`.
+    ///
+    /// Returns `false` only for a missing session; invalid inputs and execution
+    /// failures are errors. Tmux target matching (including prefixes) applies.
     pub fn has_session(&self, name_or_id: &str) -> Result<bool> {
         if !valid_string(name_or_id) || name_or_id.is_empty() {
-            return Ok(false);
+            return Err(Error::InvalidArgument(
+                "invalid session name or ID".to_string(),
+            ));
         }
 
-        let cmd = Command::new("has-session", &["-t", name_or_id])?;
+        let cmd = Command::with_args("has-session", &["-t", name_or_id])?;
         let res = self.run_with(
-            cmd,
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
 
-        return Ok(res.exit_code == Some(0));
+        if res.server_absent() {
+            return Err(Error::NoServer);
+        }
+        if res.exit_code == Some(1) {
+            let stderr = String::from_utf8_lossy(&res.stderr);
+            if stderr.trim() == format!("can't find session: {name_or_id}")
+                || stderr.trim() == "no sessions"
+            {
+                return Ok(false);
+            }
+        }
+        res.check_success(cmd.name())?;
+        return Ok(true);
     }
 
-    /// Finds an existing session by name or ID.
-    pub fn find_session(&self, name_or_id: &str) -> Result<Session> {
+    /// Finds an existing session by exact name or ID.
+    ///
+    /// Returns `Ok(None)` when no session matches. Execution failures remain errors.
+    /// Requires a running daemon; an unavailable server is an error.
+    pub fn find_session(&self, name_or_id: &str) -> Result<Option<Session>> {
+        if !valid_string(name_or_id) || name_or_id.is_empty() {
+            return Err(Error::InvalidArgument(
+                "invalid session name or ID".to_string(),
+            ));
+        }
         let sessions = self.sessions()?;
         for s in sessions {
             if s.id.as_str() == name_or_id || s.name == name_or_id {
-                return Ok(s.handle(self.clone()));
+                return s.handle(self.clone()).map(Some);
             }
         }
-        return Err(Error::NotFound(format!("session {name_or_id:?} not found")));
+        return Ok(None);
+    }
+
+    /// Finds a session by exact name or ID, returning [`Error::NotFound`] if absent.
+    pub fn require_session(&self, name_or_id: &str) -> Result<Session> {
+        return self.find_session(name_or_id)?.ok_or_else(|| {
+            return Error::NotFound(format!("session {name_or_id:?} not found"));
+        });
     }
 
     /// Lists all active sessions on this server.
@@ -158,45 +185,29 @@ impl Server {
             args.push(f.clone());
         }
 
-        let cmd = Command::new("list-sessions", &args)?;
-        let res = self.run_with(
-            cmd,
+        let cmd = Command::with_args("list-sessions", &args)?;
+        let res = self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
 
-        if res.exit_code != Some(0) {
-            return Ok(Vec::new());
-        }
-
         let rows = parse_records(&res.stdout, fields.len())?;
         let mut out = Vec::with_capacity(rows.len());
 
         for row in rows {
             let id = match row.first() {
-                Some(s) => SessionID::new(s)?,
+                Some(s) => SessionId::new(s)?,
                 None => continue,
             };
             let name = row.get(1).cloned().unwrap_or_default();
             let path = row.get(2).cloned().unwrap_or_default();
-            let created = row
-                .get(3)
-                .and_then(|s| return s.parse::<i64>().ok())
-                .unwrap_or(0);
-            let activity = row
-                .get(4)
-                .and_then(|s| return s.parse::<i64>().ok())
-                .unwrap_or(0);
-            let attached = row
-                .get(5)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
-            let window_count = row
-                .get(6)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
+            let created = parse_field::<i64>(row.get(3), "session_created")?;
+            let activity = parse_field::<i64>(row.get(4), "session_activity")?;
+            let attached = parse_field::<usize>(row.get(5), "session_attached")?;
+            let window_count = parse_field::<usize>(row.get(6), "session_windows")?;
             let group = row.get(7).filter(|s| return !s.is_empty()).cloned();
 
             let mut raw = HashMap::new();
@@ -250,40 +261,27 @@ impl Server {
             args.push(f.clone());
         }
 
-        let cmd = Command::new("list-windows", &args)?;
-        let res = self.run_with(
-            cmd,
+        let cmd = Command::with_args("list-windows", &args)?;
+        let res = self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
 
-        if res.exit_code != Some(0) {
-            return Ok(Vec::new());
-        }
-
         let rows = parse_records(&res.stdout, fields.len())?;
         let mut out = Vec::with_capacity(rows.len());
 
         for row in rows {
             let id = match row.first() {
-                Some(w) => WindowID::new(w)?,
+                Some(w) => WindowId::new(w)?,
                 None => continue,
             };
             let name = row.get(1).cloned().unwrap_or_default();
-            let width = row
-                .get(2)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
-            let height = row
-                .get(3)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
-            let pane_count = row
-                .get(4)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
+            let width = parse_field::<usize>(row.get(2), "window_width")?;
+            let height = parse_field::<usize>(row.get(3), "window_height")?;
+            let pane_count = parse_field::<usize>(row.get(4), "window_panes")?;
             let layout = row
                 .get(5)
                 .cloned()
@@ -329,7 +327,7 @@ impl Server {
     }
 
     /// Lists all panes within a specific session.
-    pub fn panes_in_session(&self, session_id: &SessionID) -> Result<Vec<PaneInfo>> {
+    pub fn panes_in_session(&self, session_id: &SessionId) -> Result<Vec<PaneInfo>> {
         let args = vec![
             "-s".to_string(),
             "-t".to_string(),
@@ -339,7 +337,7 @@ impl Server {
     }
 
     /// Lists all panes within a specific window.
-    pub fn panes_in_window(&self, window_id: &WindowID) -> Result<Vec<PaneInfo>> {
+    pub fn panes_in_window(&self, window_id: &WindowId) -> Result<Vec<PaneInfo>> {
         let args = vec!["-t".to_string(), window_id.as_str().to_string()];
         return self.list_panes_internal(args, &[]);
     }
@@ -392,103 +390,60 @@ impl Server {
         args.push("-F".to_string());
         args.push(fmt);
 
-        let cmd = Command::new("list-panes", &args)?;
-        let res = self.run_with(
-            cmd,
+        let cmd = Command::with_args("list-panes", &args)?;
+        let res = self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
 
-        if res.exit_code != Some(0) {
-            return Ok(Vec::new());
-        }
-
         let rows = parse_records(&res.stdout, fields.len())?;
         let mut out = Vec::with_capacity(rows.len());
 
         for row in rows {
             let id = match row.first() {
-                Some(p) => PaneID::new(p)?,
+                Some(p) => PaneId::new(p)?,
                 None => continue,
             };
             let win_id = match row.get(1) {
-                Some(w) => WindowID::new(w)?,
+                Some(w) => WindowId::new(w)?,
                 None => continue,
             };
 
-            let session_id = row.get(2).and_then(|s| return SessionID::new(s).ok());
+            let session_id = row.get(2).and_then(|s| return SessionId::new(s).ok());
             let session_name = row.get(3).filter(|s| return !s.is_empty()).cloned();
             let window_name = row.get(4).filter(|s| return !s.is_empty()).cloned();
-            let window_index = row.get(5).and_then(|s| return s.parse::<usize>().ok());
-            let index = row
-                .get(6)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
+            let window_index = parse_optional_field::<usize>(row.get(5), "window_index")?;
+            let index = parse_field::<usize>(row.get(6), "pane_index")?;
             let title = row.get(7).cloned().unwrap_or_default();
             let current_path = row.get(8).cloned().unwrap_or_default();
             let current_command = row.get(9).cloned().unwrap_or_default();
-            let pid = row.get(10).and_then(|s| return s.parse::<u32>().ok());
+            let pid = parse_optional_field::<u32>(row.get(10), "pane_pid")?;
             let tty = row.get(11).cloned().unwrap_or_default();
-            let width = row
-                .get(12)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
-            let height = row
-                .get(13)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
-            let left = row
-                .get(14)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
-            let top = row
-                .get(15)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
+            let width = parse_field::<usize>(row.get(12), "pane_width")?;
+            let height = parse_field::<usize>(row.get(13), "pane_height")?;
+            let left = parse_field::<usize>(row.get(14), "pane_left")?;
+            let top = parse_field::<usize>(row.get(15), "pane_top")?;
             let active = row.get(16).is_some_and(|s| return s == "1");
-            let history_size = row
-                .get(17)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
+            let history_size = parse_field::<usize>(row.get(17), "history_size")?;
             let alternate = row.get(18).is_some_and(|s| return s == "1");
             let dead = row.get(19).is_some_and(|s| return s == "1");
-            let dead_status = row.get(20).and_then(|s| return s.parse::<i32>().ok());
-            let cursor_x = row
-                .get(21)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
-            let cursor_y = row
-                .get(22)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
+            let dead_status = parse_optional_field::<i32>(row.get(20), "pane_dead_status")?;
+            let cursor_x = parse_field::<usize>(row.get(21), "cursor_x")?;
+            let cursor_y = parse_field::<usize>(row.get(22), "cursor_y")?;
             let mode = row.get(23).filter(|s| return !s.is_empty()).cloned();
 
             let selection_present = row.get(24).is_some_and(|s| return s == "1");
             let selection = if selection_present {
                 Some(SelectionInfo {
-                    start_x: row
-                        .get(25)
-                        .and_then(|s| return s.parse::<usize>().ok())
-                        .unwrap_or(0),
-                    start_y: row
-                        .get(26)
-                        .and_then(|s| return s.parse::<usize>().ok())
-                        .unwrap_or(0),
-                    end_x: row
-                        .get(27)
-                        .and_then(|s| return s.parse::<usize>().ok())
-                        .unwrap_or(0),
-                    end_y: row
-                        .get(28)
-                        .and_then(|s| return s.parse::<usize>().ok())
-                        .unwrap_or(0),
+                    start_x: parse_field::<usize>(row.get(25), "selection_start_x")?,
+                    start_y: parse_field::<usize>(row.get(26), "selection_start_y")?,
+                    end_x: parse_field::<usize>(row.get(27), "selection_end_x")?,
+                    end_y: parse_field::<usize>(row.get(28), "selection_end_y")?,
                     rectangle: row.get(29).is_some_and(|s| return s == "1"),
-                    scroll_position: row
-                        .get(30)
-                        .and_then(|s| return s.parse::<usize>().ok())
-                        .unwrap_or(0),
+                    scroll_position: parse_field::<usize>(row.get(30), "scroll_position")?,
                 })
             } else {
                 None
@@ -567,18 +522,14 @@ impl Server {
             args.push(f.clone());
         }
 
-        let cmd = Command::new("list-clients", &args)?;
-        let res = self.run_with(
-            cmd,
+        let cmd = Command::with_args("list-clients", &args)?;
+        let res = self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
-
-        if res.exit_code != Some(0) {
-            return Ok(Vec::new());
-        }
 
         let rows = parse_records(&res.stdout, fields.len())?;
         let mut out = Vec::with_capacity(rows.len());
@@ -589,24 +540,14 @@ impl Server {
             };
             let name = ClientName::new(name_str)?;
             let tty = row.get(1).cloned().unwrap_or_default();
-            let pid = row.get(2).and_then(|s| return s.parse::<u32>().ok());
-            let created = row
-                .get(3)
-                .and_then(|s| return s.parse::<i64>().ok())
-                .unwrap_or(0);
-            let activity = row
-                .get(4)
-                .and_then(|s| return s.parse::<i64>().ok())
-                .unwrap_or(0);
-            let width = row
-                .get(5)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
-            let height = row
-                .get(6)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
-            let session_id = row.get(7).and_then(|s| return SessionID::new(s).ok());
+            let pid = parse_optional_field::<u32>(row.get(2), "client_pid")?;
+            let created = parse_field::<i64>(row.get(3), "client_created")?;
+            let activity = parse_field::<i64>(row.get(4), "client_activity")?;
+            // Control clients can omit terminal dimensions. Preserve zero for absence,
+            // but reject malformed nonempty values.
+            let width = parse_optional_field::<usize>(row.get(5), "client_width")?.unwrap_or(0);
+            let height = parse_optional_field::<usize>(row.get(6), "client_height")?.unwrap_or(0);
+            let session_id = row.get(7).and_then(|s| return SessionId::new(s).ok());
             let control = row.get(8).is_some_and(|s| return s == "1");
             let read_only = row.get(9).is_some_and(|s| return s == "1");
             let flags_str = row.get(10).cloned().unwrap_or_default();
@@ -658,22 +599,14 @@ impl Server {
         args.push("-p");
         args.push(&fmt);
 
-        let cmd = Command::new("display-message", &args)?;
-        let res = self.run_with(
-            cmd,
+        let cmd = Command::with_args("display-message", &args)?;
+        let res = self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
-
-        if res.exit_code != Some(0) {
-            return Err(Error::CommandFailed {
-                command: "display-message".to_string(),
-                exit_code: res.exit_code,
-                stderr: res.stderr_string().unwrap_or_default(),
-            });
-        }
 
         let rows = parse_records(&res.stdout, exprs.len())?;
         return rows

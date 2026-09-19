@@ -18,7 +18,7 @@ pub const DEFAULT_CONCURRENT: usize = 8;
 
 /// Controls whether the `-u` flag is emitted to force UTF-8 client mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum UTF8Mode {
+pub enum Utf8Mode {
     /// Emits `-u`, forcing UTF-8 encoding for reliable wire decoding (library default).
     #[default]
     Default,
@@ -53,7 +53,9 @@ pub enum StartPolicy {
 /// Bounds execution time, concurrent processes, and buffers across operations on a [`crate::Server`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// Maximum duration for a single command before cancellation.
+    /// Maximum duration for a single command, including queued execution and pipe I/O.
+    ///
+    /// Cancellation stops the client process; it cannot undo work already sent to the daemon.
     pub command_timeout: Duration,
     /// Maximum stdout/stderr bytes read from tmux before returning [`Error::OutputLimit`].
     pub output_bytes: usize,
@@ -74,13 +76,32 @@ impl Default for Limits {
     }
 }
 
+/// Specifies how to locate a tmux daemon socket.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Socket {
+    /// Short socket name (`-L` flag), e.g. "default".
+    Name(String),
+    /// Explicit path to the UNIX domain socket (`-S` flag).
+    Path(PathBuf),
+}
+
+impl Socket {
+    /// Creates a named socket selection (`-L` flag).
+    pub fn name(name: impl Into<String>) -> Self {
+        return Self::Name(name.into());
+    }
+
+    /// Creates an explicit socket path selection (`-S` flag).
+    pub fn path(path: impl Into<PathBuf>) -> Self {
+        return Self::Path(path.into());
+    }
+}
+
 /// Records the exact socket selection parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
-    /// Explicit path to the UNIX domain socket (`-S` flag).
-    pub socket_path: Option<PathBuf>,
-    /// Short socket name (`-L` flag), e.g. "default".
-    pub socket_name: Option<String>,
+    /// Socket selection parameter.
+    pub socket: Option<Socket>,
     /// Base directory containing named sockets (`TMUX_TMPDIR` or `/tmp`).
     pub temp_dir: PathBuf,
     /// User ID owning the tmux socket directory (`tmux-<uid>`).
@@ -89,12 +110,14 @@ pub struct Endpoint {
 
 impl fmt::Display for Endpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(path) = &self.socket_path {
-            return write!(f, "{}", path.display());
-        } else if let Some(name) = &self.socket_name {
-            return write!(f, "{}/tmux-{}/{}", self.temp_dir.display(), self.uid, name);
-        } else {
-            return write!(f, "{}/tmux-{}/default", self.temp_dir.display(), self.uid);
+        match &self.socket {
+            Some(Socket::Path(path)) => return write!(f, "{}", path.display()),
+            Some(Socket::Name(name)) => {
+                return write!(f, "{}/tmux-{}/{}", self.temp_dir.display(), self.uid, name);
+            }
+            None => {
+                return write!(f, "{}/tmux-{}/default", self.temp_dir.display(), self.uid);
+            }
         }
     }
 }
@@ -104,10 +127,8 @@ impl fmt::Display for Endpoint {
 pub struct Config {
     /// Executable path or name. If empty, defaults to "tmux" found in `PATH`.
     pub binary: PathBuf,
-    /// Absolute path to the server socket (`-S` flag).
-    pub socket_path: Option<PathBuf>,
-    /// Named socket (`-L` flag) under `TMUX_TMPDIR`.
-    pub socket_name: Option<String>,
+    /// Socket selection (`-L` name or `-S` path).
+    pub socket: Option<Socket>,
     /// Alternate configuration file (`-f` flag).
     pub config_file: Option<PathBuf>,
     /// Process environment for tmux subprocesses.
@@ -117,7 +138,7 @@ pub struct Config {
     /// Resource limits.
     pub limits: Limits,
     /// UTF-8 flag emission mode.
-    pub utf8: UTF8Mode,
+    pub utf8: Utf8Mode,
     /// Forces tmux to assume terminal supports 256 colors (`-2` flag).
     pub colors_256: bool,
     /// Client terminal features overrides (`-T` flag).
@@ -132,13 +153,12 @@ impl Default for Config {
     fn default() -> Self {
         return Self {
             binary: PathBuf::from("tmux"),
-            socket_path: None,
-            socket_name: None,
+            socket: None,
             config_file: None,
             env: None,
             dir: None,
             limits: Limits::default(),
-            utf8: UTF8Mode::default(),
+            utf8: Utf8Mode::default(),
             colors_256: false,
             terminal_features: Vec::new(),
             log_level: LogLevel::default(),
@@ -154,98 +174,97 @@ impl Config {
         return Self::default();
     }
 
+    /// Sets the socket selection.
+    #[must_use]
+    pub fn socket(mut self, socket: impl Into<Socket>) -> Self {
+        self.socket = Some(socket.into());
+        return self;
+    }
+
     /// Sets the socket name (`-L` flag).
     #[must_use]
-    pub fn with_socket_name(mut self, name: impl Into<String>) -> Self {
-        self.socket_name = Some(name.into());
-        self.socket_path = None;
+    pub fn socket_name(mut self, name: impl Into<String>) -> Self {
+        self.socket = Some(Socket::Name(name.into()));
         return self;
     }
 
     /// Sets the socket path (`-S` flag).
     #[must_use]
-    pub fn with_socket_path(mut self, path: impl Into<PathBuf>) -> Self {
-        self.socket_path = Some(path.into());
-        self.socket_name = None;
+    pub fn socket_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.socket = Some(Socket::Path(path.into()));
         return self;
     }
 
     /// Sets the alternate config file path (`-f` flag).
     #[must_use]
-    pub fn with_config_file(mut self, file: impl Into<PathBuf>) -> Self {
+    pub fn config_file(mut self, file: impl Into<PathBuf>) -> Self {
         self.config_file = Some(file.into());
         return self;
     }
 
     /// Sets the working directory for subprocesses.
     #[must_use]
-    pub fn with_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+    pub fn dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.dir = Some(dir.into());
         return self;
     }
 
     /// Sets the operational resource limits.
     #[must_use]
-    pub const fn with_limits(mut self, limits: Limits) -> Self {
+    pub const fn limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
         return self;
     }
 
     /// Sets whether 256-color support is forced (`-2` flag).
     #[must_use]
-    pub const fn with_colors_256(mut self, enabled: bool) -> Self {
+    pub const fn colors_256(mut self, enabled: bool) -> Self {
         self.colors_256 = enabled;
         return self;
     }
 
     /// Sets the UTF-8 mode.
     #[must_use]
-    pub const fn with_utf8(mut self, mode: UTF8Mode) -> Self {
+    pub const fn utf8(mut self, mode: Utf8Mode) -> Self {
         self.utf8 = mode;
         return self;
     }
 
     /// Sets the log verbosity level.
     #[must_use]
-    pub const fn with_log_level(mut self, level: LogLevel) -> Self {
+    pub const fn log_level(mut self, level: LogLevel) -> Self {
         self.log_level = level;
         return self;
     }
 
     /// Sets terminal features overrides (`-T` flag).
     #[must_use]
-    pub fn with_terminal_features(mut self, features: Vec<String>) -> Self {
+    pub fn terminal_features(mut self, features: Vec<String>) -> Self {
         self.terminal_features = features;
         return self;
     }
 
     /// Validates the configuration values.
     pub fn validate(&self) -> Result<()> {
-        if self.socket_path.is_some() && self.socket_name.is_some() {
-            return Err(Error::InvalidArgument(
-                "cannot specify both socket_path and socket_name".to_string(),
-            ));
-        }
-
-        if let Some(name) = &self.socket_name {
-            if name.is_empty()
-                || name.contains('/')
-                || name.contains('\0')
-                || name == "."
-                || name == ".."
-            {
-                return Err(Error::InvalidArgument(format!(
-                    "invalid socket name: {name:?}"
-                )));
+        match &self.socket {
+            Some(Socket::Name(name)) => {
+                if name.is_empty()
+                    || name.contains('/')
+                    || name.contains('\0')
+                    || name == "."
+                    || name == ".."
+                {
+                    return Err(Error::InvalidArgument(format!(
+                        "invalid socket name: {name:?}"
+                    )));
+                }
             }
-        }
-
-        if let Some(path) = &self.socket_path {
-            if !valid_string(&path.to_string_lossy()) {
+            Some(Socket::Path(path)) if !valid_string(&path.to_string_lossy()) => {
                 return Err(Error::InvalidArgument(
                     "socket path contains NUL byte".to_string(),
                 ));
             }
+            Some(Socket::Path(_)) | None => {}
         }
 
         if let Some(file) = &self.config_file {

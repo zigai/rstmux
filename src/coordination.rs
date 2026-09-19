@@ -33,9 +33,9 @@ impl Server {
             )));
         }
 
-        let cmd = Command::new("wait-for", &[channel])?;
-        self.run_with(
-            cmd,
+        let cmd = Command::with_args("wait-for", &[channel])?;
+        self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -52,9 +52,9 @@ impl Server {
             )));
         }
 
-        let cmd = Command::new("wait-for", &["-S", channel])?;
-        self.run_with(
-            cmd,
+        let cmd = Command::with_args("wait-for", &["-S", channel])?;
+        self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -71,9 +71,9 @@ impl Server {
             )));
         }
 
-        let cmd = Command::new("wait-for", &["-L", channel])?;
-        self.run_with(
-            cmd,
+        let cmd = Command::with_args("wait-for", &["-L", channel])?;
+        self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -90,9 +90,9 @@ impl Server {
             )));
         }
 
-        let cmd = Command::new("wait-for", &["-U", channel])?;
-        self.run_with(
-            cmd,
+        let cmd = Command::with_args("wait-for", &["-U", channel])?;
+        self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -120,22 +120,14 @@ impl Server {
         }
         args.push(&path_str);
 
-        let cmd = Command::new("source-file", &args)?;
-        let res = self.run_with(
-            cmd,
+        let cmd = Command::with_args("source-file", &args)?;
+        self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
-
-        if res.exit_code != Some(0) {
-            return Err(Error::CommandFailed {
-                command: "source-file".to_string(),
-                exit_code: res.exit_code,
-                stderr: res.stderr_string().unwrap_or_default(),
-            });
-        }
 
         return Ok(());
     }
@@ -154,22 +146,14 @@ impl Server {
         }
         args.push("-");
 
-        let cmd = Command::new("source-file", &args)?;
-        let res = self.run_with(
-            cmd,
+        let cmd = Command::with_args("source-file", &args)?;
+        self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: Some(text.as_bytes().to_vec()),
             },
         )?;
-
-        if res.exit_code != Some(0) {
-            return Err(Error::CommandFailed {
-                command: "source-file".to_string(),
-                exit_code: res.exit_code,
-                stderr: res.stderr_string().unwrap_or_default(),
-            });
-        }
 
         return Ok(());
     }
@@ -182,31 +166,23 @@ impl Server {
         else_cmd: Option<&Command>,
     ) -> Result<()> {
         let mut args = vec!["-F", condition];
-        let then_str = then_cmd.wire_args().join(" ");
+        let then_str = then_cmd.to_control_line()?;
         args.push(&then_str);
 
         let else_str;
         if let Some(cmd) = else_cmd {
-            else_str = cmd.wire_args().join(" ");
+            else_str = cmd.to_control_line()?;
             args.push(&else_str);
         }
 
-        let cmd = Command::new("if-shell", &args)?;
-        let res = self.run_with(
-            cmd,
+        let cmd = Command::with_args("if-shell", &args)?;
+        self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
-
-        if res.exit_code != Some(0) {
-            return Err(Error::CommandFailed {
-                command: "if-shell".to_string(),
-                exit_code: res.exit_code,
-                stderr: res.stderr_string().unwrap_or_default(),
-            });
-        }
 
         return Ok(());
     }
@@ -219,9 +195,9 @@ impl Server {
         }
         args.push(script);
 
-        let cmd = Command::new("run-shell", &args)?;
-        return self.run_with(
-            cmd,
+        let cmd = Command::with_args("run-shell", &args)?;
+        return self.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,

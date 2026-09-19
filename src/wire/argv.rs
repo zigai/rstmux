@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 ///
 /// It is NOT shell quoting. Already-present backslashes are preserved.
 #[must_use]
-pub fn escape_argv(s: &str) -> String {
+pub(crate) fn escape_argv(s: &str) -> String {
     if let Some(prefix) = s.strip_suffix(';') {
         let mut out = String::with_capacity(s.len() + 1);
         out.push_str(prefix);
@@ -19,13 +19,13 @@ pub fn escape_argv(s: &str) -> String {
 
 /// Checks whether a string is valid for tmux arguments (contains no embedded NUL bytes).
 #[must_use]
-pub fn valid_string(s: &str) -> bool {
+pub(crate) fn valid_string(s: &str) -> bool {
     return !s.contains('\0');
 }
 
 /// Checks whether a command name consists of valid tmux command characters.
 #[must_use]
-pub fn valid_command_name(s: &str) -> bool {
+pub(crate) fn valid_command_name(s: &str) -> bool {
     let mut chars = s.chars();
     match chars.next() {
         Some(first) if first.is_ascii_alphabetic() => {}
@@ -37,7 +37,7 @@ pub fn valid_command_name(s: &str) -> bool {
 
 /// Escapes `#` in format strings so tmux does not interpret them as format variables.
 #[must_use]
-pub fn literal_format(s: &str) -> String {
+pub(crate) fn literal_format(s: &str) -> String {
     return s.replace('#', "#{a:35}");
 }
 
@@ -63,7 +63,7 @@ const fn is_safe_quote_byte(b: u8) -> bool {
 /// Quotes and escapes a string for safe inclusion in tmux command text.
 ///
 /// Non-safe characters are escaped using octal notation `\ooo`. Embedded NUL bytes return an error.
-pub fn quote_command_text(s: &str) -> Result<String> {
+pub(crate) fn quote_command_text(s: &str) -> Result<String> {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
 

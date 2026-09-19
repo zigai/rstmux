@@ -1,22 +1,61 @@
 //! Subscription stream receiving control mode events.
 
-use crossbeam_channel::{Receiver, RecvTimeoutError};
+use std::error::Error as StdError;
+use std::fmt;
 use std::time::Duration;
 
+use crossbeam_channel::Receiver;
+
 use crate::control::events::Event;
-use crate::error::Result;
-use crate::handles::PaneID;
+use crate::handles::PaneId;
 
 /// Options configuring an event subscription stream.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EventOptions {
     /// Bounded event queue capacity. Defaults to 256.
     pub capacity: usize,
-    /// Optionally filter events to a specific target pane.
-    pub pane_id: Option<PaneID>,
+    /// Only deliver events for this pane when an event carries a pane ID.
+    /// Notifications without a pane ID, including session, window, exit, and
+    /// unknown notifications, are always delivered. `None` delivers all events.
+    pub pane_id: Option<PaneId>,
 }
 
+/// Error returned when receiving on an [`EventStream`] times out or disconnects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecvTimeoutError {
+    /// No event was received within the specified timeout.
+    Timeout,
+    /// The event channel disconnected.
+    Disconnected,
+}
+
+impl fmt::Display for RecvTimeoutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Timeout => return write!(f, "timed out waiting for event"),
+            Self::Disconnected => return write!(f, "event channel disconnected"),
+        }
+    }
+}
+
+impl StdError for RecvTimeoutError {}
+
+/// Error returned when receiving on an [`EventStream`] fails because the channel disconnected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecvError;
+
+impl fmt::Display for RecvError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        return write!(f, "event channel disconnected");
+    }
+}
+
+impl StdError for RecvError {}
+
 /// A stream receiving tmux control mode events from a [`crate::control::ControlConnection`].
+///
+/// Cloning this stream creates competing consumers on the same underlying channel,
+/// rather than independent subscriptions.
 #[derive(Debug, Clone)]
 pub struct EventStream {
     receiver: Receiver<Event>,
@@ -28,27 +67,227 @@ impl EventStream {
         return Self { receiver };
     }
 
-    /// Blocks until the next event is available.
+    /// Blocks until an event is received, returning `Err(RecvError)` if the channel disconnects.
+    pub fn recv(&self) -> Result<Event, RecvError> {
+        return self.receiver.recv().map_err(|_| return RecvError);
+    }
+
+    /// Blocks until an event is received or the timeout elapses.
     ///
-    /// Returns `Ok(Some(event))` on an event, or `Ok(None)` if the connection was closed.
-    pub fn next_event(&self) -> Result<Option<Event>> {
-        match self.receiver.recv() {
-            Ok(event) => return Ok(Some(event)),
-            Err(_) => return Ok(None),
-        }
-    }
-
-    /// Blocks until the next event is available or the timeout elapses.
-    pub fn next_event_timeout(&self, timeout: Duration) -> Result<Option<Event>> {
+    /// Returns `Err(RecvTimeoutError::Timeout)` on timeout, or
+    /// `Err(RecvTimeoutError::Disconnected)` if the channel disconnects.
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<Event, RecvTimeoutError> {
         match self.receiver.recv_timeout(timeout) {
-            Ok(event) => return Ok(Some(event)),
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return Ok(None),
+            Ok(event) => return Ok(event),
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                return Err(RecvTimeoutError::Timeout);
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                return Err(RecvTimeoutError::Disconnected);
+            }
         }
     }
 
-    /// Returns a reference to the underlying [`crossbeam_channel::Receiver`].
+    /// Returns a blocking iterator over events received by this stream.
     #[must_use]
-    pub fn receiver(&self) -> &Receiver<Event> {
-        return &self.receiver;
+    pub fn iter(&self) -> EventIter<'_> {
+        return EventIter { stream: self };
+    }
+}
+
+/// A blocking iterator over events from an [`EventStream`].
+pub struct EventIter<'stream> {
+    stream: &'stream EventStream,
+}
+
+impl<'stream> Iterator for EventIter<'stream> {
+    type Item = Event;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        return self.stream.recv().ok();
+    }
+}
+
+/// An owning blocking iterator over events from an [`EventStream`].
+#[derive(Debug)]
+pub struct IntoIter {
+    stream: EventStream,
+}
+
+impl Iterator for IntoIter {
+    type Item = Event;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        return self.stream.recv().ok();
+    }
+}
+
+impl<'stream> IntoIterator for &'stream EventStream {
+    type Item = Event;
+    type IntoIter = EventIter<'stream>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        return self.iter();
+    }
+}
+
+impl IntoIterator for EventStream {
+    type Item = Event;
+    type IntoIter = IntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        return IntoIter { stream: self };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossbeam_channel::unbounded;
+    use std::time::SystemTime;
+
+    fn make_test_event(msg: &str) -> Event {
+        return Event::ConfigError {
+            error: msg.to_string(),
+            received: SystemTime::now(),
+        };
+    }
+
+    #[test]
+    fn test_recv_success_and_disconnect() {
+        let (tx, rx) = unbounded();
+        let stream = EventStream::new(rx);
+
+        tx.send(make_test_event("hello")).unwrap();
+        let ev = stream.recv().unwrap();
+        match ev {
+            Event::ConfigError { error, .. } => assert_eq!(error, "hello"),
+            _ => panic!("unexpected event variant"),
+        }
+
+        drop(tx);
+        assert_eq!(stream.recv(), Err(RecvError));
+    }
+
+    #[test]
+    fn test_recv_timeout() {
+        let (tx, rx) = unbounded();
+        let stream = EventStream::new(rx);
+
+        // Timeout on empty channel
+        let err = stream.recv_timeout(Duration::from_millis(10)).unwrap_err();
+        assert_eq!(err, RecvTimeoutError::Timeout);
+
+        // Success when event is present
+        tx.send(make_test_event("timed-event")).unwrap();
+        let ev = stream.recv_timeout(Duration::from_millis(50)).unwrap();
+        match ev {
+            Event::ConfigError { error, .. } => assert_eq!(error, "timed-event"),
+            _ => panic!("unexpected event variant"),
+        }
+
+        // Disconnected
+        drop(tx);
+        let err = stream.recv_timeout(Duration::from_millis(10)).unwrap_err();
+        assert_eq!(err, RecvTimeoutError::Disconnected);
+    }
+
+    #[test]
+    fn test_borrowing_iterator() {
+        let (tx, rx) = unbounded();
+        let stream = EventStream::new(rx);
+
+        tx.send(make_test_event("1")).unwrap();
+        tx.send(make_test_event("2")).unwrap();
+        drop(tx);
+
+        let mut it = stream.iter();
+        let ev1 = it.next().unwrap();
+        match ev1 {
+            Event::ConfigError { error, .. } => assert_eq!(error, "1"),
+            _ => panic!("unexpected event variant"),
+        }
+        let ev2 = it.next().unwrap();
+        match ev2 {
+            Event::ConfigError { error, .. } => assert_eq!(error, "2"),
+            _ => panic!("unexpected event variant"),
+        }
+        assert!(it.next().is_none());
+
+        // IntoIterator for &EventStream
+        let (tx2, rx2) = unbounded();
+        let stream2 = EventStream::new(rx2);
+        tx2.send(make_test_event("ref_iter")).unwrap();
+        drop(tx2);
+        assert_eq!((&stream2).into_iter().count(), 1);
+    }
+
+    #[test]
+    fn test_into_iterator() {
+        let (tx, rx) = unbounded();
+        let stream = EventStream::new(rx);
+
+        tx.send(make_test_event("owned_1")).unwrap();
+        tx.send(make_test_event("owned_2")).unwrap();
+        drop(tx);
+
+        let events: Vec<Event> = stream.into_iter().collect();
+        assert_eq!(events.len(), 2);
+    }
+
+    #[test]
+    fn test_competing_consumers_on_clone() {
+        let (tx, rx) = unbounded();
+        let stream1 = EventStream::new(rx);
+        let stream2 = stream1.clone();
+
+        tx.send(make_test_event("first")).unwrap();
+        tx.send(make_test_event("second")).unwrap();
+        drop(tx);
+
+        // One of the streams gets the first event, the other gets the second (competing consumers)
+        let ev1 = stream1.recv().unwrap();
+        let ev2 = stream2.recv().unwrap();
+        let mut errors = vec![];
+        if let Event::ConfigError { error, .. } = ev1 {
+            errors.push(error);
+        }
+        if let Event::ConfigError { error, .. } = ev2 {
+            errors.push(error);
+        }
+        assert_eq!(errors, vec!["first", "second"]);
+
+        // Both are now disconnected
+        assert_eq!(stream1.recv(), Err(RecvError));
+        assert_eq!(stream2.recv(), Err(RecvError));
+    }
+
+    #[test]
+    fn test_error_display_and_trait() {
+        assert_eq!(
+            RecvTimeoutError::Timeout.to_string(),
+            "timed out waiting for event"
+        );
+        assert_eq!(
+            RecvTimeoutError::Disconnected.to_string(),
+            "event channel disconnected"
+        );
+        assert_eq!(RecvError.to_string(), "event channel disconnected");
+
+        let err: &dyn StdError = &RecvTimeoutError::Timeout;
+        assert!(err.source().is_none());
+
+        let err: &dyn StdError = &RecvError;
+        assert!(err.source().is_none());
+    }
+
+    #[test]
+    fn test_event_options_pane_id() {
+        let opts = EventOptions {
+            capacity: 100,
+            pane_id: Some(PaneId::new("%1").unwrap()),
+        };
+        assert_eq!(opts.capacity, 100);
+        assert!(opts.pane_id.is_some());
     }
 }

@@ -131,18 +131,21 @@ impl OptionTarget {
         args.push("-v".to_string());
         args.push(name.to_string());
 
-        let cmd = Command::new("show-options", &args)?;
+        let cmd = Command::with_args("show-options", &args)?;
         let res = self.server.run_with(
-            cmd,
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
 
-        if res.exit_code != Some(0) {
+        if res.exit_code != Some(0)
+            && String::from_utf8_lossy(&res.stderr).trim() == format!("invalid option: {name}")
+        {
             return Ok(None);
         }
+        res.check_success(cmd.name())?;
 
         let out = res.stdout_string()?;
         let stripped = out.strip_suffix('\n').unwrap_or(&out);
@@ -174,9 +177,9 @@ impl OptionTarget {
             args.push(v);
         }
 
-        let cmd = Command::new("set-option", &args)?;
-        self.server.run_with(
-            cmd,
+        let cmd = Command::with_args("set-option", &args)?;
+        self.server.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -197,9 +200,9 @@ impl OptionTarget {
         }
         args.push(name.to_string());
 
-        let cmd = Command::new("set-option", &args)?;
-        self.server.run_with(
-            cmd,
+        let cmd = Command::with_args("set-option", &args)?;
+        self.server.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -216,18 +219,14 @@ impl OptionTarget {
         let mut args = self.scope_args();
         args.push(name.to_string());
 
-        let cmd = Command::new("show-options", &args)?;
-        let res = self.server.run_with(
-            cmd,
+        let cmd = Command::with_args("show-options", &args)?;
+        let res = self.server.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
-
-        if res.exit_code != Some(0) {
-            return Ok(Vec::new());
-        }
 
         let out = res.stdout_string()?;
         let mut entries = Vec::new();
@@ -286,18 +285,14 @@ impl OptionTarget {
             args.push("-H".to_string());
         }
 
-        let cmd = Command::new("show-options", &args)?;
-        let res = self.server.run_with(
-            cmd,
+        let cmd = Command::with_args("show-options", &args)?;
+        let res = self.server.run_checked(
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
-
-        if res.exit_code != Some(0) {
-            return Ok(Vec::new());
-        }
 
         let out = res.stdout_string()?;
         let mut entries = Vec::new();

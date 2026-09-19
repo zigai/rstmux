@@ -1,55 +1,52 @@
 //! Keyboard keys, input options, terminal capture, and copy-mode actions.
 
-use std::fmt;
-use std::ops::Deref;
-
 use crate::error::{Error, Result};
 use crate::wire::valid_string;
+use std::borrow::Cow;
+use std::fmt;
+use std::str::FromStr;
 
 /// Represents a keyboard key or key combination in tmux syntax.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Key(String);
+pub struct Key(Cow<'static, str>);
 
 impl Key {
     /// Return / Enter key.
-    pub const ENTER: Self = Self(String::new());
+    pub const ENTER: Self = Self(Cow::Borrowed("Enter"));
     /// Control-C interrupt signal key.
-    pub const CTRL_C: Self = Self(String::new());
+    pub const CTRL_C: Self = Self(Cow::Borrowed("C-c"));
     /// Escape key.
-    pub const ESCAPE: Self = Self(String::new());
+    pub const ESCAPE: Self = Self(Cow::Borrowed("Escape"));
     /// Tab key.
-    pub const TAB: Self = Self(String::new());
+    pub const TAB: Self = Self(Cow::Borrowed("Tab"));
     /// Backspace key.
-    pub const BACKSPACE: Self = Self(String::new());
+    pub const BACKSPACE: Self = Self(Cow::Borrowed("BSpace"));
     /// Up arrow key.
-    pub const UP: Self = Self(String::new());
+    pub const UP: Self = Self(Cow::Borrowed("Up"));
     /// Down arrow key.
-    pub const DOWN: Self = Self(String::new());
+    pub const DOWN: Self = Self(Cow::Borrowed("Down"));
     /// Left arrow key.
-    pub const LEFT: Self = Self(String::new());
+    pub const LEFT: Self = Self(Cow::Borrowed("Left"));
     /// Right arrow key.
-    pub const RIGHT: Self = Self(String::new());
+    pub const RIGHT: Self = Self(Cow::Borrowed("Right"));
     /// Spacebar key.
-    pub const SPACE: Self = Self(String::new());
+    pub const SPACE: Self = Self(Cow::Borrowed("Space"));
 
     /// Creates a new key with the given name string.
     pub fn new(name: impl Into<String>) -> Result<Self> {
         let s = name.into();
-        let key = Self(s);
-        if key.is_valid() {
-            return Ok(key);
-        } else {
-            return Err(Error::InvalidArgument(format!(
-                "invalid key name: {:?}",
-                key.0
-            )));
-        }
+        return Self::try_from(s);
+    }
+
+    /// Creates a new key referencing a static string slice without allocation.
+    pub fn from_static(name: &'static str) -> Result<Self> {
+        return Self::try_from(Cow::Borrowed(name));
     }
 
     /// Checks whether this key string represents a syntactically valid tmux key name.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        let mut s = self.0.as_str();
+        let mut s = self.as_str();
         if s.is_empty() || s.contains('\0') {
             return false;
         }
@@ -71,25 +68,72 @@ impl Key {
     /// Returns the raw key name slice.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        if self.0.is_empty() {
-            // Static const fallback matching
-            return "Enter";
-        } else {
-            return &self.0;
-        }
+        return self.0.as_ref();
     }
 }
 
-impl Deref for Key {
-    type Target = str;
-    fn deref(&self) -> &Self::Target {
+impl AsRef<str> for Key {
+    fn as_ref(&self) -> &str {
         return self.as_str();
     }
 }
 
 impl fmt::Display for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        return write!(f, "{}", self.as_str());
+        return f.write_str(self.as_str());
+    }
+}
+
+impl FromStr for Key {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        return Self::try_from(s);
+    }
+}
+
+impl TryFrom<&str> for Key {
+    type Error = Error;
+
+    fn try_from(s: &str) -> Result<Self, Self::Error> {
+        let key = Self(Cow::Owned(s.to_string()));
+        if key.is_valid() {
+            return Ok(key);
+        } else {
+            return Err(Error::InvalidArgument(format!("invalid key name: {s:?}")));
+        }
+    }
+}
+
+impl TryFrom<String> for Key {
+    type Error = Error;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        let key = Self(Cow::Owned(s));
+        if key.is_valid() {
+            return Ok(key);
+        } else {
+            let name = key.as_str();
+            return Err(Error::InvalidArgument(format!(
+                "invalid key name: {name:?}"
+            )));
+        }
+    }
+}
+
+impl TryFrom<Cow<'static, str>> for Key {
+    type Error = Error;
+
+    fn try_from(s: Cow<'static, str>) -> Result<Self, Self::Error> {
+        let key = Self(s);
+        if key.is_valid() {
+            return Ok(key);
+        } else {
+            let name = key.as_str();
+            return Err(Error::InvalidArgument(format!(
+                "invalid key name: {name:?}"
+            )));
+        }
     }
 }
 
@@ -634,5 +678,79 @@ impl CopyAction {
 impl fmt::Display for CopyAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         return write!(f, "{}", self.as_str());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_key_constants_valid_and_distinct() {
+        let constants = [
+            (Key::ENTER, "Enter"),
+            (Key::CTRL_C, "C-c"),
+            (Key::ESCAPE, "Escape"),
+            (Key::TAB, "Tab"),
+            (Key::BACKSPACE, "BSpace"),
+            (Key::UP, "Up"),
+            (Key::DOWN, "Down"),
+            (Key::LEFT, "Left"),
+            (Key::RIGHT, "Right"),
+            (Key::SPACE, "Space"),
+        ];
+
+        for (key, expected_name) in &constants {
+            assert!(key.is_valid(), "key {expected_name} must be valid");
+            assert_eq!(key.as_str(), *expected_name);
+            assert_eq!(key.as_ref(), *expected_name);
+            assert_eq!(format!("{key}"), *expected_name);
+            assert!(!key.as_str().is_empty());
+        }
+
+        // Verify all constants are pairwise distinct
+        for i in 0..constants.len() {
+            for j in (i + 1)..constants.len() {
+                assert_ne!(
+                    constants[i].0, constants[j].0,
+                    "{} and {} must not be equal",
+                    constants[i].1, constants[j].1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_key_traits() {
+        let key_str: Key = "Enter".parse().unwrap();
+        assert_eq!(key_str, Key::ENTER);
+
+        let key_from_str = Key::try_from("Escape").unwrap();
+        assert_eq!(key_from_str, Key::ESCAPE);
+
+        let key_from_string = Key::try_from("Tab".to_string()).unwrap();
+        assert_eq!(key_from_string, Key::TAB);
+
+        let key_from_cow = Key::try_from(Cow::Borrowed("BSpace")).unwrap();
+        assert_eq!(key_from_cow, Key::BACKSPACE);
+
+        let key_new = Key::new("Space").unwrap();
+        assert_eq!(key_new, Key::SPACE);
+
+        let key_static = Key::from_static("Up").unwrap();
+        assert_eq!(key_static, Key::UP);
+
+        assert_eq!(key_static.as_ref(), "Up");
+        assert_eq!(key_static.as_str(), "Up");
+    }
+
+    #[test]
+    fn test_invalid_keys() {
+        assert!(Key::new("").is_err());
+        assert!(Key::new("invalid\0key").is_err());
+        assert!(Key::new("NonExistentKeyName").is_err());
+        assert!("".parse::<Key>().is_err());
+        assert!(Key::try_from("").is_err());
+        assert!(Key::try_from("".to_string()).is_err());
     }
 }

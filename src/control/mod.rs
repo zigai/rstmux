@@ -15,11 +15,11 @@ use std::time::Duration;
 use crate::command::{Command, CommandResult};
 use crate::create::{Program, Size, build_program_args};
 pub use events::Event;
-pub use stream::{EventOptions, EventStream};
+pub use stream::{EventOptions, EventStream, RecvError, RecvTimeoutError};
 
 use self::dispatch::Dispatcher;
 use crate::error::{Error, Result};
-use crate::handles::{Client, PaneID, Session};
+use crate::handles::{Client, PaneId, Session};
 use crate::server::Server;
 use crate::wire::valid_string;
 
@@ -58,6 +58,9 @@ pub struct ControlNewSessionOptions {
 }
 
 /// Manages an active, bidirectional tmux control mode client (`-C` / `-CC`).
+///
+/// Clones share one connection. Dropping the final clone requests background cleanup;
+/// call [`Self::close`] to wait for completion and observe shutdown errors.
 #[derive(Debug, Clone)]
 pub struct ControlConnection {
     server: Server,
@@ -67,10 +70,7 @@ pub struct ControlConnection {
 impl ControlConnection {
     /// Subscribes to event notifications matching the given options.
     pub fn events(&self, opts: EventOptions) -> Result<EventStream> {
-        if self.dispatcher.is_closed() {
-            return Err(Error::Closed);
-        }
-        return Ok(self.dispatcher.subscribe(&opts));
+        return self.dispatcher.subscribe(&opts);
     }
 
     /// Dispatches a tmux command over the persistent control wire and waits for its response.
@@ -78,10 +78,14 @@ impl ControlConnection {
         return self.dispatcher.send_command(cmd);
     }
 
-    /// Closes the control connection cleanly.
+    /// Closes the control connection, cancels pending commands, and waits for worker cleanup.
+    ///
+    /// Returns a shutdown error if cleanup fails or does not finish within three seconds.
+    ///
+    /// Event streams disconnect after any queued events have been consumed,
+    /// even while this connection or its clones remain alive.
     pub fn close(&self) -> Result<()> {
-        self.dispatcher.close();
-        return Ok(());
+        return self.dispatcher.close();
     }
 
     /// Reports whether the control connection has closed.
@@ -98,16 +102,16 @@ impl ControlConnection {
             ));
         }
         let spec = format!("{name}:%*:{format}");
-        let cmd = Command::new("refresh-client", &["-B", &spec])?;
+        let cmd = Command::with_args("refresh-client", &["-B", &spec])?;
         self.send_command(&cmd)?;
         return Ok(());
     }
 
     /// Enables or disables pane output forwarding via `refresh-client -A`.
-    pub fn set_pane_output(&self, pane_id: &PaneID, enabled: bool) -> Result<()> {
+    pub fn set_pane_output(&self, pane_id: &PaneId, enabled: bool) -> Result<()> {
         let state = if enabled { "on" } else { "off" };
         let spec = format!("{}:{state}", pane_id.as_str());
-        let cmd = Command::new("refresh-client", &["-A", &spec])?;
+        let cmd = Command::with_args("refresh-client", &["-A", &spec])?;
         self.send_command(&cmd)?;
         return Ok(());
     }
@@ -119,7 +123,7 @@ impl ControlConnection {
             let clients = self.server.clients()?;
             for c in clients {
                 if c.pid == Some(child_pid) {
-                    return Ok(c.handle(self.server.clone()));
+                    return c.handle(self.server.clone());
                 }
             }
             thread::sleep(Duration::from_millis(15));
@@ -158,7 +162,7 @@ impl Server {
         std_cmd.stderr(Stdio::piped());
 
         let child = std_cmd.spawn().map_err(Error::Io)?;
-        let dispatcher = Dispatcher::spawn(child)?;
+        let dispatcher = Dispatcher::spawn(child, self.limits())?;
 
         return Ok(ControlConnection {
             server: self.clone(),
@@ -226,7 +230,7 @@ impl Server {
         std_cmd.stderr(Stdio::piped());
 
         let child = std_cmd.spawn().map_err(Error::Io)?;
-        let dispatcher = Dispatcher::spawn(child)?;
+        let dispatcher = Dispatcher::spawn(child, self.limits())?;
 
         return Ok(ControlConnection {
             server: self.clone(),

@@ -1,32 +1,32 @@
 //! Framing parser for tmux control mode line protocol.
 
-use std::str::from_utf8;
+use std::str::{FromStr, from_utf8};
 use std::time::SystemTime;
 
 use crate::control::events::Event;
 use crate::error::{Error, Result};
-use crate::handles::{ClientName, PaneID, SessionID, WindowID};
+use crate::handles::{ClientName, PaneId, SessionId, WindowId};
 use crate::layout::Layout;
 use crate::wire::decode_octal;
 
 /// A parsed control mode frame from the tmux control wire.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlFrame {
-    /// `%begin timestamp flags`
+    /// `%begin timestamp command-number flags`
     Begin {
         /// Timestamp reported in %begin frame.
         timestamp: u64,
         /// Flags reported in %begin frame.
         flags: u32,
     },
-    /// `%end timestamp flags`
+    /// `%end timestamp command-number flags`
     End {
         /// Timestamp reported in %end frame.
         timestamp: u64,
         /// Flags reported in %end frame.
         flags: u32,
     },
-    /// `%error timestamp flags`
+    /// `%error timestamp command-number flags`
     Error {
         /// Timestamp reported in %error frame.
         timestamp: u64,
@@ -41,6 +41,9 @@ pub enum ControlFrame {
 
 /// Parses a single line of control mode output into a [`ControlFrame`].
 pub fn parse_control_line(line: &[u8], now: SystemTime) -> Result<ControlFrame> {
+    if matches!(line, b"%begin" | b"%end" | b"%error") {
+        return Err(Error::Protocol("missing control frame header".to_string()));
+    }
     if line.starts_with(b"%begin ") {
         let (ts, flags) = parse_frame_header(line.get(7..).unwrap_or(&[]))?;
         return Ok(ControlFrame::Begin {
@@ -77,13 +80,25 @@ fn parse_frame_header(bytes: &[u8]) -> Result<(u64, u32)> {
     let s = from_utf8(bytes)
         .map_err(|_| return Error::Protocol("invalid frame header utf-8".to_string()))?;
     let mut parts = s.split_whitespace();
-    let ts_str = parts.next().unwrap_or("0");
-    let flags_str = parts.next().unwrap_or("0");
-
-    let ts = ts_str.parse::<u64>().unwrap_or(0);
-    let flags = flags_str.parse::<u32>().unwrap_or(0);
-
+    let ts = parse_number::<u64>(parts.next(), "timestamp")?;
+    let _command_number = parse_number::<u64>(parts.next(), "command number")?;
+    let flags = parse_number::<u32>(parts.next(), "flags")?;
+    if parts.next().is_some() {
+        return Err(Error::Protocol(
+            "extra control frame header fields".to_string(),
+        ));
+    }
     return Ok((ts, flags));
+}
+
+fn parse_number<T: FromStr>(value: Option<&str>, field: &str) -> Result<T> {
+    let value = value.ok_or_else(|| return Error::Protocol(format!("missing {field}")))?;
+    if value.is_empty() || !value.bytes().all(|byte| return byte.is_ascii_digit()) {
+        return Err(Error::Protocol(format!("invalid {field}: {value:?}")));
+    }
+    return value
+        .parse()
+        .map_err(|_| return Error::Protocol(format!("invalid {field}: {value:?}")));
 }
 
 fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
@@ -108,7 +123,7 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
 
             return Ok(Event::ClientSessionChanged {
                 client: ClientName::new(c_str)?,
-                session_id: SessionID::new(s_str)?,
+                session_id: SessionId::new(s_str)?,
                 name: name_str.to_string(),
                 received: now,
             });
@@ -120,7 +135,7 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
             });
         }
         "continue" => {
-            let pane_id = PaneID::new(payload.trim())?;
+            let pane_id = PaneId::new(payload.trim())?;
             return Ok(Event::Continue {
                 pane_id,
                 received: now,
@@ -143,8 +158,8 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
                 let mut parts = meta.split_whitespace();
                 let p_id_str = parts.next().unwrap_or_default();
                 let age_str = parts.next().unwrap_or_default();
-                let pane_id = PaneID::new(p_id_str)?;
-                let age_ms = age_str.parse::<u64>().ok();
+                let pane_id = PaneId::new(p_id_str)?;
+                let age_ms = Some(parse_number::<u64>(Some(age_str), "output age")?);
                 let data = decode_octal(val.trim_start().as_bytes(), 64 * 1024 * 1024)?;
                 return Ok(Event::ExtendedOutput {
                     pane_id,
@@ -153,7 +168,7 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
                     received: now,
                 });
             } else {
-                let pane_id = PaneID::new(payload.trim())?;
+                let pane_id = PaneId::new(payload.trim())?;
                 return Ok(Event::ExtendedOutput {
                     pane_id,
                     age_ms: None,
@@ -169,7 +184,7 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
             let vl_str = parts.next().unwrap_or_default();
             let flags = parts.next().unwrap_or_default();
 
-            let window_id = WindowID::new(w_str)?;
+            let window_id = WindowId::new(w_str)?;
             let layout = Layout::new(l_str).unwrap_or_default();
             let visible_layout = if vl_str.is_empty() {
                 None
@@ -193,7 +208,7 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
         }
         "output" => {
             if let Some((p_str, octal_val)) = payload.split_once(' ') {
-                let pane_id = PaneID::new(p_str)?;
+                let pane_id = PaneId::new(p_str)?;
                 let data = decode_octal(octal_val.as_bytes(), 64 * 1024 * 1024)?;
                 return Ok(Event::Output {
                     pane_id,
@@ -201,7 +216,7 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
                     received: now,
                 });
             } else {
-                let pane_id = PaneID::new(payload.trim())?;
+                let pane_id = PaneId::new(payload.trim())?;
                 return Ok(Event::Output {
                     pane_id,
                     data: Vec::new(),
@@ -210,7 +225,7 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
             }
         }
         "pane-mode-changed" => {
-            let pane_id = PaneID::new(payload.trim())?;
+            let pane_id = PaneId::new(payload.trim())?;
             return Ok(Event::PaneModeChanged {
                 pane_id,
                 received: now,
@@ -229,7 +244,7 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
             });
         }
         "pause" => {
-            let pane_id = PaneID::new(payload.trim())?;
+            let pane_id = PaneId::new(payload.trim())?;
             return Ok(Event::Pause {
                 pane_id,
                 received: now,
@@ -240,7 +255,7 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
             let s_str = parts.next().unwrap_or_default();
             let name_str = parts.next().unwrap_or_default();
             return Ok(Event::SessionChanged {
-                session_id: SessionID::new(s_str)?,
+                session_id: SessionId::new(s_str)?,
                 name: name_str.to_string(),
                 received: now,
             });
@@ -261,8 +276,8 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
             let s_str = parts.next().unwrap_or_default();
             let w_str = parts.next().unwrap_or_default();
             return Ok(Event::SessionWindowChanged {
-                session_id: SessionID::new(s_str)?,
-                window_id: WindowID::new(w_str)?,
+                session_id: SessionId::new(s_str)?,
+                window_id: WindowId::new(w_str)?,
                 received: now,
             });
         }
@@ -271,10 +286,10 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
             let (meta, val) = payload.split_once(':').unwrap_or((payload, ""));
             let mut parts = meta.split_whitespace();
             let sub_name = parts.next().unwrap_or_default().to_string();
-            let session_id = parts.next().and_then(|s| return SessionID::new(s).ok());
-            let window_id = parts.next().and_then(|w| return WindowID::new(w).ok());
+            let session_id = parts.next().and_then(|s| return SessionId::new(s).ok());
+            let window_id = parts.next().and_then(|w| return WindowId::new(w).ok());
             let _win_idx = parts.next();
-            let pane_id = parts.next().and_then(|p| return PaneID::new(p).ok());
+            let pane_id = parts.next().and_then(|p| return PaneId::new(p).ok());
 
             return Ok(Event::SubscriptionChanged {
                 name: sub_name,
@@ -286,21 +301,21 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
             });
         }
         "unlinked-window-add" => {
-            let window_id = WindowID::new(payload.trim())?;
+            let window_id = WindowId::new(payload.trim())?;
             return Ok(Event::UnlinkedWindowAdd {
                 window_id,
                 received: now,
             });
         }
         "unlinked-window-close" => {
-            let window_id = WindowID::new(payload.trim())?;
+            let window_id = WindowId::new(payload.trim())?;
             return Ok(Event::UnlinkedWindowClose {
                 window_id,
                 received: now,
             });
         }
         "unlinked-window-renamed" => {
-            let window_id = WindowID::new(payload.trim())?;
+            let window_id = WindowId::new(payload.trim())?;
             return Ok(Event::UnlinkedWindowRenamed {
                 window_id,
                 received: now,
@@ -311,14 +326,14 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
                 .split_whitespace()
                 .next()
                 .unwrap_or_else(|| return payload.trim());
-            let window_id = WindowID::new(w_id_str)?;
+            let window_id = WindowId::new(w_id_str)?;
             return Ok(Event::WindowAdd {
                 window_id,
                 received: now,
             });
         }
         "window-close" => {
-            let window_id = WindowID::new(payload.trim())?;
+            let window_id = WindowId::new(payload.trim())?;
             return Ok(Event::WindowClose {
                 window_id,
                 received: now,
@@ -329,8 +344,8 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
             let w_str = parts.next().unwrap_or_default();
             let p_str = parts.next().unwrap_or_default();
             return Ok(Event::WindowPaneChanged {
-                window_id: WindowID::new(w_str)?,
-                pane_id: PaneID::new(p_str)?,
+                window_id: WindowId::new(w_str)?,
+                pane_id: PaneId::new(p_str)?,
                 received: now,
             });
         }
@@ -339,7 +354,7 @@ fn parse_notification(line: &[u8], now: SystemTime) -> Result<Event> {
             let w_str = parts.next().unwrap_or_default();
             let name_str = parts.next().unwrap_or_default();
             return Ok(Event::WindowRenamed {
-                window_id: WindowID::new(w_str)?,
+                window_id: WindowId::new(w_str)?,
                 name: name_str.to_string(),
                 received: now,
             });

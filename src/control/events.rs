@@ -3,11 +3,12 @@
 use std::fmt;
 use std::time::SystemTime;
 
-use crate::handles::{ClientName, PaneID, SessionID, WindowID};
+use crate::handles::{ClientName, PaneId, SessionId, WindowId};
 use crate::layout::Layout;
 
 /// A typed tmux control mode notification event.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Event {
     /// `%client-detached client`
     ClientDetached {
@@ -21,7 +22,7 @@ pub enum Event {
         /// Client terminal name.
         client: ClientName,
         /// Session ID now displayed on the client.
-        session_id: SessionID,
+        session_id: SessionId,
         /// Human-readable session name.
         name: String,
         /// Timestamp when event was received.
@@ -37,7 +38,7 @@ pub enum Event {
     /// `%continue pane-id`
     Continue {
         /// Pane ID whose output was resumed.
-        pane_id: PaneID,
+        pane_id: PaneId,
         /// Timestamp when event was received.
         received: SystemTime,
     },
@@ -51,7 +52,7 @@ pub enum Event {
     /// `%extended-output pane-id age ... : value`
     ExtendedOutput {
         /// Pane ID that produced the output.
-        pane_id: PaneID,
+        pane_id: PaneId,
         /// Age in milliseconds if reported.
         age_ms: Option<u64>,
         /// Raw decoded output bytes.
@@ -62,7 +63,7 @@ pub enum Event {
     /// `%layout-change window-id window-layout window-visible-layout window-flags`
     LayoutChange {
         /// Window ID whose layout changed.
-        window_id: WindowID,
+        window_id: WindowId,
         /// New serialized layout geometry.
         layout: Layout,
         /// Visible layout geometry if different.
@@ -82,7 +83,7 @@ pub enum Event {
     /// `%output pane-id value`
     Output {
         /// Pane ID that produced output.
-        pane_id: PaneID,
+        pane_id: PaneId,
         /// Decoded terminal output bytes.
         data: Vec<u8>,
         /// Timestamp when event was received.
@@ -91,7 +92,7 @@ pub enum Event {
     /// `%pane-mode-changed pane-id`
     PaneModeChanged {
         /// Target pane ID.
-        pane_id: PaneID,
+        pane_id: PaneId,
         /// Timestamp when event was received.
         received: SystemTime,
     },
@@ -112,14 +113,14 @@ pub enum Event {
     /// `%pause pane-id`
     Pause {
         /// Pane ID whose output was paused.
-        pane_id: PaneID,
+        pane_id: PaneId,
         /// Timestamp when event was received.
         received: SystemTime,
     },
     /// `%session-changed session-id name`
     SessionChanged {
         /// Target session ID.
-        session_id: SessionID,
+        session_id: SessionId,
         /// New session name.
         name: String,
         /// Timestamp when event was received.
@@ -135,9 +136,9 @@ pub enum Event {
     /// `%session-window-changed session-id window-id`
     SessionWindowChanged {
         /// Session ID.
-        session_id: SessionID,
+        session_id: SessionId,
         /// Active window ID in this session.
-        window_id: WindowID,
+        window_id: WindowId,
         /// Timestamp when event was received.
         received: SystemTime,
     },
@@ -151,11 +152,11 @@ pub enum Event {
         /// Subscription name.
         name: String,
         /// Associated session ID.
-        session_id: Option<SessionID>,
+        session_id: Option<SessionId>,
         /// Associated window ID.
-        window_id: Option<WindowID>,
+        window_id: Option<WindowId>,
         /// Associated pane ID.
-        pane_id: Option<PaneID>,
+        pane_id: Option<PaneId>,
         /// Value string.
         value: String,
         /// Timestamp when event was received.
@@ -164,51 +165,51 @@ pub enum Event {
     /// `%unlinked-window-add window-id`
     UnlinkedWindowAdd {
         /// Window ID.
-        window_id: WindowID,
+        window_id: WindowId,
         /// Timestamp when event was received.
         received: SystemTime,
     },
     /// `%unlinked-window-close window-id`
     UnlinkedWindowClose {
         /// Window ID.
-        window_id: WindowID,
+        window_id: WindowId,
         /// Timestamp when event was received.
         received: SystemTime,
     },
     /// `%unlinked-window-renamed window-id`
     UnlinkedWindowRenamed {
         /// Window ID.
-        window_id: WindowID,
+        window_id: WindowId,
         /// Timestamp when event was received.
         received: SystemTime,
     },
     /// `%window-add window-id`
     WindowAdd {
         /// Window ID.
-        window_id: WindowID,
+        window_id: WindowId,
         /// Timestamp when event was received.
         received: SystemTime,
     },
     /// `%window-close window-id`
     WindowClose {
         /// Window ID.
-        window_id: WindowID,
+        window_id: WindowId,
         /// Timestamp when event was received.
         received: SystemTime,
     },
     /// `%window-pane-changed window-id pane-id`
     WindowPaneChanged {
         /// Window ID.
-        window_id: WindowID,
+        window_id: WindowId,
         /// Active pane ID in this window.
-        pane_id: PaneID,
+        pane_id: PaneId,
         /// Timestamp when event was received.
         received: SystemTime,
     },
     /// `%window-renamed window-id name`
     WindowRenamed {
         /// Window ID.
-        window_id: WindowID,
+        window_id: WindowId,
         /// New window name.
         name: String,
         /// Timestamp when event was received.
@@ -226,6 +227,37 @@ pub enum Event {
 }
 
 impl Event {
+    pub(crate) const fn pane_id(&self) -> Option<&PaneId> {
+        match self {
+            Self::Continue { pane_id, .. }
+            | Self::ExtendedOutput { pane_id, .. }
+            | Self::Output { pane_id, .. }
+            | Self::PaneModeChanged { pane_id, .. }
+            | Self::Pause { pane_id, .. }
+            | Self::WindowPaneChanged { pane_id, .. } => return Some(pane_id),
+            Self::SubscriptionChanged { pane_id, .. } => return pane_id.as_ref(),
+            Self::ClientDetached { .. }
+            | Self::ClientSessionChanged { .. }
+            | Self::ConfigError { .. }
+            | Self::Exit { .. }
+            | Self::LayoutChange { .. }
+            | Self::Message { .. }
+            | Self::PasteBufferChanged { .. }
+            | Self::PasteBufferDeleted { .. }
+            | Self::SessionChanged { .. }
+            | Self::SessionRenamed { .. }
+            | Self::SessionWindowChanged { .. }
+            | Self::SessionsChanged { .. }
+            | Self::UnlinkedWindowAdd { .. }
+            | Self::UnlinkedWindowClose { .. }
+            | Self::UnlinkedWindowRenamed { .. }
+            | Self::WindowAdd { .. }
+            | Self::WindowClose { .. }
+            | Self::WindowRenamed { .. }
+            | Self::Unknown { .. } => return None,
+        }
+    }
+
     /// Returns the raw notification name reported by tmux without the leading percent sign.
     #[must_use]
     pub fn raw_name(&self) -> &str {

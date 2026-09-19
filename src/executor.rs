@@ -2,11 +2,12 @@
 
 use std::collections::HashMap;
 use std::io::{Error as IoError, ErrorKind as IoErrorKind, Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command as StdCommand, ExitStatus, Stdio};
-use std::sync::Arc;
+use std::os::fd::AsFd;
+use std::path::PathBuf;
+use std::process::{Child, Command as StdCommand, Stdio};
 
 use parking_lot::{Condvar, Mutex};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,13 +30,16 @@ impl Semaphore {
         };
     }
 
-    fn acquire(&self) -> SemaphoreGuard<'_> {
+    fn acquire(&self, start: Instant, timeout: Duration) -> Result<SemaphoreGuard<'_>> {
         let mut count = self.permits.lock();
         while *count == 0 {
-            self.cond.wait(&mut count);
+            let remaining = timeout.checked_sub(start.elapsed()).ok_or_else(timed_out)?;
+            if self.cond.wait_for(&mut count, remaining).timed_out() {
+                return Err(timed_out());
+            }
         }
         *count = count.saturating_sub(1);
-        return SemaphoreGuard { sem: self };
+        return Ok(SemaphoreGuard { sem: self });
     }
 
     fn release(&self) {
@@ -57,18 +61,18 @@ impl Drop for SemaphoreGuard<'_> {
 
 /// Executes tmux subprocesses with enforced resource limits and concurrency throttling.
 #[derive(Debug)]
-pub struct Runner {
+pub(crate) struct Runner {
     binary: PathBuf,
     env: Option<HashMap<String, String>>,
     dir: Option<PathBuf>,
     limits: Limits,
-    sem: Arc<Semaphore>,
+    sem: Semaphore,
 }
 
 impl Runner {
     /// Creates a new runner with the given binary path, environment, directory, and limits.
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         binary: PathBuf,
         env: Option<HashMap<String, String>>,
         dir: Option<PathBuf>,
@@ -84,156 +88,349 @@ impl Runner {
             env,
             dir,
             limits,
-            sem: Arc::new(Semaphore::new(permits)),
+            sem: Semaphore::new(permits),
         };
     }
 
-    /// Returns the binary path used by this runner.
-    #[must_use]
-    pub fn binary(&self) -> &Path {
-        return &self.binary;
-    }
-
-    /// Returns the active limits.
-    #[must_use]
-    pub const fn limits(&self) -> Limits {
-        return self.limits;
-    }
-
-    /// Executes a tmux command with the given argument list and optional stdin bytes.
-    pub fn execute(&self, args: &[String], input: Option<&[u8]>) -> Result<CommandResult> {
-        let _guard = self.sem.acquire();
-
-        if let Some(in_bytes) = input {
-            if in_bytes.len() > self.limits.input_bytes {
-                return Err(Error::InputLimit);
-            }
-        }
-
+    pub(crate) fn prepare(&self, args: &[String]) -> StdCommand {
         let mut cmd = StdCommand::new(&self.binary);
         cmd.args(args);
-
         if let Some(dir) = &self.dir {
             cmd.current_dir(dir);
         }
-
-        if let Some(env_map) = &self.env {
+        if let Some(env) = &self.env {
             cmd.env_clear();
-            cmd.envs(env_map);
+            cmd.envs(env);
         }
+        return cmd;
+    }
 
-        if input.is_some() {
-            cmd.stdin(Stdio::piped());
+    /// Returns the active limits.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn limits(&self) -> Limits {
+        return self.limits;
+    }
+
+    /// Executes a tmux command with bounded, concurrent pipe I/O.
+    pub(crate) fn execute(&self, args: &[String], input: Option<&[u8]>) -> Result<CommandResult> {
+        let start = Instant::now();
+        let timeout = self.limits.command_timeout;
+        let _guard = self.sem.acquire(start, timeout)?;
+        if input.is_some_and(|bytes| return bytes.len() > self.limits.input_bytes) {
+            return Err(Error::InputLimit);
+        }
+        let mut cmd = self.prepare(args);
+        cmd.stdin(if input.is_some() {
+            Stdio::piped()
         } else {
-            cmd.stdin(Stdio::null());
-        }
-
+            Stdio::null()
+        });
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
-
         let mut child = cmd.spawn().map_err(Error::Io)?;
-
-        if let Some(in_bytes) = input {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(in_bytes);
-                let _ = stdin.flush();
-            }
+        let result = self.collect_output(&mut child, input.unwrap_or(&[]), start);
+        // All pipes are closed before terminating/reaping the child on failure.
+        if result.is_err() {
+            terminate(&mut child)?;
         }
+        return result;
+    }
 
-        let stdout_pipe = child.stdout.take();
-        let stderr_pipe = child.stderr.take();
-
-        let max_output = self.limits.output_bytes;
-
-        // Spawn a background thread to read stderr so pipe buffers do not deadlock.
-        let stderr_handle = thread::spawn(move || -> Result<Vec<u8>> {
-            let mut out = Vec::new();
-            if let Some(mut pipe) = stderr_pipe {
-                let mut buf = [0u8; 8192];
-                loop {
-                    let n = pipe.read(&mut buf).map_err(Error::Io)?;
-                    if n == 0 {
-                        break;
-                    }
-                    if out.len().saturating_add(n) > max_output {
-                        return Err(Error::OutputLimit);
-                    }
-                    if let Some(chunk) = buf.get(..n) {
-                        out.extend_from_slice(chunk);
-                    }
-                }
-            }
-            return Ok(out);
-        });
-
-        // Read stdout on the current thread with timeout checks.
+    fn collect_output(
+        &self,
+        child: &mut Child,
+        input: &[u8],
+        start: Instant,
+    ) -> Result<CommandResult> {
+        let mut stdin = child.stdin.take();
+        let mut stdout_pipe = child.stdout.take();
+        let mut stderr_pipe = child.stderr.take();
+        if let Some(pipe) = &stdin {
+            set_nonblocking(pipe)?;
+        }
+        if let Some(pipe) = &stdout_pipe {
+            set_nonblocking(pipe)?;
+        }
+        if let Some(pipe) = &stderr_pipe {
+            set_nonblocking(pipe)?;
+        }
+        let mut written = 0;
         let mut stdout = Vec::new();
-        let timeout = self.limits.command_timeout;
-        let start = Instant::now();
-
-        if let Some(mut pipe) = stdout_pipe {
-            let mut buf = [0u8; 8192];
-            loop {
-                if start.elapsed() > timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Error::Io(IoError::new(
-                        IoErrorKind::TimedOut,
-                        "tmux command timed out",
-                    )));
+        let mut stderr = Vec::new();
+        loop {
+            let remaining = self
+                .limits
+                .command_timeout
+                .checked_sub(start.elapsed())
+                .ok_or_else(timed_out)?;
+            let mut progress = read_pipe(&mut stdout_pipe, &mut stdout, self.limits.output_bytes)?;
+            progress |= read_pipe(&mut stderr_pipe, &mut stderr, self.limits.output_bytes)?;
+            progress |= write_pipe(&mut stdin, input, &mut written)?;
+            if stdout_pipe.is_none() && stderr_pipe.is_none() && stdin.is_none() {
+                if let Some(status) = child.try_wait().map_err(Error::Io)? {
+                    return Ok(CommandResult {
+                        stdout,
+                        stderr,
+                        exit_code: status.code(),
+                    });
                 }
-
-                let n = pipe.read(&mut buf).map_err(Error::Io)?;
-                if n == 0 {
-                    break;
-                }
-                if stdout.len().saturating_add(n) > max_output {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Error::OutputLimit);
-                }
-                if let Some(chunk) = buf.get(..n) {
-                    stdout.extend_from_slice(chunk);
-                }
+            }
+            if !progress {
+                thread::sleep(remaining.min(Duration::from_millis(2)));
             }
         }
-
-        let status = wait_with_timeout(&mut child, timeout.saturating_sub(start.elapsed()))?;
-
-        let stderr = match stderr_handle.join() {
-            Ok(Ok(data)) => data,
-            Ok(Err(e)) => return Err(e),
-            Err(_) => {
-                return Err(Error::Io(IoError::other("stderr reader thread panicked")));
-            }
-        };
-
-        return Ok(CommandResult {
-            stdout,
-            stderr,
-            exit_code: status.code(),
-        });
     }
 }
 
-fn wait_with_timeout(child: &mut Child, timeout: Duration) -> Result<ExitStatus> {
-    let start = Instant::now();
-    let poll_interval = Duration::from_millis(5);
+pub(crate) fn timed_out() -> Error {
+    return Error::Io(IoError::new(
+        IoErrorKind::TimedOut,
+        "tmux command timed out",
+    ));
+}
 
-    loop {
-        if let Some(status) = child.try_wait().map_err(Error::Io)? {
-            return Ok(status);
+pub(crate) fn set_nonblocking(pipe: &impl AsFd) -> Result<()> {
+    let flags = fcntl_getfl(pipe).map_err(|error| return Error::Io(error.into()))?;
+    return fcntl_setfl(pipe, flags | OFlags::NONBLOCK)
+        .map_err(|error| return Error::Io(error.into()));
+}
+
+// One bounded read per iteration keeps continuous output from starving cancellation or other pipes.
+pub(crate) fn read_pipe(
+    pipe: &mut Option<impl Read>,
+    output: &mut Vec<u8>,
+    limit: usize,
+) -> Result<bool> {
+    let Some(reader) = pipe else {
+        return Ok(false);
+    };
+    let mut buffer = [0_u8; 8192];
+    match reader.read(&mut buffer) {
+        Ok(0) => {
+            *pipe = None;
+            return Ok(true);
         }
+        Ok(count) => {
+            if output.len().saturating_add(count) > limit {
+                return Err(Error::OutputLimit);
+            }
+            if let Some(bytes) = buffer.get(..count) {
+                output.extend_from_slice(bytes);
+            }
+            return Ok(true);
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                IoErrorKind::WouldBlock | IoErrorKind::Interrupted
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(Error::Io(error)),
+    }
+}
 
-        if start.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
+pub(crate) fn write_pipe(
+    pipe: &mut Option<impl Write>,
+    input: &[u8],
+    written: &mut usize,
+) -> Result<bool> {
+    if *written == input.len() {
+        return Ok(pipe.take().is_some());
+    }
+    let Some(writer) = pipe else {
+        return Ok(false);
+    };
+    let remaining = input
+        .get(*written..)
+        .ok_or_else(|| return Error::Protocol("invalid input offset".to_string()))?;
+    match writer.write(remaining) {
+        Ok(0) => {
             return Err(Error::Io(IoError::new(
-                IoErrorKind::TimedOut,
-                "tmux command execution timed out",
+                IoErrorKind::WriteZero,
+                "tmux stdin closed",
             )));
         }
+        Ok(count) => {
+            *written = written.saturating_add(count);
+            return Ok(true);
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                IoErrorKind::WouldBlock | IoErrorKind::Interrupted
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(Error::Io(error)),
+    }
+}
 
-        thread::sleep(poll_interval);
+pub(crate) fn terminate(child: &mut Child) -> Result<()> {
+    if child.try_wait().map_err(Error::Io)?.is_none() {
+        child.kill().map_err(Error::Io)?;
+    }
+    child.wait().map_err(Error::Io)?;
+    return Ok(());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn test_runner_command_execution_success() {
+        let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, Limits::default());
+        let res = runner
+            .execute(&["-c".to_string(), "echo 'runner ok'".to_string()], None)
+            .unwrap();
+        assert_eq!(res.exit_code, Some(0));
+        assert_eq!(res.stdout_str().unwrap().trim(), "runner ok");
+    }
+
+    #[test]
+    fn test_runner_binary_input() {
+        let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, Limits::default());
+        let input_bytes = b"binary\x00data\xff";
+        let res = runner
+            .execute(&["-c".to_string(), "cat".to_string()], Some(input_bytes))
+            .unwrap();
+        assert_eq!(res.stdout, input_bytes);
+    }
+
+    #[test]
+    fn test_runner_drains_output_while_writing_large_input() {
+        let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, Limits::default());
+        let input = vec![b'x'; 256 * 1024];
+        let result = runner
+            .execute(
+                &["-c".to_string(), "exec tee /dev/stderr".to_string()],
+                Some(&input),
+            )
+            .unwrap();
+        assert_eq!(result.exit_code, Some(0));
+        assert_eq!(result.stdout, input);
+        assert_eq!(result.stderr, input);
+    }
+
+    #[test]
+    fn test_runner_output_limit() {
+        let limits = Limits {
+            output_bytes: 4,
+            ..Limits::default()
+        };
+        let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, limits);
+        let res = runner.execute(
+            &["-c".to_string(), "echo 'too much output'".to_string()],
+            None,
+        );
+        assert!(matches!(res, Err(Error::OutputLimit)));
+    }
+
+    #[test]
+    fn test_runner_input_limit() {
+        let limits = Limits {
+            input_bytes: 4,
+            ..Limits::default()
+        };
+        let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, limits);
+        let res = runner.execute(&["-c".to_string(), "cat".to_string()], Some(b"12345"));
+        assert!(matches!(res, Err(Error::InputLimit)));
+    }
+
+    #[test]
+    fn test_runner_timeout() {
+        let limits = Limits {
+            command_timeout: Duration::from_millis(50),
+            ..Limits::default()
+        };
+        let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, limits);
+        // Silent output and blocked input must both obey the deadline.
+        let input = vec![b'x'; 256 * 1024];
+        for input in [None, Some(input.as_slice())] {
+            let start = Instant::now();
+            let res = runner.execute(&["-c".to_string(), "exec sleep 2".to_string()], input);
+            assert!(matches!(res, Err(Error::Io(error)) if error.kind() == IoErrorKind::TimedOut));
+            assert!(start.elapsed() < Duration::from_secs(1));
+        }
+    }
+
+    #[test]
+    fn test_runner_reports_broken_stdin() {
+        let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, Limits::default());
+        let input = vec![b'x'; 256 * 1024];
+        let result = runner.execute(
+            &["-c".to_string(), "exec 0<&-; exec sleep 2".to_string()],
+            Some(&input),
+        );
+        assert!(matches!(result, Err(Error::Io(error)) if error.kind() == IoErrorKind::BrokenPipe));
+    }
+
+    #[test]
+    fn test_runner_timeout_includes_concurrency_wait() {
+        let limits = Limits {
+            concurrent: 1,
+            command_timeout: Duration::from_millis(50),
+            ..Limits::default()
+        };
+        let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, limits);
+        let start = Instant::now();
+        let _permit = runner.sem.acquire(start, limits.command_timeout).unwrap();
+        let result = runner.execute(&["-c".to_string(), "printf unexpected".to_string()], None);
+        assert!(matches!(result, Err(Error::Io(error)) if error.kind() == IoErrorKind::TimedOut));
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn test_runner_stderr_limit_releases_concurrency_permit() {
+        let runner = Runner::new(
+            PathBuf::from("/bin/sh"),
+            None,
+            None,
+            Limits {
+                concurrent: 1,
+                output_bytes: 4,
+                ..Limits::default()
+            },
+        );
+        let result = runner.execute(
+            &[
+                "-c".to_string(),
+                "printf 'too much' >&2; exec sleep 2".to_string(),
+            ],
+            None,
+        );
+        assert!(matches!(result, Err(Error::OutputLimit)));
+        let result = runner
+            .execute(&["-c".to_string(), "printf ok".to_string()], None)
+            .unwrap();
+        assert_eq!(result.stdout, b"ok");
+    }
+
+    #[test]
+    fn test_runner_custom_env_and_dir() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut env = HashMap::new();
+        env.insert("TEST_RUNNER_ENV".to_string(), "my_env_val".to_string());
+
+        let runner = Runner::new(
+            PathBuf::from("/bin/sh"),
+            Some(env),
+            Some(temp_dir.path().to_path_buf()),
+            Limits::default(),
+        );
+
+        let res = runner
+            .execute(
+                &["-c".to_string(), "echo \"$TEST_RUNNER_ENV\"".to_string()],
+                None,
+            )
+            .unwrap();
+        assert_eq!(res.stdout_str().unwrap().trim(), "my_env_val");
+        assert_eq!(runner.limits(), Limits::default());
     }
 }

@@ -1,7 +1,7 @@
 //! Internal handle representation with daemon provenance verification.
 
 use crate::command::{Command, CommandResult, RunOptions, StartPolicy};
-use crate::error::{Error, ObjectKind, Result};
+use crate::error::{Error, Result};
 use crate::server::{Server, ServerIdentity};
 
 /// An internal handle wrapping an object ID with verified daemon provenance.
@@ -10,23 +10,16 @@ pub(crate) struct Handle {
     server: Server,
     origin: ServerIdentity,
     id: String,
-    kind: ObjectKind,
 }
 
 impl Handle {
     /// Constructs a new [`Handle`] bound to the given server and origin daemon identity.
     #[must_use]
-    pub(crate) fn new(
-        server: Server,
-        origin: ServerIdentity,
-        id: impl Into<String>,
-        kind: ObjectKind,
-    ) -> Self {
+    pub(crate) fn new(server: Server, origin: ServerIdentity, id: impl Into<String>) -> Self {
         return Self {
             server,
             origin,
             id: id.into(),
-            kind,
         };
     }
 
@@ -34,34 +27,6 @@ impl Handle {
     #[must_use]
     pub(crate) fn server(&self) -> &Server {
         return &self.server;
-    }
-
-    /// Returns the daemon origin identity at the time this handle was created.
-    #[expect(
-        dead_code,
-        reason = "internal handle accessor preserved for API completeness"
-    )]
-    #[must_use]
-    pub(crate) fn origin(&self) -> &ServerIdentity {
-        return &self.origin;
-    }
-
-    #[expect(
-        dead_code,
-        reason = "internal handle accessor preserved for API completeness"
-    )]
-    #[must_use]
-    pub(crate) fn id(&self) -> &str {
-        return &self.id;
-    }
-
-    #[expect(
-        dead_code,
-        reason = "internal handle accessor preserved for API completeness"
-    )]
-    #[must_use]
-    pub(crate) const fn kind(&self) -> ObjectKind {
-        return self.kind;
     }
 
     /// Verifies that the tmux daemon instance currently listening matches this handle's origin.
@@ -85,9 +50,9 @@ impl Handle {
     pub(crate) fn act(&self, cmd_name: &str, args: &[impl AsRef<str>]) -> Result<CommandResult> {
         self.check()?;
 
-        let cmd = Command::new(cmd_name, args)?;
+        let cmd = Command::with_args(cmd_name, args)?;
         let res = self.server.run_with(
-            cmd,
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
@@ -95,7 +60,7 @@ impl Handle {
         )?;
 
         if res.exit_code != Some(0) {
-            let stderr = res.stderr_string().unwrap_or_default();
+            let stderr = String::from_utf8_lossy(&res.stderr);
             if stderr.contains("session not found")
                 || stderr.contains("no such window")
                 || stderr.contains("pane not found")
@@ -105,13 +70,8 @@ impl Handle {
             {
                 return Err(Error::NotFound(self.id.clone()));
             }
-
-            return Err(Error::CommandFailed {
-                command: cmd_name.to_string(),
-                exit_code: res.exit_code,
-                stderr,
-            });
         }
+        res.check_success(cmd.name())?;
 
         return Ok(res);
     }

@@ -96,7 +96,7 @@ fn parse_escape(bytes: &[u8], i: usize) -> Result<(Option<u8>, usize)> {
 /// Decodes tmux's serialized argument form without evaluating any variable, format, or command.
 ///
 /// Unrecognized syntax fails closed; callers retain original payloads when semantic decoding is impossible.
-pub fn parse_words(text: &str) -> Result<Vec<String>> {
+pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
     let bytes = text.as_bytes();
     let mut words = Vec::new();
     let mut current = Vec::new();
@@ -182,7 +182,7 @@ fn is_sequence_separator(bytes: &[u8], i: usize) -> (usize, bool) {
 }
 
 /// Splits a compound tmux command string separated by semicolons into individual command strings.
-pub fn split_sequence(text: &str) -> Result<Vec<String>> {
+pub(crate) fn split_sequence(text: &str) -> Result<Vec<String>> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut start = 0;

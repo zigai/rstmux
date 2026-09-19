@@ -11,7 +11,7 @@ use std::sync::Arc;
 use rustix::process::{Pid, Signal, getuid, kill_process};
 
 use crate::command::{Command, CommandResult, CommandSequence, RunOptions};
-use crate::config::{Config, Endpoint, Limits, LogLevel, StartPolicy, UTF8Mode};
+use crate::config::{Config, Endpoint, Limits, LogLevel, Socket, StartPolicy, Utf8Mode};
 use crate::error::{Error, Result};
 use crate::executor::Runner;
 use crate::wire::{parse_records, record_format};
@@ -75,7 +75,7 @@ pub struct ServerInfo {
 struct ServerInner {
     config: Config,
     endpoint: Endpoint,
-    runner: Runner,
+    runner: Arc<Runner>,
     bound: Option<ServerIdentity>,
 }
 
@@ -127,7 +127,7 @@ impl Server {
         let binary = resolve_binary(&config.binary)?;
         let endpoint = resolve_endpoint(&config, env_map.as_ref());
 
-        let runner = Runner::new(binary, env_map, dir, config.limits);
+        let runner = Arc::new(Runner::new(binary, env_map, dir, config.limits));
 
         return Ok(Self {
             inner: Arc::new(ServerInner {
@@ -183,12 +183,7 @@ impl Server {
             inner: Arc::new(ServerInner {
                 config: self.inner.config.clone(),
                 endpoint: self.inner.endpoint.clone(),
-                runner: Runner::new(
-                    self.inner.runner.binary().to_path_buf(),
-                    None,
-                    self.inner.config.dir.clone(),
-                    self.inner.config.limits,
-                ),
+                runner: Arc::clone(&self.inner.runner),
                 bound: Some(identity),
             }),
         };
@@ -199,7 +194,7 @@ impl Server {
     pub fn base_args(&self, allow_start: bool) -> Vec<String> {
         let mut args = Vec::new();
 
-        if self.inner.config.utf8 != UTF8Mode::Omit {
+        if self.inner.config.utf8 != Utf8Mode::Omit {
             args.push("-u".to_string());
         }
 
@@ -226,12 +221,16 @@ impl Server {
             args.push("-N".to_string());
         }
 
-        if let Some(path) = &self.inner.endpoint.socket_path {
-            args.push("-S".to_string());
-            args.push(path.to_string_lossy().to_string());
-        } else if let Some(name) = &self.inner.endpoint.socket_name {
-            args.push("-L".to_string());
-            args.push(name.clone());
+        match &self.inner.endpoint.socket {
+            Some(Socket::Path(path)) => {
+                args.push("-S".to_string());
+                args.push(path.to_string_lossy().to_string());
+            }
+            Some(Socket::Name(name)) => {
+                args.push("-L".to_string());
+                args.push(name.clone());
+            }
+            None => {}
         }
 
         if let Some(file) = &self.inner.config.config_file {
@@ -243,12 +242,16 @@ impl Server {
     }
 
     /// Executes a single raw tmux command with default run options.
-    pub fn run(&self, cmd: Command) -> Result<CommandResult> {
+    ///
+    /// A nonzero exit status is returned in [`CommandResult::exit_code`], not as an error.
+    pub fn run(&self, cmd: &Command) -> Result<CommandResult> {
         return self.run_with(cmd, RunOptions::default());
     }
 
     /// Executes a single raw tmux command with explicit run options.
-    pub fn run_with(&self, cmd: Command, opts: RunOptions) -> Result<CommandResult> {
+    ///
+    /// A nonzero exit status is returned in [`CommandResult::exit_code`], not as an error.
+    pub fn run_with(&self, cmd: &Command, opts: RunOptions) -> Result<CommandResult> {
         let allow_start = opts.start == StartPolicy::AllowStart;
         let mut full_args = self.base_args(allow_start);
         full_args.extend(cmd.wire_args());
@@ -256,15 +259,21 @@ impl Server {
         return self.inner.runner.execute(&full_args, opts.input.as_deref());
     }
 
+    pub(crate) fn run_checked(&self, cmd: &Command, opts: RunOptions) -> Result<CommandResult> {
+        let result = self.run_with(cmd, opts)?;
+        result.check_success(cmd.name())?;
+        return Ok(result);
+    }
+
     /// Executes a sequence of raw tmux commands with default run options.
-    pub fn run_sequence(&self, seq: CommandSequence) -> Result<CommandResult> {
+    pub fn run_sequence(&self, seq: &CommandSequence) -> Result<CommandResult> {
         return self.run_sequence_with(seq, RunOptions::default());
     }
 
     /// Executes a sequence of raw tmux commands with explicit run options.
     pub fn run_sequence_with(
         &self,
-        seq: CommandSequence,
+        seq: &CommandSequence,
         opts: RunOptions,
     ) -> Result<CommandResult> {
         let allow_start = opts.start == StartPolicy::AllowStart;
@@ -273,26 +282,26 @@ impl Server {
 
         return self.inner.runner.execute(&full_args, opts.input.as_deref());
     }
-
     /// Verifies communication with the daemon and returns its runtime identity.
     ///
     /// Requires an active running daemon and fails with [`Error::NoServer`] if none is listening.
     pub fn probe(&self) -> Result<ServerInfo> {
         let fields = ["pid", "start_time", "socket_path", "version"];
         let fmt = record_format(&fields);
-        let cmd = Command::new("display-message", &["-p", &fmt])?;
+        let cmd = Command::with_args("display-message", &["-p", &fmt])?;
 
         let res = self.run_with(
-            cmd,
+            &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
 
-        if res.exit_code != Some(0) {
+        if res.server_absent() {
             return Err(Error::NoServer);
         }
+        res.check_success(cmd.name())?;
 
         let rows = parse_records(&res.stdout, fields.len())?;
         let row = rows
@@ -343,9 +352,8 @@ impl Server {
 
     /// Returns the installed tmux executable version without starting or contacting a daemon.
     pub fn version(&self) -> Result<String> {
-        let mut cmd = StdCommand::new(self.inner.runner.binary());
-        cmd.arg("-V");
-        let output = cmd.output().map_err(Error::Io)?;
+        let output = self.execute_args(&["-V".to_string()], None)?;
+        output.check_success("-V")?;
         let s = String::from_utf8(output.stdout)
             .map_err(|_| return Error::Protocol("version output is not utf-8".to_string()))?;
         return Ok(s.trim().to_string());
@@ -353,9 +361,7 @@ impl Server {
 
     /// Returns the tmux command usage string without starting or contacting a daemon.
     pub fn usage(&self) -> Result<String> {
-        let mut cmd = StdCommand::new(self.inner.runner.binary());
-        cmd.arg("-h");
-        let output = cmd.output().map_err(Error::Io)?;
+        let output = self.execute_args(&["-h".to_string()], None)?;
         let s = if !output.stdout.is_empty() {
             String::from_utf8(output.stdout)
         } else {
@@ -378,20 +384,15 @@ impl Server {
     }
 
     pub(crate) fn prepare_std_command(&self, args: &[String]) -> StdCommand {
-        let mut cmd = StdCommand::new(self.inner.runner.binary());
-        cmd.args(args);
-        if let Some(dir) = &self.inner.config.dir {
-            cmd.current_dir(dir);
-        }
-        if let Some(env_list) = &self.inner.config.env {
-            cmd.env_clear();
-            for item in env_list {
-                if let Some((k, v)) = item.split_once('=') {
-                    cmd.env(k, v);
-                }
-            }
-        }
-        return cmd;
+        return self.inner.runner.prepare(args);
+    }
+
+    pub(crate) fn execute_args(
+        &self,
+        args: &[String],
+        input: Option<&[u8]>,
+    ) -> Result<CommandResult> {
+        return self.inner.runner.execute(args, input);
     }
 }
 
@@ -445,19 +446,9 @@ fn resolve_endpoint(config: &Config, env_map: Option<&HashMap<String, String>>) 
             PathBuf::from,
         );
 
-    if let Some(path) = &config.socket_path {
+    if let Some(socket) = &config.socket {
         return Endpoint {
-            socket_path: Some(path.clone()),
-            socket_name: None,
-            temp_dir,
-            uid,
-        };
-    }
-
-    if let Some(name) = &config.socket_name {
-        return Endpoint {
-            socket_path: None,
-            socket_name: Some(name.clone()),
+            socket: Some(socket.clone()),
             temp_dir,
             uid,
         };
@@ -471,8 +462,7 @@ fn resolve_endpoint(config: &Config, env_map: Option<&HashMap<String, String>>) 
     if let Some(tmux_var) = ambient_tmux {
         if let Some((socket_path, _)) = tmux_var.split_once(',') {
             return Endpoint {
-                socket_path: Some(PathBuf::from(socket_path)),
-                socket_name: None,
+                socket: Some(Socket::Path(PathBuf::from(socket_path))),
                 temp_dir,
                 uid,
             };
@@ -480,8 +470,7 @@ fn resolve_endpoint(config: &Config, env_map: Option<&HashMap<String, String>>) 
     }
 
     return Endpoint {
-        socket_path: None,
-        socket_name: Some("default".to_string()),
+        socket: Some(Socket::Name("default".to_string())),
         temp_dir,
         uid,
     };

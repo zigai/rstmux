@@ -4,46 +4,37 @@ use crate::buffers::PasteOptions;
 use crate::clients::{Menu, MenuOptions, PopupOptions};
 use crate::command::{Command, CommandSequence, RunOptions, StartPolicy};
 use crate::create::{Direction, RespawnOptions, SplitOptions, SplitSize, build_program_args};
-use crate::error::{Error, ObjectKind, Result};
+use crate::error::{Error, Result};
 use crate::handles::inner::Handle;
-use crate::handles::{PaneID, SessionID, WindowID, WindowLink};
+use crate::handles::{PaneId, SessionId, WindowId, WindowLink};
 use crate::hooks::HookScope;
 use crate::input::{CaptureOptions, CopyAction, CopyModeOptions, Key, SendKeysOptions};
 use crate::layout::ResizeDirection;
 use crate::operations::{BreakPaneOptions, JoinOptions, PipeOptions};
 use crate::options::PaneOptions;
-use crate::server::{Server, ServerIdentity};
+use crate::server::Server;
 use crate::wire::valid_string;
 
 /// An opaque handle to a tmux pane inside a window.
 #[derive(Debug, Clone)]
 pub struct Pane {
     handle: Handle,
-    id: PaneID,
+    id: PaneId,
 }
 
 impl Pane {
     /// Constructs a pane handle from a canonical pane ID and server.
-    #[must_use]
-    pub fn from_id(server: Server, id: PaneID) -> Self {
-        let origin = server.probe().map_or(
-            ServerIdentity {
-                pid: 0,
-                start_time: 0,
-                socket_path: String::new(),
-                version: String::new(),
-            },
-            |info| return info.identity,
-        );
-        return Self {
-            handle: Handle::new(server, origin, id.as_str(), ObjectKind::Pane),
+    pub fn from_id(server: Server, id: PaneId) -> Result<Self> {
+        let info = server.probe()?;
+        return Ok(Self {
+            handle: Handle::new(server, info.identity, id.as_str()),
             id,
-        };
+        });
     }
 
     /// Returns the pane's canonical identifier (e.g. `"%0"`).
     #[must_use]
-    pub fn id(&self) -> &PaneID {
+    pub fn id(&self) -> &PaneId {
         return &self.id;
     }
 
@@ -101,9 +92,9 @@ impl Pane {
 
         let res = self.handle.act("split-window", &args)?;
         let out = res.stdout_string()?;
-        let new_pane_id = PaneID::new(out.trim())?;
+        let new_pane_id = PaneId::new(out.trim())?;
 
-        return Ok(Self::from_id(self.handle.server().clone(), new_pane_id));
+        return Self::from_id(self.handle.server().clone(), new_pane_id);
     }
 
     /// Destroys this pane via `kill-pane`.
@@ -157,18 +148,13 @@ impl Pane {
             return Error::Protocol("missing window_index in break-pane output".to_string());
         })?;
 
-        let sess_id = SessionID::new(*s_id_str)?;
-        let win_id = WindowID::new(*w_id_str)?;
+        let sess_id = SessionId::new(*s_id_str)?;
+        let win_id = WindowId::new(*w_id_str)?;
         let idx = idx_str
             .parse::<usize>()
             .map_err(|_| return Error::Protocol(format!("invalid index: {idx_str}")))?;
 
-        return Ok(WindowLink::new(
-            self.handle.server().clone(),
-            sess_id,
-            win_id,
-            idx,
-        ));
+        return WindowLink::new(self.handle.server().clone(), sess_id, win_id, idx);
     }
 
     /// Joins this pane into another target pane's window via `join-pane`.
@@ -513,24 +499,26 @@ impl Pane {
 
         let mut cmds = Vec::new();
         if !text.is_empty() {
-            cmds.push(Command::new(
+            cmds.push(Command::with_args(
                 "send-keys",
                 &["-t", self.id.as_str(), "-l", "--", text],
             )?);
         }
-        cmds.push(Command::new(
+        cmds.push(Command::with_args(
             "send-keys",
             &["-t", self.id.as_str(), "--", "Enter"],
         )?);
 
-        let seq = CommandSequence::new(cmds)?;
-        self.server().run_sequence_with(
-            seq,
+        let seq = CommandSequence::new(cmds);
+        self.handle.check()?;
+        let result = self.server().run_sequence_with(
+            &seq,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
         )?;
+        result.check_success("send-keys")?;
         return Ok(());
     }
 
@@ -702,18 +690,7 @@ impl Pane {
         }
 
         for item in &menu.items {
-            if item.is_separator() {
-                args.push(String::new());
-            } else {
-                args.push(item.name.clone());
-                args.push(
-                    item.key
-                        .as_ref()
-                        .map(|k| return k.to_string())
-                        .unwrap_or_default(),
-                );
-                args.push(item.command.clone().unwrap_or_default());
-            }
+            item.append_args(&mut args)?;
         }
 
         self.handle.act("display-menu", &args)?;
@@ -753,6 +730,6 @@ impl Pane {
     /// Returns an accessor for pane-scoped hooks.
     #[must_use]
     pub fn hooks(&self) -> HookScope {
-        return HookScope::pane(self.handle.server().clone(), self.id.as_str().to_string());
+        return HookScope::pane(self.handle.server().clone(), self.id.clone());
     }
 }

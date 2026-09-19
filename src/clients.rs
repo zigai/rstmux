@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::create::{Program, Size};
+use crate::error::{Error, Result};
 use crate::input::Key;
 
 /// Status flag assigned to an attached client terminal.
@@ -21,44 +22,58 @@ impl ClientFlag {
 
 /// An entry or separator in a tmux interactive menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MenuItem {
-    /// Label text displayed for this entry, or empty string for separator.
-    pub name: String,
-    /// Optional shortcut key.
-    pub key: Option<Key>,
-    /// Command dispatched when this item is selected.
-    pub command: Option<String>,
+pub enum MenuItem {
+    /// A visual separator dividing sections of a menu.
+    Separator,
+    /// A labeled menu entry.
+    Entry {
+        /// Nonempty label text displayed for this entry.
+        name: String,
+        /// Optional shortcut key.
+        key: Option<Key>,
+        /// Command dispatched when this item is selected.
+        command: Option<String>,
+    },
 }
 
 impl MenuItem {
     /// Creates a menu item with label, optional shortcut key, and command.
     #[must_use]
-    pub fn entry(
-        name: impl Into<String>,
-        key: Option<Key>,
-        command: Option<impl Into<String>>,
-    ) -> Self {
-        return Self {
+    pub fn entry(name: impl Into<String>, key: Option<Key>, command: Option<String>) -> Self {
+        return Self::Entry {
             name: name.into(),
             key,
-            command: command.map(Into::into),
+            command,
         };
     }
 
     /// Creates a visual separator dividing sections of a menu.
     #[must_use]
     pub const fn separator() -> Self {
-        return Self {
-            name: String::new(),
-            key: None,
-            command: None,
-        };
+        return Self::Separator;
     }
 
     /// Returns true if this item is a visual separator.
     #[must_use]
-    pub fn is_separator(&self) -> bool {
-        return self.name.is_empty();
+    pub const fn is_separator(&self) -> bool {
+        return matches!(self, Self::Separator);
+    }
+
+    pub(crate) fn append_args(&self, args: &mut Vec<String>) -> Result<()> {
+        match self {
+            Self::Separator => args.push(String::new()),
+            Self::Entry { name, key, command } => {
+                if name.is_empty() {
+                    return Err(Error::InvalidArgument(
+                        "menu entry name must not be empty".to_string(),
+                    ));
+                }
+                args.push(name.clone());
+                args.push(key.as_ref().map(ToString::to_string).unwrap_or_default());
+                args.push(command.clone().unwrap_or_default());
+            }
+        }
+        return Ok(());
     }
 }
 

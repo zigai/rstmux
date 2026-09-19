@@ -1,9 +1,9 @@
 //! Session window link membership operations (`WindowLink`).
 
-use crate::error::{Error, ObjectKind, Result};
+use crate::error::{Error, Result};
 use crate::handles::inner::Handle;
-use crate::handles::{Session, SessionID, Window, WindowID};
-use crate::server::{Server, ServerIdentity};
+use crate::handles::{Session, SessionId, Window, WindowId};
+use crate::server::Server;
 
 /// Represents a window linked into a specific session slot index.
 ///
@@ -11,42 +11,38 @@ use crate::server::{Server, ServerIdentity};
 #[derive(Debug, Clone)]
 pub struct WindowLink {
     handle: Handle,
-    session_id: SessionID,
-    window_id: WindowID,
+    session_id: SessionId,
+    window_id: WindowId,
     index: usize,
 }
 
 impl WindowLink {
     /// Constructs a new [`WindowLink`].
-    #[must_use]
-    pub fn new(server: Server, session_id: SessionID, window_id: WindowID, index: usize) -> Self {
-        let origin = server.probe().map_or(
-            ServerIdentity {
-                pid: 0,
-                start_time: 0,
-                socket_path: String::new(),
-                version: String::new(),
-            },
-            |info| return info.identity,
-        );
+    pub fn new(
+        server: Server,
+        session_id: SessionId,
+        window_id: WindowId,
+        index: usize,
+    ) -> Result<Self> {
+        let info = server.probe()?;
         let target = format!("{}:{index}", session_id.as_str());
-        return Self {
-            handle: Handle::new(server, origin, target, ObjectKind::WindowLink),
+        return Ok(Self {
+            handle: Handle::new(server, info.identity, target),
             session_id,
             window_id,
             index,
-        };
+        });
     }
 
     /// Returns the session ID containing this link.
     #[must_use]
-    pub fn session_id(&self) -> &SessionID {
+    pub fn session_id(&self) -> &SessionId {
         return &self.session_id;
     }
 
     /// Returns the linked window ID.
     #[must_use]
-    pub fn window_id(&self) -> &WindowID {
+    pub fn window_id(&self) -> &WindowId {
         return &self.window_id;
     }
 
@@ -63,14 +59,12 @@ impl WindowLink {
     }
 
     /// Returns the underlying window handle.
-    #[must_use]
-    pub fn window(&self) -> Window {
+    pub fn window(&self) -> Result<Window> {
         return Window::from_id(self.handle.server().clone(), self.window_id.clone());
     }
 
     /// Returns the parent session handle.
-    #[must_use]
-    pub fn session(&self) -> Session {
+    pub fn session(&self) -> Result<Session> {
         return Session::from_id(self.handle.server().clone(), self.session_id.clone());
     }
 
@@ -96,7 +90,7 @@ impl WindowLink {
     /// Moves this window to another session slot via `move-window`.
     pub fn move_to(
         &self,
-        dst_session: &SessionID,
+        dst_session: &SessionId,
         dst_index: Option<usize>,
         select: bool,
     ) -> Result<Self> {
@@ -124,12 +118,12 @@ impl WindowLink {
             return Error::Protocol(format!("invalid index in move-window output: {out}"));
         })?;
 
-        return Ok(Self::new(
+        return Self::new(
             self.handle.server().clone(),
             dst_session.clone(),
             self.window_id.clone(),
             slot_idx,
-        ));
+        );
     }
 
     /// Swaps this window with another window slot via `swap-window`.
