@@ -56,10 +56,10 @@ impl Key {
             return false;
         }
 
-        if s.chars().count() == 1 {
-            if let Some(c) = s.chars().next() {
-                return (c as u32) >= 32 && (c as u32) != 127;
-            }
+        if s.chars().count() == 1
+            && let Some(c) = s.chars().next()
+        {
+            return (c as u32) >= 32 && (c as u32) != 127;
         }
 
         return is_named_key(s) || is_function_key(s) || is_user_key(s) || is_mouse_key(s);

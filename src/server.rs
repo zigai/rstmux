@@ -462,14 +462,14 @@ fn resolve_endpoint(config: &Config, env_map: Option<&HashMap<String, String>>) 
         .cloned()
         .or_else(|| return env::var("TMUX").ok());
 
-    if let Some(tmux_var) = ambient_tmux {
-        if let Some((socket_path, _)) = tmux_var.split_once(',') {
-            return Endpoint {
-                socket: Some(Socket::Path(PathBuf::from(socket_path))),
-                temp_dir,
-                uid,
-            };
-        }
+    if let Some(tmux_var) = ambient_tmux
+        && let Some((socket_path, _)) = tmux_var.split_once(',')
+    {
+        return Endpoint {
+            socket: Some(Socket::Path(PathBuf::from(socket_path))),
+            temp_dir,
+            uid,
+        };
     }
 
     return Endpoint {

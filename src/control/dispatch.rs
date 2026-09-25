@@ -328,10 +328,10 @@ impl State {
     // blocking the reader, which would stall every command on this connection.
     fn broadcast_event(&self, event: &Event) {
         self.subscribers.lock().retain(|subscriber| {
-            if let (Some(filter), Some(pane_id)) = (&subscriber.pane_id, event.pane_id()) {
-                if filter != pane_id {
-                    return true;
-                }
+            if let (Some(filter), Some(pane_id)) = (&subscriber.pane_id, event.pane_id())
+                && filter != pane_id
+            {
+                return true;
             }
             match subscriber.sender.try_send(event.clone()) {
                 Ok(()) => return true,

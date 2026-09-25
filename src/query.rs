@@ -158,17 +158,15 @@ impl Server {
             Ok(session) => return Ok(session),
             Err(err) => {
                 let mut created = Vec::new();
-                if let Ok(rows) = parse_records(&res.stdout, 1) {
-                    if let Some(row) = rows.first() {
-                        if let Some(first) = row.first() {
-                            if !first.is_empty() {
-                                created.push(CreatedObject {
-                                    kind: ObjectKind::Session,
-                                    raw_id: first.clone(),
-                                });
-                            }
-                        }
-                    }
+                if let Ok(rows) = parse_records(&res.stdout, 1)
+                    && let Some(row) = rows.first()
+                    && let Some(first) = row.first()
+                    && !first.is_empty()
+                {
+                    created.push(CreatedObject {
+                        kind: ObjectKind::Session,
+                        raw_id: first.clone(),
+                    });
                 }
                 return Err(err.into_operation(
                     "new_session",

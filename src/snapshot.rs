@@ -331,19 +331,19 @@ impl Snapshot {
         }
 
         for c in &self.clients {
-            if let Some(sid) = &c.session_id {
-                if !session_ids.contains(sid) {
-                    self.consistency = Consistency::Incomplete;
-                    self.missing_count = self.missing_count.saturating_add(1);
-                    if self.missing.len() < MAX_MISSING_REFERENCES {
-                        self.missing.push(MissingReference {
-                            kind: ObjectKind::Client,
-                            id: c.name.as_str().to_string(),
-                            referenced_kind: Some(ObjectKind::Session),
-                            referenced_id: sid.as_str().to_string(),
-                            reason: "missing client session".to_string(),
-                        });
-                    }
+            if let Some(sid) = &c.session_id
+                && !session_ids.contains(sid)
+            {
+                self.consistency = Consistency::Incomplete;
+                self.missing_count = self.missing_count.saturating_add(1);
+                if self.missing.len() < MAX_MISSING_REFERENCES {
+                    self.missing.push(MissingReference {
+                        kind: ObjectKind::Client,
+                        id: c.name.as_str().to_string(),
+                        referenced_kind: Some(ObjectKind::Session),
+                        referenced_id: sid.as_str().to_string(),
+                        reason: "missing client session".to_string(),
+                    });
                 }
             }
         }

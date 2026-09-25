@@ -174,14 +174,16 @@ impl Runner {
             let mut progress = read_pipe(&mut stdout_pipe, &mut stdout, self.limits.output_bytes)?;
             progress |= read_pipe(&mut stderr_pipe, &mut stderr, self.limits.output_bytes)?;
             progress |= write_pipe(&mut stdin, input, &mut written)?;
-            if stdout_pipe.is_none() && stderr_pipe.is_none() && stdin.is_none() {
-                if let Some(status) = child.try_wait().map_err(Error::Io)? {
-                    return Ok(CommandResult {
-                        stdout,
-                        stderr,
-                        exit_code: status.code(),
-                    });
-                }
+            if stdout_pipe.is_none()
+                && stderr_pipe.is_none()
+                && stdin.is_none()
+                && let Some(status) = child.try_wait().map_err(Error::Io)?
+            {
+                return Ok(CommandResult {
+                    stdout,
+                    stderr,
+                    exit_code: status.code(),
+                });
             }
             if !progress {
                 wait_for_io(

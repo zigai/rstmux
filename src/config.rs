@@ -267,12 +267,12 @@ impl Config {
             Some(Socket::Path(_)) | None => {}
         }
 
-        if let Some(file) = &self.config_file {
-            if !valid_string(&file.to_string_lossy()) {
-                return Err(Error::InvalidArgument(
-                    "config file contains NUL byte".to_string(),
-                ));
-            }
+        if let Some(file) = &self.config_file
+            && !valid_string(&file.to_string_lossy())
+        {
+            return Err(Error::InvalidArgument(
+                "config file contains NUL byte".to_string(),
+            ));
         }
 
         for feat in &self.terminal_features {

@@ -118,11 +118,11 @@ impl Server {
     /// Reads raw bytes from the specified buffer (or the most recent buffer).
     pub fn read_buffer(&self, buf: Option<&BufferRef>) -> Result<Vec<u8>> {
         let mut args = Vec::new();
-        if let Some(b) = buf {
-            if let Some(name) = b.as_name() {
-                args.push("-b");
-                args.push(name);
-            }
+        if let Some(b) = buf
+            && let Some(name) = b.as_name()
+        {
+            args.push("-b");
+            args.push(name);
         }
 
         let cmd = Command::with_args("show-buffer", &args)?;
@@ -177,11 +177,11 @@ impl Server {
     /// Deletes a paste buffer from the server stack.
     pub fn delete_buffer(&self, buf: Option<&BufferRef>) -> Result<()> {
         let mut args = Vec::new();
-        if let Some(b) = buf {
-            if let Some(name) = b.as_name() {
-                args.push("-b");
-                args.push(name);
-            }
+        if let Some(b) = buf
+            && let Some(name) = b.as_name()
+        {
+            args.push("-b");
+            args.push(name);
         }
 
         let cmd = Command::with_args("delete-buffer", &args)?;
