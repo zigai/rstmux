@@ -640,14 +640,14 @@ fn test_event_stream_channel_operations() {
     // Read with timeout should receive the event
     let mut received_event = false;
     for _ in 0..20 {
-        if let Ok(ev) = stream.recv_timeout(Duration::from_millis(100)) {
-            if matches!(
+        if let Ok(ev) = stream.recv_timeout(Duration::from_millis(100))
+            && matches!(
                 ev,
                 Event::SessionRenamed { .. } | Event::SessionChanged { .. }
-            ) {
-                received_event = true;
-                break;
-            }
+            )
+        {
+            received_event = true;
+            break;
         }
     }
     assert!(

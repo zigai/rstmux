@@ -235,14 +235,14 @@ fn test_dispatcher_event_stream_while_dispatching() {
     // Read event from stream
     let mut saw_event = false;
     for _ in 0..20 {
-        if let Ok(ev) = stream.recv_timeout(Duration::from_millis(100)) {
-            if matches!(
+        if let Ok(ev) = stream.recv_timeout(Duration::from_millis(100))
+            && matches!(
                 ev,
                 Event::SessionRenamed { .. } | Event::SessionChanged { .. }
-            ) {
-                saw_event = true;
-                break;
-            }
+            )
+        {
+            saw_event = true;
+            break;
         }
     }
     assert!(saw_event, "expected session event notification on stream");

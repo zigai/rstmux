@@ -45,11 +45,10 @@ fn test_control_mode_event_streaming() {
     for _ in 0..10 {
         if let Ok(Event::SessionRenamed { name, .. }) =
             stream.recv_timeout(Duration::from_millis(300))
+            && name == "streaming-sess"
         {
-            if name == "streaming-sess" {
-                saw_session_renamed = true;
-                break;
-            }
+            saw_session_renamed = true;
+            break;
         }
     }
     assert!(saw_session_renamed, "expected %session-renamed event");
@@ -63,11 +62,10 @@ fn test_control_mode_event_streaming() {
     for _ in 0..10 {
         if let Ok(Event::WindowAdd { window_id, .. }) =
             stream.recv_timeout(Duration::from_millis(300))
+            && &window_id == link.window_id()
         {
-            if &window_id == link.window_id() {
-                saw_window_add = true;
-                break;
-            }
+            saw_window_add = true;
+            break;
         }
     }
     assert!(saw_window_add, "expected %window-add event");
@@ -82,11 +80,10 @@ fn test_control_mode_event_streaming() {
     for _ in 0..10 {
         if let Ok(Event::LayoutChange { window_id, .. }) =
             stream.recv_timeout(Duration::from_millis(300))
+            && &window_id == win.id()
         {
-            if &window_id == win.id() {
-                saw_layout_change = true;
-                break;
-            }
+            saw_layout_change = true;
+            break;
         }
     }
     assert!(saw_layout_change, "expected %layout-change event");

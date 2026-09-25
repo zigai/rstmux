@@ -179,11 +179,11 @@ fn test_environment_child_inheritance() {
     let mut content = String::new();
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
-        if let Ok(c) = fs::read_to_string(&out_file) {
-            if !c.is_empty() {
-                content = c;
-                break;
-            }
+        if let Ok(c) = fs::read_to_string(&out_file)
+            && !c.is_empty()
+        {
+            content = c;
+            break;
         }
         thread::sleep(Duration::from_millis(50));
     }

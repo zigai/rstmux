@@ -530,11 +530,12 @@ fn test_interactive_pty_resize_updates_geometry() {
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         let clients = server.clients().unwrap();
-        if let Some(c) = clients.first() {
-            if c.width == 120 && c.height == 50 {
-                resized = true;
-                break;
-            }
+        if let Some(c) = clients.first()
+            && c.width == 120
+            && c.height == 50
+        {
+            resized = true;
+            break;
         }
         thread::sleep(Duration::from_millis(50));
     }

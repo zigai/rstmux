@@ -43,12 +43,12 @@ fn test_subscription_format_watch_pane_title() {
             pane_id,
             ..
         }) = stream.recv_timeout(Duration::from_millis(300))
+            && name == "watched_title"
+            && value == "title_alpha"
         {
-            if name == "watched_title" && value == "title_alpha" {
-                assert_eq!(pane_id.as_ref(), Some(pane.id()));
-                saw_sub = true;
-                break;
-            }
+            assert_eq!(pane_id.as_ref(), Some(pane.id()));
+            saw_sub = true;
+            break;
         }
     }
 
@@ -90,11 +90,11 @@ fn test_subscription_unwatch_format() {
     for _ in 0..20 {
         if let Ok(Event::SubscriptionChanged { name, value, .. }) =
             stream.recv_timeout(Duration::from_millis(300))
+            && name == "unwatch_target"
+            && value == "phase1"
         {
-            if name == "unwatch_target" && value == "phase1" {
-                saw_phase1 = true;
-                break;
-            }
+            saw_phase1 = true;
+            break;
         }
     }
     assert!(saw_phase1, "failed to receive phase1 event");
@@ -167,11 +167,11 @@ fn test_subscription_reregister_replacement() {
     for _ in 0..20 {
         if let Ok(Event::SubscriptionChanged { name, value, .. }) =
             stream.recv_timeout(Duration::from_millis(300))
+            && name == "replace_target"
+            && value == "first_title"
         {
-            if name == "replace_target" && value == "first_title" {
-                saw_first = true;
-                break;
-            }
+            saw_first = true;
+            break;
         }
     }
     assert!(saw_first, "expected initial subscription event");
@@ -188,11 +188,11 @@ fn test_subscription_reregister_replacement() {
     for _ in 0..20 {
         if let Ok(Event::SubscriptionChanged { name, value, .. }) =
             stream.recv_timeout(Duration::from_millis(300))
+            && name == "replace_target"
+            && value == expected_pattern
         {
-            if name == "replace_target" && value == expected_pattern {
-                saw_replaced = true;
-                break;
-            }
+            saw_replaced = true;
+            break;
         }
     }
 
@@ -244,14 +244,12 @@ fn test_subscription_target_all_panes() {
             pane_id,
             ..
         }) = stream.recv_timeout(Duration::from_millis(300))
+            && name == "all_panes_watch"
+            && value == "pane_two_special"
+            && pane_id.as_ref() == Some(pane2.id())
         {
-            if name == "all_panes_watch"
-                && value == "pane_two_special"
-                && pane_id.as_ref() == Some(pane2.id())
-            {
-                saw_pane2_event = true;
-                break;
-            }
+            saw_pane2_event = true;
+            break;
         }
     }
 
@@ -297,14 +295,12 @@ fn test_subscription_target_window() {
             window_id,
             ..
         }) = stream.recv_timeout(Duration::from_millis(300))
+            && name == "win_sub"
+            && value == "renamed_win_for_sub"
+            && window_id.as_ref() == Some(win.id())
         {
-            if name == "win_sub"
-                && value == "renamed_win_for_sub"
-                && window_id.as_ref() == Some(win.id())
-            {
-                saw_win_event = true;
-                break;
-            }
+            saw_win_event = true;
+            break;
         }
     }
 
@@ -334,11 +330,11 @@ fn test_subscription_target_session() {
     for _ in 0..20 {
         if let Ok(Event::SubscriptionChanged { name, value, .. }) =
             stream.recv_timeout(Duration::from_millis(300))
+            && name == "sess_sub"
+            && value == "sess_renamed_sub"
         {
-            if name == "sess_sub" && value == "sess_renamed_sub" {
-                saw_sess_event = true;
-                break;
-            }
+            saw_sess_event = true;
+            break;
         }
     }
 
@@ -429,22 +425,20 @@ fn test_subscription_multiple_subscribers() {
     for _ in 0..20 {
         if let Ok(Event::SessionRenamed { name, .. }) =
             stream1.recv_timeout(Duration::from_millis(300))
+            && name == "broadcast_sess_name"
         {
-            if name == "broadcast_sess_name" {
-                stream1_saw = true;
-                break;
-            }
+            stream1_saw = true;
+            break;
         }
     }
 
     for _ in 0..20 {
         if let Ok(Event::SessionRenamed { name, .. }) =
             stream2.recv_timeout(Duration::from_millis(300))
+            && name == "broadcast_sess_name"
         {
-            if name == "broadcast_sess_name" {
-                stream2_saw = true;
-                break;
-            }
+            stream2_saw = true;
+            break;
         }
     }
 
@@ -482,11 +476,10 @@ fn test_subscription_stream_drop_isolation() {
     for _ in 0..20 {
         if let Ok(Event::SessionRenamed { name, .. }) =
             stream2.recv_timeout(Duration::from_millis(300))
+            && name == "surviving_stream_sess"
         {
-            if name == "surviving_stream_sess" {
-                stream2_saw = true;
-                break;
-            }
+            stream2_saw = true;
+            break;
         }
     }
 
@@ -540,11 +533,10 @@ fn test_subscription_event_options_custom_capacity() {
     for _ in 0..20 {
         if let Ok(Event::SessionRenamed { name, .. }) =
             stream.recv_timeout(Duration::from_millis(300))
+            && name == "custom_cap_sess"
         {
-            if name == "custom_cap_sess" {
-                received = true;
-                break;
-            }
+            received = true;
+            break;
         }
     }
 

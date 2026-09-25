@@ -325,12 +325,12 @@ fn test_control_fault_server_survives_control_client_death() {
     // Terminate the control connection abruptly
     let clients = server.clients().unwrap();
     for c in clients {
-        if c.control {
-            if let Some(pid) = c.pid {
-                let raw_pid = i32::try_from(pid).unwrap_or(0);
-                if let Some(p) = Pid::from_raw(raw_pid) {
-                    let _ = kill_process(p, Signal::KILL);
-                }
+        if c.control
+            && let Some(pid) = c.pid
+        {
+            let raw_pid = i32::try_from(pid).unwrap_or(0);
+            if let Some(p) = Pid::from_raw(raw_pid) {
+                let _ = kill_process(p, Signal::KILL);
             }
         }
     }
