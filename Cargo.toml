@@ -2,7 +2,7 @@
 name = "rstmux"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85.0"
+rust-version = "1.96.0"
 description = "A modern, idiomatic Rust library for controlling, inspecting, and automating tmux."
 authors = ["zigai"]
 license = "MIT OR Apache-2.0"
