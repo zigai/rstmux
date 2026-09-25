@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/zigai/rstmux/actions/workflows/test.yml/badge.svg)](https://github.com/zigai/rstmux/actions/workflows/test.yml)
 [![Lint](https://github.com/zigai/rstmux/actions/workflows/lint.yml/badge.svg)](https://github.com/zigai/rstmux/actions/workflows/lint.yml)
-[![rustc: 1.85.0+](https://img.shields.io/badge/rustc-1.85.0%2B-orange?logo=rust)](Cargo.toml)
+[![rustc: 1.96.0+](https://img.shields.io/badge/rustc-1.96.0%2B-orange?logo=rust)](Cargo.toml)
 [![Rust Edition: 2024](https://img.shields.io/badge/edition-2024-blue.svg)](https://doc.rust-lang.org/edition-guide/rust-2024/index.html)
 [![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue.svg)](#license)
 
@@ -22,7 +22,7 @@ rstmux is a modern, idiomatic Rust library for controlling, inspecting, and auto
 cargo add rstmux --git https://github.com/zigai/rstmux
 ```
 
-Requires Rust 1.85+ (Edition 2024) and tmux 3.2+.
+Requires Rust 1.96+ (Edition 2024) and tmux 3.2+.
 
 ## Examples
 
