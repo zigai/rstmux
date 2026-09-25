@@ -28,6 +28,7 @@ fn test_codec_frame_boundary_markers() {
     assert_eq!(
         frame1,
         ControlFrame::Begin {
+            number: 0,
             timestamp: 1_234_567_890,
             flags: 42,
         }
@@ -38,6 +39,7 @@ fn test_codec_frame_boundary_markers() {
     assert_eq!(
         frame2,
         ControlFrame::End {
+            number: 0,
             timestamp: 1_234_567_890,
             flags: 42,
         }
@@ -48,6 +50,7 @@ fn test_codec_frame_boundary_markers() {
     assert_eq!(
         frame3,
         ControlFrame::Error {
+            number: 0,
             timestamp: 1_234_567_890,
             flags: 1,
         }
@@ -87,7 +90,12 @@ fn test_codec_command_numbers_may_have_gaps() {
     for (line, expected_ts, expected_flags) in lines {
         let frame = parse_line(line).unwrap();
         match frame {
-            ControlFrame::Begin { timestamp, flags } | ControlFrame::End { timestamp, flags } => {
+            ControlFrame::Begin {
+                timestamp, flags, ..
+            }
+            | ControlFrame::End {
+                timestamp, flags, ..
+            } => {
                 assert_eq!(timestamp, expected_ts);
                 assert_eq!(flags, expected_flags);
             }
@@ -113,6 +121,7 @@ fn test_codec_error_preserves_diagnostic() {
     assert_eq!(
         frames[0],
         ControlFrame::Begin {
+            number: 4,
             timestamp: 1,
             flags: 1,
         }
@@ -124,6 +133,7 @@ fn test_codec_error_preserves_diagnostic() {
     assert_eq!(
         frames[2],
         ControlFrame::Error {
+            number: 4,
             timestamp: 1,
             flags: 1,
         }
@@ -177,6 +187,7 @@ fn test_codec_interleaved_notifications_in_framing() {
     assert_eq!(
         frames[0],
         ControlFrame::Begin {
+            number: 10,
             timestamp: 1,
             flags: 1,
         }
@@ -202,6 +213,7 @@ fn test_codec_interleaved_notifications_in_framing() {
     assert_eq!(
         frames[4],
         ControlFrame::End {
+            number: 10,
             timestamp: 1,
             flags: 1,
         }
@@ -235,6 +247,7 @@ fn test_codec_chunked_stream_line_accumulator() {
     assert_eq!(
         parsed_frames[0],
         ControlFrame::Begin {
+            number: 1,
             timestamp: 100,
             flags: 0,
         }
@@ -246,6 +259,7 @@ fn test_codec_chunked_stream_line_accumulator() {
     assert_eq!(
         parsed_frames[2],
         ControlFrame::End {
+            number: 1,
             timestamp: 100,
             flags: 0,
         }
@@ -289,6 +303,7 @@ fn test_codec_crlf_and_lf_line_endings() {
     assert_eq!(
         f1,
         ControlFrame::Begin {
+            number: 0,
             timestamp: 500,
             flags: 2,
         }
@@ -310,6 +325,7 @@ fn test_codec_dsc_preamble_stripping() {
     assert_eq!(
         frame,
         ControlFrame::Begin {
+            number: 10,
             timestamp: 1,
             flags: 1,
         }
@@ -328,6 +344,7 @@ fn test_codec_terminal_noise_and_exit_trailer() {
     assert_eq!(
         frame,
         ControlFrame::Begin {
+            number: 1,
             timestamp: 1,
             flags: 0,
         }

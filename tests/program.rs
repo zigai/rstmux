@@ -6,9 +6,12 @@ use rstmux::error::Error;
 use rstmux::testing::TmuxTestServer;
 use std::collections::HashMap;
 use std::fs;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Command as StdCommand;
+use std::process::{Command as StdCommand, Stdio};
+use std::thread::sleep;
+use std::time::Duration;
 
 /// Verifies that `Program::Default` produces an empty argv slice, invoking tmux's default shell.
 #[test]
@@ -175,12 +178,72 @@ fn test_build_program_args_env_wrapper() {
     let args = build_program_args(None, Some(&env), None, Some(&prog)).unwrap();
     assert_eq!(args[0], "/bin/sh");
     assert_eq!(args[1], "-c");
-    assert!(args[2].contains("rstmux-env") || args[2].contains("export"));
+    assert!(args[2].contains("export"));
     assert_eq!(args[3], "rstmux-env");
-    assert_eq!(args[4], "1");
-    assert_eq!(args[5], "FOO=bar");
+    assert_eq!(args[4], "FOO=bar");
+    assert_eq!(args[5], "--");
     assert_eq!(args[6], "/bin/echo");
     assert_eq!(args[7], "hi");
+}
+
+/// Caller-chosen variable names, including names the launcher scripts used internally in
+/// earlier versions, reach the program unchanged and cannot corrupt argument handling.
+#[test]
+fn test_env_wrapper_names_do_not_collide_with_launcher() {
+    let mut env = HashMap::new();
+    for (key, value) in [
+        ("n", "5"),
+        ("s", "script"),
+        ("tmux_shell", "x"),
+        ("A", "a b"),
+    ] {
+        env.insert(key.to_string(), value.to_string());
+    }
+    let cases = [
+        (
+            Program::exec_with_args(
+                "/bin/sh",
+                &[
+                    "-c",
+                    r#"printf '%s|' "$n" "$s" "$tmux_shell" "$A" "$0""#,
+                    "arg0",
+                ],
+            ),
+            "5|script|x|a b|arg0|",
+        ),
+        (
+            Program::shell(r#"printf '%s|' "$n" "$s" "$tmux_shell" "$A""#),
+            "5|script|x|a b|",
+        ),
+        (Program::exec("/usr/bin/env"), ""),
+    ];
+    for (program, expected) in cases {
+        let argv = build_program_args(None, Some(&env), None, Some(&program)).unwrap();
+        let output = StdCommand::new(&argv[0])
+            .args(&argv[1..])
+            .env("SHELL", "/bin/sh")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{argv:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        if expected.is_empty() {
+            assert!(stdout.lines().any(|line| return line == "n=5"), "{stdout}");
+            assert!(
+                stdout.lines().any(|line| return line == "A=a b"),
+                "{stdout}"
+            );
+        } else {
+            assert_eq!(stdout, expected);
+        }
+    }
+
+    let mut invalid = HashMap::new();
+    invalid.insert("1BAD".to_string(), "x".to_string());
+    let program = Program::exec("/bin/true");
+    assert!(matches!(
+        build_program_args(None, Some(&invalid), None, Some(&program)),
+        Err(Error::InvalidArgument(_))
+    ));
 }
 
 /// Verifies that passing environment overrides without an explicit `Exec` or `Shell` program
@@ -209,6 +272,7 @@ fn test_program_exec_exact_argv_preservation() {
         "#!/bin/sh\nprintf '%s\\0' \"$#\"\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done\n";
     fs::write(&script_path, script).unwrap();
     fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+    wait_until_executable(&script_path).unwrap();
 
     let test_cases: Vec<Vec<&str>> = vec![
         vec![],
@@ -306,4 +370,32 @@ fn test_integration_new_window_with_program() {
         .unwrap();
 
     assert_eq!(shell_win.window().unwrap().name().unwrap(), "shell-win");
+}
+
+// Another test thread can fork while this thread still holds the script open for writing;
+// the forked child keeps that descriptor until it execs, and running the script meanwhile
+// fails with ETXTBSY. Wait until one exec succeeds before handing the script out.
+fn wait_until_executable(path: &Path) -> io::Result<()> {
+    for _ in 0..200 {
+        match StdCommand::new(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(mut child) => {
+                let _ = child.kill();
+                child.wait()?;
+                return Ok(());
+            }
+            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
+                sleep(Duration::from_millis(5));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    return Err(io::Error::new(
+        ErrorKind::ExecutableFileBusy,
+        "fixture script stayed busy",
+    ));
 }

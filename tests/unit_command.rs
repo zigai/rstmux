@@ -69,17 +69,24 @@ fn test_command_wire_args_formatting() {
     assert_eq!(wire, vec!["run-shell", r"echo 1\;", "simple"]);
 }
 
-/// Tests control line formatting with octal quoting for arguments with special characters.
+/// Tests control line quoting: printable text stays readable, while bytes tmux would
+/// interpret inside double quotes are octal-escaped.
 #[test]
 fn test_command_to_control_line_quoting() {
     let cmd = Command::with_args("send-keys", &["-t", "0", "hello world"]).unwrap();
     let line = cmd.to_control_line().unwrap();
-    assert_eq!(line, r#"send-keys -t 0 "hello\040world""#);
+    assert_eq!(line, r#"send-keys -t 0 "hello world""#);
 
     let quoted_semi = Command::with_args("display-message", &["status;done"]).unwrap();
     let semi_line = quoted_semi.to_control_line().unwrap();
     assert!(semi_line.starts_with("display-message "));
-    assert!(semi_line.contains(r#""status\073done""#));
+    assert!(semi_line.contains(r#""status;done""#));
+
+    let expanding = Command::with_args("display-message", &["~/$HOME `x` \"q\" \\"]).unwrap();
+    assert_eq!(
+        expanding.to_control_line().unwrap(),
+        r#"display-message "\176/\044HOME \140x\140 \042q\042 \134""#
+    );
 
     let clean = Command::with_args("list-windows", &["-a"]).unwrap();
     assert_eq!(clean.to_control_line().unwrap(), "list-windows -a");
@@ -107,10 +114,10 @@ fn test_command_sequence_construction_and_flattening() {
             "-d",
             "-s",
             "dev",
-            r"\;",
+            ";",
             "split-window",
             "-h",
-            r"\;",
+            ";",
             "select-pane",
             "-t",
             "0",
@@ -162,14 +169,14 @@ fn test_parse_sequence_quoted_semicolons() {
     assert_eq!(seq.commands()[1].args(), &["done; finished"]);
 }
 
-/// Tests that escaped semicolons inside sequence text do not create spurious commands.
+/// Tests that escaped semicolons inside sequence text are literal arguments, as in tmux.
 #[test]
 fn test_parse_sequence_escaped_semicolons() {
     let raw = r"new-session -d \; split-window -h";
     let seq = parse_sequence(raw).unwrap();
-    assert_eq!(seq.len(), 2);
+    assert_eq!(seq.len(), 1);
     assert_eq!(seq.commands()[0].name(), "new-session");
-    assert_eq!(seq.commands()[1].name(), "split-window");
+    assert_eq!(seq.commands()[0].args(), &["-d", ";", "split-window", "-h"]);
 }
 
 /// Tests that syntax errors in compound sequences (unterminated quotes, braces, newlines, empty tokens) fail.
@@ -335,9 +342,19 @@ fn test_parse_command_line_command_sequence_tokens() {
     assert_eq!(parsed.commands.commands()[1].name(), "split-window");
     assert_eq!(parsed.commands.commands()[1].args(), &["-h"]);
 
-    let wire_semi = to_args(&["new-session", "-d", r"\;", "split-window", "-h"]);
-    let parsed_wire = parse_command_line(&wire_semi).unwrap();
-    assert_eq!(parsed_wire.commands.len(), 2);
+    // tmux reads a trailing `\;` in argv as a literal semicolon, not a separator.
+    let escaped = to_args(&["new-session", "-d", r"\;", "split-window", "-h"]);
+    let parsed_escaped = parse_command_line(&escaped).unwrap();
+    assert_eq!(parsed_escaped.commands.len(), 1);
+    assert_eq!(
+        parsed_escaped.commands.commands()[0].args(),
+        &["-d", ";", "split-window", "-h"]
+    );
+
+    let attached = to_args(&["new-session", "-d;", "split-window", "-h"]);
+    let parsed_attached = parse_command_line(&attached).unwrap();
+    assert_eq!(parsed_attached.commands.len(), 2);
+    assert_eq!(parsed_attached.commands.commands()[0].args(), &["-d"]);
 }
 
 /// Tests error handling on unknown flags, missing arguments, empty flag values, and invalid command lines.

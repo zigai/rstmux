@@ -109,9 +109,10 @@ fn test_daemon_replacement_stale_handle_rejection() {
     // 4. Attempting to mutate or operate using Server A's handle MUST fail with ServerChanged!
     let err = session_a.rename("malicious-rename").unwrap_err();
     assert!(
-        matches!(err, Error::ServerChanged),
+        matches!(err.root_cause(), Error::ServerChanged),
         "expected Error::ServerChanged on stale handle after daemon replacement, got: {err:?}"
     );
+    assert_eq!(err.effect(), rstmux::Effect::NotSent);
 
     // Cleanup Server B
     let pid_b = info_b.identity.pid;

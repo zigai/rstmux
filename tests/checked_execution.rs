@@ -50,16 +50,13 @@ fn scoped_operations_report_missing_targets() {
         environment.unset("RSTMUX_TEST"),
         environment.remove("RSTMUX_TEST"),
     ] {
-        assert!(matches!(result, Err(Error::CommandFailed { .. })));
+        assert!(matches!(result, Err(Error::NotFound(_))));
     }
     assert!(matches!(
         environment.get("RSTMUX_TEST"),
-        Err(Error::CommandFailed { .. })
+        Err(Error::NotFound(_))
     ));
-    assert!(matches!(
-        environment.list(),
-        Err(Error::CommandFailed { .. })
-    ));
+    assert!(matches!(environment.list(), Err(Error::NotFound(_))));
 
     let hooks = HookScope::session(fixture.server().clone(), missing);
     let sequence = CommandSequence::new(vec![Command::new("display-message").unwrap()]);
@@ -68,12 +65,9 @@ fn scoped_operations_report_missing_targets() {
         hooks.append("after-split-window", &sequence),
         hooks.unset("after-split-window"),
     ] {
-        assert!(
-            matches!(result, Err(Error::CommandFailed { .. })),
-            "{result:?}"
-        );
+        assert!(matches!(result, Err(Error::NotFound(_))), "{result:?}");
     }
-    assert!(matches!(hooks.list(), Err(Error::CommandFailed { .. })));
+    assert!(matches!(hooks.list(), Err(Error::NotFound(_))));
 }
 
 #[test]
@@ -97,26 +91,20 @@ fn unavailable_server_is_not_a_successful_operation_or_lookup() {
     let directory = tempfile::tempdir().unwrap();
     let server =
         Server::new(Config::new().socket_path(directory.path().join("missing.sock"))).unwrap();
-    assert!(matches!(
-        server.signal("channel"),
-        Err(Error::CommandFailed { .. })
-    ));
-    assert!(matches!(
-        server.unlock("channel"),
-        Err(Error::CommandFailed { .. })
-    ));
+    assert!(matches!(server.signal("channel"), Err(Error::NoServer)));
+    assert!(matches!(server.unlock("channel"), Err(Error::NoServer)));
     assert!(matches!(
         server.find_session("missing"),
-        Err(Error::CommandFailed { .. })
+        Err(Error::NoServer)
     ));
     assert!(matches!(
         server.require_session("missing"),
-        Err(Error::CommandFailed { .. })
+        Err(Error::NoServer)
     ));
-    assert!(matches!(server.buffers(), Err(Error::CommandFailed { .. })));
+    assert!(matches!(server.buffers(), Err(Error::NoServer)));
     assert!(matches!(
         server.global_session_options().get("mouse"),
-        Err(Error::CommandFailed { .. })
+        Err(Error::NoServer)
     ));
 }
 
@@ -227,8 +215,5 @@ fn submit_reports_a_missing_pane() {
         .unwrap();
     let other = pane.split(SplitOptions::default()).unwrap();
     other.kill().unwrap();
-    assert!(matches!(
-        other.submit("echo hello"),
-        Err(Error::CommandFailed { .. })
-    ));
+    assert!(other.submit("echo hello").unwrap_err().is_not_found());
 }

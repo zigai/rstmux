@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use rstmux::create::NewSessionOptions;
-use rstmux::error::{Error, ObjectKind};
+use rstmux::error::{Effect, Error, ObjectKind};
 use rstmux::handles::{ClientName, Pane, PaneId, SessionId, WindowId};
 use rstmux::input::CaptureOptions;
 use rstmux::query::QueryOptions;
@@ -261,16 +261,20 @@ fn test_invalid_session_name_error() {
     let server = TmuxTestServer::new().unwrap();
 
     let res = server.new_session(NewSessionOptions::default().name("bad:colon"));
+    let err = res.unwrap_err();
     assert!(
-        matches!(res, Err(Error::InvalidArgument(_))),
-        "expected InvalidArgument for name with colon"
+        matches!(err.root_cause(), Error::InvalidArgument(_)),
+        "expected InvalidArgument for name with colon, got: {err:?}"
     );
+    assert_eq!(err.effect(), Effect::NotSent);
 
     let res2 = server.new_session(NewSessionOptions::default().name("bad.period"));
+    let err2 = res2.unwrap_err();
     assert!(
-        matches!(res2, Err(Error::InvalidArgument(_))),
-        "expected InvalidArgument for name with period"
+        matches!(err2.root_cause(), Error::InvalidArgument(_)),
+        "expected InvalidArgument for name with period, got: {err2:?}"
     );
+    assert_eq!(err2.effect(), Effect::NotSent);
 
     let sess = server.require_session("fixture").unwrap();
     let res3 = sess.rename("bad:name");

@@ -27,7 +27,7 @@ fn assert_event_stream_disconnected(stream: &EventStream) {
         RecvTimeoutError::Disconnected,
         "closed connection left event stream open"
     );
-    assert_eq!(stream.recv(), Err(RecvError));
+    assert_eq!(stream.recv(), Err(RecvError::Disconnected));
     assert!(stream.iter().next().is_none());
     assert!(stream.clone().into_iter().next().is_none());
 }
@@ -125,58 +125,42 @@ fn test_control_fault_command_failure() {
     return;
 }
 
-/// Verifies attempting concurrent commands on a single control connection rejects with ResourceLimit.
+/// Verifies concurrent commands on one control connection are pipelined and each caller
+/// receives its own response.
 #[test]
-fn test_control_fault_concurrent_command_rejection() {
+fn test_control_fault_concurrent_commands_are_pipelined() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
 
-    let conn = server
-        .open_control(&sess, ControlOptions::default())
-        .unwrap();
-    let conn_arc = Arc::new(conn);
+    let conn = Arc::new(
+        server
+            .open_control(&sess, ControlOptions::default())
+            .unwrap(),
+    );
 
-    let conn1 = Arc::clone(&conn_arc);
-    let conn2 = Arc::clone(&conn_arc);
+    let handles: Vec<_> = (0..8)
+        .map(|i| {
+            let conn = Arc::clone(&conn);
+            return thread::spawn(move || {
+                let mut outputs = Vec::new();
+                for j in 0..10 {
+                    let text = format!("msg_{i}_{j}");
+                    let cmd = Command::with_args("display-message", &["-p", &text]).unwrap();
+                    let result = conn.send_command(&cmd).unwrap();
+                    outputs.push((text, result.stdout_string().unwrap()));
+                }
+                return outputs;
+            });
+        })
+        .collect();
 
-    let mut saw_resource_limit = false;
-
-    // Run multiple rapid concurrent pairs to exercise in-flight collision
-    for i in 0..10 {
-        let c1 = Arc::clone(&conn1);
-        let c2 = Arc::clone(&conn2);
-
-        let h1 = thread::spawn(move || {
-            let cmd =
-                Command::with_args("display-message", &["-p", &format!("msg_1_{i}")]).unwrap();
-            return c1.send_command(&cmd);
-        });
-
-        let h2 = thread::spawn(move || {
-            let cmd =
-                Command::with_args("display-message", &["-p", &format!("msg_2_{i}")]).unwrap();
-            return c2.send_command(&cmd);
-        });
-
-        let res1 = h1.join().unwrap();
-        let res2 = h2.join().unwrap();
-
-        if matches!(res1, Err(Error::ResourceLimit(_)))
-            || matches!(res2, Err(Error::ResourceLimit(_)))
-        {
-            saw_resource_limit = true;
-            break;
+    for handle in handles {
+        for (expected, actual) in handle.join().unwrap() {
+            assert_eq!(actual, format!("{expected}\n"));
         }
     }
 
-    // Either a collision occurred or both succeeded sequentially without wire corruption
-    let valid_cmd = Command::with_args("display-message", &["-p", "wire_still_healthy"]).unwrap();
-    let res = conn_arc.send_command(&valid_cmd).unwrap();
-    assert_eq!(res.stdout_string().unwrap().trim(), "wire_still_healthy");
-
-    let _ = saw_resource_limit;
-    conn_arc.close().unwrap();
-    return;
+    conn.close().unwrap();
 }
 
 /// Verifies unsolicited session destruction causes tmux to emit %exit and closes connection.
@@ -385,8 +369,13 @@ fn test_control_fault_event_stream_timeout_on_idle() {
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 
-    let start = Instant::now();
-    let ev = stream.recv_timeout(Duration::from_millis(100));
+    // tmux may still be delivering the attach-time %session-changed notification.
+    let mut start = Instant::now();
+    let mut ev = stream.recv_timeout(Duration::from_millis(100));
+    while matches!(ev, Ok(Event::SessionChanged { .. })) {
+        start = Instant::now();
+        ev = stream.recv_timeout(Duration::from_millis(100));
+    }
     let elapsed = start.elapsed();
 
     assert_eq!(ev, Err(RecvTimeoutError::Timeout));

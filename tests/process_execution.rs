@@ -1,8 +1,11 @@
 //! Process configuration, deadlines, and operational error propagation.
 
 use std::fs::{Permissions, set_permissions, write};
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command as StdCommand, Stdio};
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use tempfile::{TempDir, tempdir};
@@ -12,11 +15,40 @@ use rstmux::{
     AttachOptions, Command, Config, Error, Limits, Result, Server, ServerIdentity, SessionId,
 };
 
+// Another test thread can fork while this thread still holds the script open for writing;
+// the forked child keeps that descriptor until it execs, and running the script meanwhile
+// fails with ETXTBSY. Wait until one exec succeeds before handing the script out.
+fn wait_until_executable(path: &Path) -> io::Result<()> {
+    for _ in 0..200 {
+        match StdCommand::new(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(mut child) => {
+                let _ = child.kill();
+                child.wait()?;
+                return Ok(());
+            }
+            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
+                sleep(Duration::from_millis(5));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    return Err(io::Error::new(
+        ErrorKind::ExecutableFileBusy,
+        "fixture script stayed busy",
+    ));
+}
+
 fn scripted_server(script: &str, limits: Limits) -> Result<(TempDir, Server)> {
     let directory = tempdir()?;
     let binary = directory.path().join("tmux-test");
     write(&binary, format!("#!/bin/sh\n{script}\n"))?;
     set_permissions(&binary, Permissions::from_mode(0o700))?;
+    wait_until_executable(&binary)?;
     let server = Server::new(Config {
         binary,
         env: Some(vec!["RSTMUX_PROCESS_TEST=preserved".to_string()]),

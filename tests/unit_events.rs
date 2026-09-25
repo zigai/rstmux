@@ -169,21 +169,13 @@ fn test_decode_extended_output_events() {
         other => panic!("expected ExtendedOutput, got {other:?}"),
     }
 
-    // %extended-output with bare pane ID without colon delimiter
-    let line2 = b"%extended-output %2\n";
-    let ev2 = decode_event(line2).unwrap();
-    assert_eq!(ev2.raw_name(), "extended-output");
+    // tmux always separates the value with " : "; a missing separator is malformed.
+    assert!(decode_event(b"%extended-output %2\n").is_err());
+
+    // Leading spaces in the value are output data, not padding.
+    let ev2 = decode_event(b"%extended-output %2 7 :  indented\n").unwrap();
     match ev2 {
-        Event::ExtendedOutput {
-            pane_id,
-            age_ms,
-            data,
-            ..
-        } => {
-            assert_eq!(pane_id, PaneId::new("%2").unwrap());
-            assert_eq!(age_ms, None);
-            assert!(data.is_empty());
-        }
+        Event::ExtendedOutput { data, .. } => assert_eq!(data, b" indented"),
         other => panic!("expected ExtendedOutput, got {other:?}"),
     }
 }
@@ -358,31 +350,23 @@ fn test_decode_session_changed_and_window_changed_events() {
     }
 }
 
-/// Verifies `%session-renamed` decodes properly both when given a single session name
-/// and when given session ID followed by the new session name.
+/// Verifies `%session-renamed` carries the session ID and a name that may contain spaces.
 #[test]
 fn test_decode_session_renamed_variants() {
-    // Single name argument
-    let line1 = b"%session-renamed work-session\n";
-    let ev1 = decode_event(line1).unwrap();
-    assert_eq!(ev1.raw_name(), "session-renamed");
-    match ev1 {
-        Event::SessionRenamed { name, .. } => {
-            assert_eq!(name, "work-session");
+    let ev = decode_event(b"%session-renamed $0 project dev\n").unwrap();
+    assert_eq!(ev.raw_name(), "session-renamed");
+    match ev {
+        Event::SessionRenamed {
+            session_id, name, ..
+        } => {
+            assert_eq!(session_id.as_str(), "$0");
+            assert_eq!(name, "project dev");
         }
         other => panic!("expected SessionRenamed, got {other:?}"),
     }
 
-    // Session ID plus name argument
-    let line2 = b"%session-renamed $0 project-dev\n";
-    let ev2 = decode_event(line2).unwrap();
-    assert_eq!(ev2.raw_name(), "session-renamed");
-    match ev2 {
-        Event::SessionRenamed { name, .. } => {
-            assert_eq!(name, "project-dev");
-        }
-        other => panic!("expected SessionRenamed, got {other:?}"),
-    }
+    // tmux always reports the session ID first.
+    assert!(decode_event(b"%session-renamed work-session\n").is_err());
 }
 
 /// Verifies `%subscription-changed` notifications decode fully populated scopes
@@ -573,7 +557,7 @@ fn test_event_raw_name_display_and_timestamp() {
         (b"%config-error err", "config-error"),
         (b"%continue %1", "continue"),
         (b"%exit", "exit"),
-        (b"%extended-output %1", "extended-output"),
+        (b"%extended-output %1 0 : x", "extended-output"),
         (b"%layout-change @1 tiled", "layout-change"),
         (b"%message msg", "message"),
         (b"%output %1 data", "output"),
@@ -582,7 +566,7 @@ fn test_event_raw_name_display_and_timestamp() {
         (b"%paste-buffer-deleted buf", "paste-buffer-deleted"),
         (b"%pause %1", "pause"),
         (b"%session-changed $0 s0", "session-changed"),
-        (b"%session-renamed s0", "session-renamed"),
+        (b"%session-renamed $0 s0", "session-renamed"),
         (b"%session-window-changed $0 @0", "session-window-changed"),
         (b"%sessions-changed", "sessions-changed"),
         (
