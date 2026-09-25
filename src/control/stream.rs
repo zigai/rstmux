@@ -2,6 +2,8 @@
 
 use std::error::Error as StdError;
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crossbeam_channel::Receiver;
@@ -13,6 +15,10 @@ use crate::handles::PaneId;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EventOptions {
     /// Bounded event queue capacity. Defaults to 256.
+    ///
+    /// A stream whose queue is full when an event arrives is disconnected instead of
+    /// blocking the connection: queued events remain readable, then receives report
+    /// [`RecvError::EventsLost`].
     pub capacity: usize,
     /// Only deliver events for this pane when an event carries a pane ID.
     /// Notifications without a pane ID, including session, window, exit, and
@@ -27,6 +33,8 @@ pub enum RecvTimeoutError {
     Timeout,
     /// The event channel disconnected.
     Disconnected,
+    /// The stream fell behind, overflowed its capacity, and was disconnected.
+    EventsLost,
 }
 
 impl fmt::Display for RecvTimeoutError {
@@ -34,19 +42,28 @@ impl fmt::Display for RecvTimeoutError {
         match self {
             Self::Timeout => return write!(f, "timed out waiting for event"),
             Self::Disconnected => return write!(f, "event channel disconnected"),
+            Self::EventsLost => return write!(f, "event stream overflowed and lost events"),
         }
     }
 }
 
 impl StdError for RecvTimeoutError {}
 
-/// Error returned when receiving on an [`EventStream`] fails because the channel disconnected.
+/// Error returned when receiving on an [`EventStream`] fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RecvError;
+pub enum RecvError {
+    /// The event channel disconnected.
+    Disconnected,
+    /// The stream fell behind, overflowed its capacity, and was disconnected.
+    EventsLost,
+}
 
 impl fmt::Display for RecvError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        return write!(f, "event channel disconnected");
+        match self {
+            Self::Disconnected => return write!(f, "event channel disconnected"),
+            Self::EventsLost => return write!(f, "event stream overflowed and lost events"),
+        }
     }
 }
 
@@ -59,17 +76,32 @@ impl StdError for RecvError {}
 #[derive(Debug, Clone)]
 pub struct EventStream {
     receiver: Receiver<Event>,
+    lost: Arc<AtomicBool>,
 }
 
 impl EventStream {
     #[must_use]
-    pub(crate) const fn new(receiver: Receiver<Event>) -> Self {
-        return Self { receiver };
+    pub(crate) const fn new(receiver: Receiver<Event>, lost: Arc<AtomicBool>) -> Self {
+        return Self { receiver, lost };
     }
 
-    /// Blocks until an event is received, returning `Err(RecvError)` if the channel disconnects.
+    /// Reports whether this stream was disconnected because it overflowed.
+    #[must_use]
+    pub fn events_lost(&self) -> bool {
+        return self.lost.load(Ordering::SeqCst);
+    }
+
+    /// Blocks until an event is received.
+    ///
+    /// Returns [`RecvError::EventsLost`] once queued events are drained after an overflow,
+    /// or [`RecvError::Disconnected`] when the connection closed.
     pub fn recv(&self) -> Result<Event, RecvError> {
-        return self.receiver.recv().map_err(|_| return RecvError);
+        return self.receiver.recv().map_err(|_| {
+            if self.events_lost() {
+                return RecvError::EventsLost;
+            }
+            return RecvError::Disconnected;
+        });
     }
 
     /// Blocks until an event is received or the timeout elapses.
@@ -83,6 +115,9 @@ impl EventStream {
                 return Err(RecvTimeoutError::Timeout);
             }
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                if self.events_lost() {
+                    return Err(RecvTimeoutError::EventsLost);
+                }
                 return Err(RecvTimeoutError::Disconnected);
             }
         }
@@ -156,7 +191,7 @@ mod tests {
     #[test]
     fn test_recv_success_and_disconnect() {
         let (tx, rx) = unbounded();
-        let stream = EventStream::new(rx);
+        let stream = EventStream::new(rx, Arc::default());
 
         tx.send(make_test_event("hello")).unwrap();
         let ev = stream.recv().unwrap();
@@ -166,13 +201,13 @@ mod tests {
         }
 
         drop(tx);
-        assert_eq!(stream.recv(), Err(RecvError));
+        assert_eq!(stream.recv(), Err(RecvError::Disconnected));
     }
 
     #[test]
     fn test_recv_timeout() {
         let (tx, rx) = unbounded();
-        let stream = EventStream::new(rx);
+        let stream = EventStream::new(rx, Arc::default());
 
         // Timeout on empty channel
         let err = stream.recv_timeout(Duration::from_millis(10)).unwrap_err();
@@ -195,7 +230,7 @@ mod tests {
     #[test]
     fn test_borrowing_iterator() {
         let (tx, rx) = unbounded();
-        let stream = EventStream::new(rx);
+        let stream = EventStream::new(rx, Arc::default());
 
         tx.send(make_test_event("1")).unwrap();
         tx.send(make_test_event("2")).unwrap();
@@ -216,7 +251,7 @@ mod tests {
 
         // IntoIterator for &EventStream
         let (tx2, rx2) = unbounded();
-        let stream2 = EventStream::new(rx2);
+        let stream2 = EventStream::new(rx2, Arc::default());
         tx2.send(make_test_event("ref_iter")).unwrap();
         drop(tx2);
         assert_eq!((&stream2).into_iter().count(), 1);
@@ -225,7 +260,7 @@ mod tests {
     #[test]
     fn test_into_iterator() {
         let (tx, rx) = unbounded();
-        let stream = EventStream::new(rx);
+        let stream = EventStream::new(rx, Arc::default());
 
         tx.send(make_test_event("owned_1")).unwrap();
         tx.send(make_test_event("owned_2")).unwrap();
@@ -238,7 +273,7 @@ mod tests {
     #[test]
     fn test_competing_consumers_on_clone() {
         let (tx, rx) = unbounded();
-        let stream1 = EventStream::new(rx);
+        let stream1 = EventStream::new(rx, Arc::default());
         let stream2 = stream1.clone();
 
         tx.send(make_test_event("first")).unwrap();
@@ -258,8 +293,8 @@ mod tests {
         assert_eq!(errors, vec!["first", "second"]);
 
         // Both are now disconnected
-        assert_eq!(stream1.recv(), Err(RecvError));
-        assert_eq!(stream2.recv(), Err(RecvError));
+        assert_eq!(stream1.recv(), Err(RecvError::Disconnected));
+        assert_eq!(stream2.recv(), Err(RecvError::Disconnected));
     }
 
     #[test]
@@ -272,12 +307,15 @@ mod tests {
             RecvTimeoutError::Disconnected.to_string(),
             "event channel disconnected"
         );
-        assert_eq!(RecvError.to_string(), "event channel disconnected");
+        assert_eq!(
+            RecvError::Disconnected.to_string(),
+            "event channel disconnected"
+        );
 
         let err: &dyn StdError = &RecvTimeoutError::Timeout;
         assert!(err.source().is_none());
 
-        let err: &dyn StdError = &RecvError;
+        let err: &dyn StdError = &RecvError::Disconnected;
         assert!(err.source().is_none());
     }
 

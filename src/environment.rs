@@ -71,7 +71,7 @@ impl EnvironmentScope {
                 args.insert(args.len().saturating_sub(1), "-h".to_string());
             }
             let cmd = Command::with_args("show-environment", &args)?;
-            let res = self.server.run_with(
+            let res = self.server.run_typed(
                 &cmd,
                 RunOptions {
                     start: StartPolicy::ExistingOnly,
@@ -227,6 +227,8 @@ impl EnvironmentScope {
     }
 
     /// Lists all environment variables in this scope.
+    ///
+    /// Variables marked for removal from the child environment map to `None`.
     pub fn list(&self) -> Result<HashMap<String, Option<String>>> {
         let mut args = Vec::new();
         if let Some(s) = &self.session_id {
@@ -235,6 +237,9 @@ impl EnvironmentScope {
         } else {
             args.push("-g".to_string());
         }
+        // Plain output cannot distinguish an embedded newline from the next entry;
+        // `-s` quotes every value unambiguously.
+        args.push("-s".to_string());
 
         let cmd = Command::with_args("show-environment", &args)?;
         let res = self.server.run_checked(
@@ -245,24 +250,74 @@ impl EnvironmentScope {
             },
         )?;
 
-        let out = res.stdout_string()?;
-        let mut map = HashMap::new();
+        return parse_shell_environment(&res.stdout_string()?);
+    }
+}
 
-        for line in out.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
+// Listings can hold names that are not shell identifiers, such as exported bash
+// functions (`BASH_FUNC_name%%`) inherited from a client. Whitespace and control bytes
+// never appear in a well-formed record header.
+fn valid_listed_name(name: &str) -> bool {
+    return !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| return b > b' ' && b != b'=' && b != 0x7f);
+}
 
-            if let Some(stripped) = trimmed.strip_prefix('-') {
-                map.insert(stripped.to_string(), None);
-            } else if let Some((k, v)) = trimmed.split_once('=') {
-                map.insert(k.to_string(), Some(v.to_string()));
+fn environment_protocol_error() -> Error {
+    return Error::Protocol("malformed show-environment -s output".to_string());
+}
+
+// Decodes `show-environment -s` records: `NAME="escaped"; export NAME;` or `unset NAME;`.
+fn parse_shell_environment(mut rest: &str) -> Result<HashMap<String, Option<String>>> {
+    let mut map = HashMap::new();
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("unset ") {
+            let (name, tail) = after
+                .split_once(";\n")
+                .ok_or_else(environment_protocol_error)?;
+            if !valid_listed_name(name) {
+                return Err(environment_protocol_error());
             }
+            map.insert(name.to_string(), None);
+            rest = tail;
+            continue;
         }
 
-        return Ok(map);
+        let (name, after) = rest
+            .split_once("=\"")
+            .ok_or_else(environment_protocol_error)?;
+        if !valid_listed_name(name) {
+            return Err(environment_protocol_error());
+        }
+        let (value, tail) = unescape_shell_value(after)?;
+        rest = tail
+            .strip_prefix(&format!("; export {name};\n"))
+            .ok_or_else(environment_protocol_error)?;
+        map.insert(name.to_string(), Some(value));
     }
+    return Ok(map);
+}
+
+fn unescape_shell_value(text: &str) -> Result<(String, &str)> {
+    let mut value = String::new();
+    let mut chars = text.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '"' => {
+                let tail = text
+                    .get(at.saturating_add(1)..)
+                    .ok_or_else(environment_protocol_error)?;
+                return Ok((value, tail));
+            }
+            '\\' => {
+                let (_, escaped) = chars.next().ok_or_else(environment_protocol_error)?;
+                value.push(escaped);
+            }
+            _ => value.push(c),
+        }
+    }
+    return Err(environment_protocol_error());
 }
 
 impl Server {
@@ -270,5 +325,38 @@ impl Server {
     #[must_use]
     pub fn global_environment(&self) -> EnvironmentScope {
         return EnvironmentScope::global(self.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_environment_keeps_embedded_newlines_and_escapes() {
+        let parsed = parse_shell_environment(concat!(
+            "A=\"a\nFORGED=1\"; export A;\n",
+            "B=\"q\\\"\\$\\`\\\\ x'y\"; export B;\n",
+            "unset C;\n",
+            "E=\"\"; export E;\n",
+        ))
+        .unwrap();
+        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed["A"].as_deref(), Some("a\nFORGED=1"));
+        assert_eq!(parsed["B"].as_deref(), Some("q\"$`\\ x'y"));
+        assert_eq!(parsed["C"], None);
+        assert_eq!(parsed["E"].as_deref(), Some(""));
+    }
+
+    #[test]
+    fn shell_environment_rejects_malformed_records() {
+        for text in [
+            "A=\"x\"\n",
+            "A=\"x; export A;\n",
+            "unset C",
+            "=\"x\"; export ;\n",
+        ] {
+            assert!(parse_shell_environment(text).is_err(), "accepted {text:?}");
+        }
     }
 }

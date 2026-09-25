@@ -41,23 +41,11 @@ pub(crate) fn literal_format(s: &str) -> String {
     return s.replace('#', "#{a:35}");
 }
 
+// Printable ASCII passes through inside double quotes except the bytes tmux's parser
+// interprets there: `"` and `\` delimit and escape, `$` and `` ` `` expand, and `~`
+// expands at the start of a word even when quoted. Everything else is octal-escaped.
 const fn is_safe_quote_byte(b: u8) -> bool {
-    return matches!(
-        b,
-        b'a'..=b'z'
-            | b'A'..=b'Z'
-            | b'0'..=b'9'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'/'
-            | b'~'
-            | b'+'
-            | b':'
-            | b'@'
-            | b'%'
-            | b'='
-    );
+    return matches!(b, 0x20..=0x7e) && !matches!(b, b'"' | b'\\' | b'$' | b'`' | b'~');
 }
 
 /// Quotes and escapes a string for safe inclusion in tmux command text.
@@ -89,6 +77,7 @@ pub(crate) fn quote_command_text(s: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::parse_words;
 
     #[test]
     fn test_escape_argv() {
@@ -121,7 +110,31 @@ mod tests {
     #[test]
     fn test_quote_command_text() {
         let quoted = quote_command_text("hello world").unwrap();
-        assert_eq!(quoted, r#""hello\040world""#);
+        assert_eq!(quoted, r#""hello world""#);
+        assert_eq!(quote_command_text("~$").unwrap(), r#""\176\044""#);
         assert!(quote_command_text("bad\0nul").is_err());
+    }
+
+    #[test]
+    fn quoted_text_round_trips_through_the_command_parser() {
+        for text in [
+            "",
+            "a b",
+            "a\tb\n",
+            r#";'"\$#{}[]"#,
+            "\\;",
+            "--",
+            "${HOME}",
+            "$(touch never)",
+            "`date`",
+            "~",
+            "~/file",
+            "~root",
+            "caf\u{e9}",
+        ] {
+            let quoted = quote_command_text(text).unwrap();
+            assert!(!quoted.contains('~'), "{quoted}");
+            assert_eq!(parse_words(&quoted).unwrap(), vec![text]);
+        }
     }
 }

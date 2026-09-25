@@ -1,8 +1,7 @@
 //! Session handle operations and lifecycle management.
 use std::collections::HashMap;
 
-use crate::command::{Command, RunOptions};
-use crate::config::StartPolicy;
+use crate::command::CommandSequence;
 use crate::create::{NewWindowOptions, Placement, build_program_args};
 use crate::environment::EnvironmentScope;
 use crate::error::{Error, Result};
@@ -10,9 +9,11 @@ use crate::handles::inner::Handle;
 use crate::handles::{SessionId, WindowId, WindowLink};
 use crate::hooks::HookScope;
 use crate::options::SessionOptions;
-use crate::records::{PaneInfo, WindowLinkInfo};
+use crate::query::QueryOptions;
+use crate::query::list_panes;
+use crate::records::{PaneInfo, SessionInfo, WindowLinkInfo};
 use crate::server::Server;
-use crate::wire::{literal_format, parse_records, record_format, valid_string};
+use crate::wire::{literal_format, parse_field, parse_records, record_format, valid_string};
 
 /// An opaque handle to a tmux session bound to a verified daemon identity.
 #[derive(Debug, Clone)]
@@ -24,11 +25,12 @@ pub struct Session {
 impl Session {
     /// Constructs a session handle from a canonical session ID and server.
     pub fn from_id(server: Server, id: SessionId) -> Result<Self> {
-        let info = server.probe()?;
-        return Ok(Self {
-            handle: Handle::new(server, info.identity, id.as_str()),
-            id,
-        });
+        return Ok(Self::from_handle(Handle::probe(server)?, id));
+    }
+
+    /// Wraps an already verified handle for another object on the same daemon.
+    pub(crate) const fn from_handle(handle: Handle, id: SessionId) -> Self {
+        return Self { handle, id };
     }
 
     /// Returns the session's canonical identifier (e.g. `"$0"`).
@@ -50,6 +52,32 @@ impl Session {
             &["-p", "-t", self.id.as_str(), "#{session_name}"],
         )?;
         return Ok(res.stdout_string()?.trim().to_string());
+    }
+
+    /// Evaluates an explicit tmux format expression in this session's context.
+    pub fn format(&self, expr: &str) -> Result<Vec<u8>> {
+        return self.handle.format(self.id.as_str(), false, expr);
+    }
+
+    /// Evaluates multiple explicit tmux format expressions in this session's context.
+    pub fn format_multi(&self, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
+        return self.handle.format_multi(self.id.as_str(), false, exprs);
+    }
+
+    /// Queries the server for current point-in-time metadata of this session.
+    pub fn info(&self) -> Result<SessionInfo> {
+        return self.info_with(&QueryOptions::default());
+    }
+
+    /// Queries the server for metadata of this session with custom query options.
+    pub fn info_with(&self, opts: &QueryOptions) -> Result<SessionInfo> {
+        let mut query_opts = opts.clone();
+        query_opts.filter = Some(format!("#{{==:#{{session_id}},{}}}", self.id.as_str()));
+        let sessions = self.handle.server().sessions_with(&query_opts)?;
+        return sessions
+            .into_iter()
+            .next()
+            .ok_or_else(|| return Error::NotFound(self.id.as_str().to_string()));
     }
 
     /// Renames the session via `rename-session`.
@@ -94,9 +122,13 @@ impl Session {
 
     /// Creates a new window in this session via `new-window`.
     pub fn new_window(&self, opts: NewWindowOptions) -> Result<WindowLink> {
+        let target = opts.index.map_or_else(
+            || return format!("{}:", self.id.as_str()),
+            |idx| return format!("{}:{idx}", self.id.as_str()),
+        );
         let mut args = vec![
             "-t".to_string(),
-            self.id.as_str().to_string(),
+            target,
             "-P".to_string(),
             "-F".to_string(),
             "#{window_id}:#{window_index}".to_string(),
@@ -110,10 +142,7 @@ impl Session {
             args.push(literal_format(name));
         }
 
-        if let Some(idx) = opts.index {
-            args.push("-t".to_string());
-            args.push(format!("{}:{idx}", self.id.as_str()));
-        } else {
+        if opts.index.is_none() {
             match opts.placement {
                 Some(Placement::Before) => args.push("-b".to_string()),
                 Some(Placement::After) => args.push("-a".to_string()),
@@ -149,17 +178,16 @@ impl Session {
             ));
         })?;
 
-        return WindowLink::new(
-            self.handle.server().clone(),
+        return Ok(WindowLink::from_handle(
+            self.handle.sibling(),
             self.id.clone(),
             win_id,
             win_idx,
-        );
+        ));
     }
 
     /// Lists all windows linked into this session via `list-windows`.
     pub fn windows(&self) -> Result<Vec<WindowLinkInfo>> {
-        let server = self.handle.server();
         let fields = [
             "session_id",
             "window_id",
@@ -169,14 +197,9 @@ impl Session {
             "window_flags",
         ];
         let fmt = record_format(&fields);
-        let cmd = Command::with_args("list-windows", &["-t", self.id.as_str(), "-F", &fmt])?;
-        let res = server.run_checked(
-            &cmd,
-            RunOptions {
-                start: StartPolicy::ExistingOnly,
-                input: None,
-            },
-        )?;
+        let res = self
+            .handle
+            .act("list-windows", &["-t", self.id.as_str(), "-F", &fmt])?;
 
         let rows = parse_records(&res.stdout, fields.len())?;
         let mut out = Vec::with_capacity(rows.len());
@@ -191,10 +214,7 @@ impl Session {
                 None => continue,
             };
             let win_name = row.get(2).cloned().unwrap_or_default();
-            let win_idx = row
-                .get(3)
-                .and_then(|s| return s.parse::<usize>().ok())
-                .unwrap_or(0);
+            let win_idx = parse_field::<usize>(row.get(3), "window_index")?;
             let active = row.get(4).is_some_and(|s| return s == "1");
             let flags = row.get(5).cloned().unwrap_or_default();
 
@@ -214,24 +234,29 @@ impl Session {
 
     /// Lists all panes inside this session via `list-panes -s`.
     pub fn panes(&self) -> Result<Vec<PaneInfo>> {
-        return self.server().panes_in_session(&self.id);
+        let args = vec!["-s".to_string(), "-t".to_string(), self.id.to_string()];
+        return list_panes(args, &[], |cmd| {
+            return self
+                .handle
+                .act_sequence(&CommandSequence::new(vec![cmd.clone()]));
+        });
     }
 
     /// Returns an accessor for session-scoped configuration options.
     #[must_use]
     pub fn options(&self) -> SessionOptions {
-        return SessionOptions::session(self.handle.server().clone(), self.id.as_str().to_string());
+        return SessionOptions::session(self.handle.bound_server(), self.id.as_str().to_string());
     }
 
     /// Returns an accessor for session-scoped environment variables.
     #[must_use]
     pub fn environment(&self) -> EnvironmentScope {
-        return EnvironmentScope::session(self.handle.server().clone(), self.id.clone());
+        return EnvironmentScope::session(self.handle.bound_server(), self.id.clone());
     }
 
     /// Returns an accessor for session-scoped hooks.
     #[must_use]
     pub fn hooks(&self) -> HookScope {
-        return HookScope::session(self.handle.server().clone(), self.id.clone());
+        return HookScope::session(self.handle.bound_server(), self.id.clone());
     }
 }

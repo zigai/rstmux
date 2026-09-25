@@ -21,7 +21,7 @@ use self::dispatch::Dispatcher;
 use crate::error::{Error, Result};
 use crate::handles::{Client, PaneId, Session};
 use crate::server::Server;
-use crate::wire::valid_string;
+use crate::wire::{literal_format, valid_string};
 
 /// Options configuring an interactive tmux control mode connection (`-C` / `-CC`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -51,7 +51,7 @@ pub struct ControlNewSessionOptions {
     pub env: Option<HashMap<String, String>>,
     /// Initial dimensions.
     pub size: Option<Size>,
-    /// Group to join (`-t` flag).
+    /// Session group to join, by exact group name or exact name of a member session.
     pub group: Option<String>,
     /// Attach if session already exists (`-A` flag).
     pub attach_if_exists: bool,
@@ -185,18 +185,20 @@ impl Server {
         args.push("new-session".to_string());
 
         if let Some(name) = &opts.name {
-            if !valid_string(name) {
-                return Err(Error::InvalidArgument("invalid session name".to_string()));
+            if !valid_string(name) || name.is_empty() || name.contains([':', '.', '\\']) {
+                return Err(Error::InvalidArgument(format!(
+                    "invalid session name: {name:?}"
+                )));
             }
             args.push("-s".to_string());
-            args.push(name.clone());
+            args.push(literal_format(name));
         }
         if let Some(win) = &opts.window {
             if !valid_string(win) {
                 return Err(Error::InvalidArgument("invalid window name".to_string()));
             }
             args.push("-n".to_string());
-            args.push(win.clone());
+            args.push(literal_format(win));
         }
         if let Some(size) = opts.size {
             if size.width > 0 {
@@ -208,9 +210,9 @@ impl Server {
                 args.push(size.height.to_string());
             }
         }
-        if let Some(grp) = &opts.group {
+        if let Some(group) = &opts.group {
             args.push("-t".to_string());
-            args.push(grp.clone());
+            args.push(self.exact_group_target(group)?);
         }
         if opts.attach_if_exists {
             args.push("-A".to_string());

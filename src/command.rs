@@ -156,13 +156,16 @@ impl CommandSequence {
         return self.commands.len();
     }
 
-    /// Flattens this command sequence into wire argv tokens separated by `\;`.
+    /// Flattens this command sequence into wire argv tokens separated by `;`.
+    ///
+    /// tmux's argv parser treats a trailing `;` as a command separator and a trailing
+    /// `\;` as a literal semicolon, so each argument is escaped by [`Command::wire_args`].
     #[must_use]
     pub fn to_wire_args(&self) -> Vec<String> {
         let mut out = Vec::new();
         for (idx, cmd) in self.commands.iter().enumerate() {
             if idx > 0 {
-                out.push(r"\;".to_string());
+                out.push(";".to_string());
             }
             out.extend(cmd.wire_args());
         }
@@ -224,26 +227,57 @@ impl CommandResult {
     // tmux has no distinct exit code for an absent daemon. Classify only its
     // specific connection diagnostics; preserve all other command failures.
     pub(crate) fn server_absent(&self) -> bool {
-        if self.exit_code != Some(1) {
+        if self.exit_code == Some(0) {
             return false;
         }
         let stderr = String::from_utf8_lossy(&self.stderr);
         let message = stderr.trim();
+        // Permission failures mean a daemon may exist but is not reachable by this user.
+        if message.contains("Permission denied") || message.contains("Operation not permitted") {
+            return false;
+        }
         return message.starts_with("no server running on ")
-            || (message.starts_with("error connecting to ")
-                && (message.ends_with("(No such file or directory)")
-                    || message.ends_with("(Connection refused)")));
+            || message.starts_with("error connecting to ");
     }
 
     pub(crate) fn check_success(&self, command: &str) -> Result<()> {
-        if self.exit_code != Some(0) {
-            return Err(Error::CommandFailed {
-                command: command.to_string(),
-                exit_code: self.exit_code,
-                stderr: String::from_utf8_lossy(&self.stderr).into_owned(),
-            });
+        if self.exit_code == Some(0) {
+            return Ok(());
         }
-        return Ok(());
+        if self.server_absent() {
+            return Err(Error::NoServer);
+        }
+        let stderr = String::from_utf8_lossy(&self.stderr);
+        let message = stderr.trim();
+        const NOT_FOUND: [&str; 7] = [
+            "can't find pane:",
+            "can't find window:",
+            "can't find session:",
+            "can't find client:",
+            "no such session:",
+            "no such buffer:",
+            "no buffer ",
+        ];
+        if let Some(target) = NOT_FOUND
+            .iter()
+            .find_map(|prefix| return message.strip_prefix(prefix))
+        {
+            return Err(Error::NotFound(target.trim().to_string()));
+        }
+        if let Some(target) = message.strip_prefix("duplicate session: ") {
+            return Err(Error::AlreadyExists(target.trim().to_string()));
+        }
+        if let Some(target) = message.strip_prefix("multiple sessions: ") {
+            return Err(Error::AmbiguousTarget(target.trim().to_string()));
+        }
+        if let Some(target) = message.strip_prefix("ambiguous ") {
+            return Err(Error::AmbiguousTarget(target.trim().to_string()));
+        }
+        return Err(Error::CommandFailed {
+            command: command.to_string(),
+            exit_code: self.exit_code,
+            stderr: stderr.into_owned(),
+        });
     }
 
     /// Returns a borrowed reference to stdout as a UTF-8 string slice without allocating.
@@ -460,6 +494,11 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommandLine> {
         }
         let remaining = args.get(cmd_start_idx..).unwrap_or(&[]);
         commands = parse_command_tokens(remaining)?;
+        if commands.is_empty() {
+            return Err(Error::InvalidArgument(
+                "empty command in sequence".to_string(),
+            ));
+        }
         if action == RootActionKind::Default {
             action = RootActionKind::Command;
         }
@@ -502,39 +541,45 @@ fn get_flag_value(
     }
 }
 
+// Mirrors tmux's cmd_parse_from_arguments: an argument ending in an unescaped `;`
+// ends the current command, and a trailing `\;` is a literal semicolon.
 fn parse_command_tokens(tokens: &[String]) -> Result<CommandSequence> {
     let mut cmds = Vec::new();
-    let mut current_words = Vec::new();
+    let mut current_words: Vec<String> = Vec::new();
 
     for token in tokens {
-        if token == ";" || token == r"\;" {
-            if current_words.is_empty() {
-                return Err(Error::InvalidArgument(
-                    "empty command in sequence".to_string(),
-                ));
-            }
-            let first = current_words.first().ok_or_else(|| {
-                return Error::InvalidArgument("empty command in sequence".to_string());
-            })?;
-            let rest_slice = current_words.get(1..).unwrap_or(&[]);
-            let cmd = Command::with_args(first, rest_slice)?;
-            cmds.push(cmd);
+        let (word, ends_command) = token.strip_suffix(';').map_or_else(
+            || return (token.clone(), false),
+            |prefix| {
+                return prefix.strip_suffix('\\').map_or_else(
+                    || return (prefix.to_string(), true),
+                    |escaped| return (format!("{escaped};"), false),
+                );
+            },
+        );
+
+        if !ends_command || !word.is_empty() {
+            current_words.push(word);
+        }
+
+        if ends_command && !current_words.is_empty() {
+            cmds.push(command_from_words(&current_words)?);
             current_words.clear();
-        } else {
-            current_words.push(token.clone());
         }
     }
 
     if !current_words.is_empty() {
-        let first = current_words.first().ok_or_else(|| {
-            return Error::InvalidArgument("empty command in sequence".to_string());
-        })?;
-        let rest_slice = current_words.get(1..).unwrap_or(&[]);
-        let cmd = Command::with_args(first, rest_slice)?;
-        cmds.push(cmd);
+        cmds.push(command_from_words(&current_words)?);
     }
 
     return Ok(CommandSequence::new(cmds));
+}
+
+fn command_from_words(words: &[String]) -> Result<Command> {
+    let (first, rest) = words
+        .split_first()
+        .ok_or_else(|| return Error::InvalidArgument("empty command in sequence".to_string()))?;
+    return Command::with_args(first, rest);
 }
 
 #[cfg(test)]
@@ -644,6 +689,53 @@ mod tests {
             parsed.commands.commands().first().unwrap().name(),
             "new-session"
         );
+    }
+
+    #[test]
+    fn sequence_argv_uses_plain_separators() {
+        let seq = CommandSequence::new(vec![
+            Command::with_args("display-message", &["-p", "a;"]).unwrap(),
+            Command::with_args("display-message", &["-p", ";"]).unwrap(),
+        ]);
+        assert_eq!(
+            seq.to_wire_args(),
+            [
+                "display-message",
+                "-p",
+                r"a\;",
+                ";",
+                "display-message",
+                "-p",
+                r"\;"
+            ]
+        );
+    }
+
+    #[test]
+    fn argv_split_matches_tmux_trailing_semicolon_rules() {
+        let args: Vec<String> = ["new-window;", "display", "-p", r"x\;", ";", "kill-pane"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let parsed = parse_command_line(&args).unwrap();
+        let commands = parsed.commands.commands();
+        assert_eq!(commands.len(), 3);
+        assert_eq!(commands[0].name(), "new-window");
+        assert!(commands[0].args().is_empty());
+        assert_eq!(commands[1].args(), ["-p", "x;"]);
+        assert_eq!(commands[2].name(), "kill-pane");
+    }
+
+    #[test]
+    fn parse_sequence_keeps_escaped_semicolons_and_drops_comments() {
+        for (input, want) in [
+            (r"display-message -p a\;b", vec!["-p", "a;b"]),
+            ("display-message -p x # comment ; ignored", vec!["-p", "x"]),
+        ] {
+            let seq = parse_sequence(input).unwrap();
+            assert_eq!(seq.len(), 1, "{input}");
+            assert_eq!(seq.commands()[0].args(), want.as_slice());
+        }
     }
 
     #[test]

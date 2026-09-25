@@ -8,7 +8,7 @@ pub(crate) use argv::{
     escape_argv, literal_format, quote_command_text, valid_command_name, valid_string,
 };
 pub(crate) use records::{
-    decode_octal, expressions_format, parse_field, parse_optional_field, parse_records,
-    record_format,
+    decode_octal, expressions_format, parse_field, parse_optional_field, parse_path_field,
+    parse_records, record_format,
 };
 pub(crate) use words::{parse_words, split_sequence};

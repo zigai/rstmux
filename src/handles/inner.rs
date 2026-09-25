@@ -1,78 +1,195 @@
 //! Internal handle representation with daemon provenance verification.
 
-use crate::command::{Command, CommandResult, RunOptions, StartPolicy};
-use crate::error::{Error, Result};
+use crate::command::{Command, CommandResult, CommandSequence, RunOptions, StartPolicy};
+use crate::error::{Effect, Error, Outcome, Result};
+use crate::guard::{self, ClientCheck, LinkCheck, format_bytes};
 use crate::server::{Server, ServerIdentity};
+use crate::wire::{expressions_format, parse_records, valid_string};
 
-/// An internal handle wrapping an object ID with verified daemon provenance.
+/// An internal handle bound to the daemon instance that created or resolved its object.
 #[derive(Debug, Clone)]
 pub(crate) struct Handle {
     server: Server,
     origin: ServerIdentity,
-    id: String,
+    link: Option<LinkCheck>,
+    client: Option<ClientCheck>,
 }
 
 impl Handle {
-    /// Constructs a new [`Handle`] bound to the given server and origin daemon identity.
+    /// Constructs a [`Handle`] bound to the given server and origin daemon identity.
     #[must_use]
-    pub(crate) fn new(server: Server, origin: ServerIdentity, id: impl Into<String>) -> Self {
+    pub(crate) const fn new(server: Server, origin: ServerIdentity) -> Self {
         return Self {
             server,
             origin,
-            id: id.into(),
+            link: None,
+            client: None,
         };
+    }
+
+    /// Probes the daemon once and binds a handle to its identity.
+    pub(crate) fn probe(server: Server) -> Result<Self> {
+        let origin = server.probe()?.identity;
+        return Ok(Self::new(server, origin));
+    }
+
+    /// Additionally requires `link`'s window to occupy its slot for every action.
+    #[must_use]
+    pub(crate) fn with_link(mut self, link: LinkCheck) -> Self {
+        self.link = Some(link);
+        return self;
+    }
+
+    /// Additionally requires `client` to match its expected identity for every action.
+    #[must_use]
+    pub(crate) fn with_client(mut self, client: ClientCheck) -> Self {
+        self.client = Some(client);
+        return self;
+    }
+
+    /// Returns a handle to another object on the same verified daemon.
+    ///
+    /// Objects reported by a guarded command belong to the origin daemon, so they
+    /// need no probe of their own.
+    #[must_use]
+    pub(crate) fn sibling(&self) -> Self {
+        return Self::new(self.server.clone(), self.origin.clone());
+    }
+
+    /// Returns the daemon identity every action on this handle is guarded by.
+    #[must_use]
+    pub(crate) const fn origin(&self) -> &ServerIdentity {
+        return &self.origin;
+    }
+
+    /// Returns a server whose typed operations are guarded by this handle's identity.
+    #[must_use]
+    pub(crate) fn bound_server(&self) -> Server {
+        return self.server.with_bound_identity(self.origin.clone());
     }
 
     /// Returns the underlying server handle.
     #[must_use]
-    pub(crate) fn server(&self) -> &Server {
+    pub(crate) const fn server(&self) -> &Server {
         return &self.server;
     }
 
-    /// Verifies that the tmux daemon instance currently listening matches this handle's origin.
-    pub(crate) fn check(&self) -> Result<()> {
-        if let Some(bound) = self.server.bound_identity() {
-            if bound != &self.origin {
-                return Err(Error::ServerChanged);
-            }
-            return Ok(());
-        }
-
-        let current = self.server.probe()?;
-        if current.identity != self.origin {
-            return Err(Error::ServerChanged);
-        }
-
-        return Ok(());
+    /// Dispatches one command against this handle's target, guarded by its identity.
+    pub(crate) fn act(&self, cmd_name: &str, args: &[impl AsRef<str>]) -> Result<CommandResult> {
+        let cmd = Command::with_args(cmd_name, args)?;
+        return self.act_sequence(&CommandSequence::new(vec![cmd]));
     }
 
-    /// Dispatches a command operation against this handle's target after verifying provenance.
-    pub(crate) fn act(&self, cmd_name: &str, args: &[impl AsRef<str>]) -> Result<CommandResult> {
-        self.check()?;
+    /// Dispatches several commands in one tmux invocation, guarded by this handle's identity.
+    ///
+    /// The identity check and the commands run in one command queue step, so neither a
+    /// replacement daemon nor another client can interleave between them.
+    pub(crate) fn act_sequence(&self, seq: &CommandSequence) -> Result<CommandResult> {
+        let name = match seq.commands() {
+            [only] => only.name().to_string(),
+            _ => "sequence".to_string(),
+        };
 
-        let cmd = Command::with_args(cmd_name, args)?;
-        let res = self.server.run_with(
-            &cmd,
+        if self
+            .server
+            .bound_identity()
+            .is_some_and(|bound| return bound != &self.origin)
+        {
+            return Err(Error::ServerChanged.into_operation(&name, Outcome::not_sent()));
+        }
+
+        let guarded = guard::wrap(seq, &self.origin, self.link.as_ref(), self.client.as_ref())?;
+        let mut res = match self.server.run_with(
+            &guarded,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
-        )?;
-
-        if res.exit_code != Some(0) {
-            let stderr = String::from_utf8_lossy(&res.stderr);
-            if stderr.contains("session not found")
-                || stderr.contains("no such window")
-                || stderr.contains("pane not found")
-                || stderr.contains("can't find client")
-                || stderr.contains("can't find window")
-                || stderr.contains("can't find pane")
-            {
-                return Err(Error::NotFound(self.id.clone()));
+        ) {
+            Ok(res) => res,
+            Err(err) => {
+                let outcome = match &err {
+                    Error::InvalidArgument(_) | Error::InputLimit | Error::NoServer => {
+                        Outcome::not_sent()
+                    }
+                    _ => Outcome::unknown(),
+                };
+                return Err(err.into_operation(&name, outcome));
             }
+        };
+
+        if let Err(err) = guard::unwrap(&mut res, self.link.is_some(), self.client.is_some()) {
+            return Err(err.into_operation(&name, Outcome::not_sent()));
         }
-        res.check_success(cmd.name())?;
+
+        if let Err(err) = res.check_success(&name) {
+            let effect = match &err {
+                Error::NotFound(_) | Error::AlreadyExists(_) | Error::AmbiguousTarget(_) => {
+                    Effect::Rejected
+                }
+                _ => Effect::Unknown,
+            };
+            return Err(err.into_operation(
+                &name,
+                Outcome {
+                    effect,
+                    steps: Vec::new(),
+                    created: Vec::new(),
+                },
+            ));
+        }
 
         return Ok(res);
+    }
+
+    /// Evaluates multiple explicit tmux format expressions in the target's context, guarded by identity.
+    pub(crate) fn format_multi(
+        &self,
+        target: &str,
+        is_client: bool,
+        exprs: &[&str],
+    ) -> Result<Vec<Vec<u8>>> {
+        if exprs.is_empty() {
+            return Ok(Vec::new());
+        }
+        for expr in exprs {
+            if !valid_string(expr) {
+                return Err(Error::InvalidArgument(
+                    "format expression contains NUL".to_string(),
+                ));
+            }
+        }
+
+        let fmt = expressions_format(exprs);
+        let cmd = if is_client {
+            let filter = format!("#{{==:#{{client_name}},{}}}", format_bytes(target));
+            Command::with_args("list-clients", &["-f", &filter, "-F", &fmt])?
+        } else {
+            Command::with_args("display-message", &["-p", "-t", target, &fmt])?
+        };
+
+        let res = self.act_sequence(&CommandSequence::new(vec![cmd]))?;
+        let rows = parse_records(&res.stdout, exprs.len())?;
+        if is_client && rows.is_empty() {
+            return Err(Error::NotFound(target.to_string()));
+        }
+        if rows.len() != 1 {
+            return Err(Error::Protocol("expected single format record".to_string()));
+        }
+
+        let row = rows
+            .into_iter()
+            .next()
+            .ok_or_else(|| return Error::Protocol("missing format record row".to_string()))?;
+        return Ok(row.into_iter().map(|s| return s.into_bytes()).collect());
+    }
+
+    /// Evaluates a single format expression in the target's context, guarded by identity.
+    pub(crate) fn format(&self, target: &str, is_client: bool, expr: &str) -> Result<Vec<u8>> {
+        let rows = self.format_multi(target, is_client, &[expr])?;
+        return rows
+            .into_iter()
+            .next()
+            .ok_or_else(|| return Error::Protocol("missing format record field".to_string()));
     }
 }

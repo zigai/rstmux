@@ -9,7 +9,8 @@
 //! - **Control mode streaming**: Connects via tmux control mode (`-C` / `-CC`) for push-based automation and event streams.
 //! - **Typed options**: Reads and sets over 100 native tmux options and custom `@user` options across server, session, window, and pane scopes.
 //! - **Environment discovery**: Detects the ambient session, window, and pane from `$TMUX` and `$TMUX_PANE`.
-//! - **Testing fixtures**: Launches isolated tmux daemons via [`testing::TmuxTestServer`] for integration tests.
+//! - **Testing fixtures**: With the `testing` feature, launches isolated tmux daemons via
+//!   `testing::TmuxTestServer` for integration tests.
 
 pub mod attach;
 pub mod buffers;
@@ -23,6 +24,7 @@ pub mod current;
 pub mod environment;
 pub mod error;
 pub(crate) mod executor;
+pub(crate) mod guard;
 pub mod handles;
 pub mod hooks;
 pub mod input;
@@ -32,6 +34,8 @@ pub mod options;
 pub mod query;
 pub mod records;
 pub mod server;
+pub mod snapshot;
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub(crate) mod wire;
 
@@ -59,18 +63,18 @@ pub use create::{
     Direction, NewSessionOptions, NewWindowOptions, Placement, Program, RespawnOptions, Size,
     SplitOptions, SplitSize,
 };
-pub use current::{CurrentSession, EnvironmentDiscovery, current, discover_environment};
+pub use current::{
+    CurrentSession, EnvironmentDiscovery, current, discover_environment, parse_environment,
+};
 pub use environment::EnvironmentScope;
-pub use error::{Error, ObjectKind, Result};
+pub use error::{CreatedObject, Effect, Error, ObjectKind, Outcome, Result, StepOutcome};
 pub use handles::{
     Client, ClientName, Pane, PaneId, Session, SessionId, Window, WindowId, WindowLink,
 };
-pub use hooks::{HookEntry, HookScope, KeyBinding};
+pub use hooks::{HookEntry, HookScope};
 pub use input::{CaptureOptions, CaptureScreen, CopyAction, CopyModeOptions, Key, SendKeysOptions};
-pub use layout::{Layout, ResizeDirection, SwapPaneOptions};
-pub use operations::{
-    BreakPaneOptions, JoinOptions, PipeOptions, SelectPaneOptions, SelectWindowOptions,
-};
+pub use layout::{Layout, ResizeDirection};
+pub use operations::{BreakPaneOptions, JoinOptions, PipeOptions};
 pub use options::{
     ArrayEntry, ArrayUpdate, ListOptionOptions, OptionEntry, PaneOptions, Scope, ServerOptions,
     SessionOptions, SetOptionOptions, WindowOptions,
@@ -78,6 +82,8 @@ pub use options::{
 pub use query::QueryOptions;
 pub use records::{ClientInfo, PaneInfo, SelectionInfo, SessionInfo, WindowInfo, WindowLinkInfo};
 pub use server::{Server, ServerIdentity, ServerInfo, Transport, TransportSupport};
+pub use snapshot::{Consistency, MissingReference, Snapshot};
+#[cfg(any(test, feature = "testing"))]
 pub use testing::TmuxTestServer;
 
 /// Returns this package's Cargo name.

@@ -5,7 +5,9 @@ use std::path::Path;
 use crate::command::{Command, RunOptions, StartPolicy};
 use crate::error::{Error, Result};
 use crate::server::Server;
-use crate::wire::{parse_field, parse_optional_field, parse_records, record_format, valid_string};
+use crate::wire::{
+    literal_format, parse_field, parse_optional_field, parse_records, record_format, valid_string,
+};
 
 /// Identifies a tmux paste buffer by explicit name or the automatic most recent stack top.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -124,7 +126,7 @@ impl Server {
         }
 
         let cmd = Command::with_args("show-buffer", &args)?;
-        let res = self.run_with(
+        let res = self.run_typed(
             &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
@@ -183,7 +185,7 @@ impl Server {
         }
 
         let cmd = Command::with_args("delete-buffer", &args)?;
-        let res = self.run_with(
+        let res = self.run_typed(
             &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
@@ -217,7 +219,10 @@ impl Server {
             args.push("-b");
             args.push(n);
         }
-        args.push(&path_str);
+        // tmux expands formats in buffer file paths; `--` keeps a leading dash literal.
+        let literal_path = literal_format(&path_str);
+        args.push("--");
+        args.push(&literal_path);
 
         let cmd = Command::with_args("load-buffer", &args)?;
         self.run_checked(
@@ -249,7 +254,10 @@ impl Server {
             args.push("-b");
             args.push(n);
         }
-        args.push(&path_str);
+        // tmux expands formats in buffer file paths; `--` keeps a leading dash literal.
+        let literal_path = literal_format(&path_str);
+        args.push("--");
+        args.push(&literal_path);
 
         let cmd = Command::with_args("save-buffer", &args)?;
         self.run_checked(

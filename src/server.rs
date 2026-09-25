@@ -14,7 +14,11 @@ use crate::command::{Command, CommandResult, CommandSequence, RunOptions};
 use crate::config::{Config, Endpoint, Limits, LogLevel, Socket, StartPolicy, Utf8Mode};
 use crate::error::{Error, Result};
 use crate::executor::Runner;
-use crate::wire::{parse_records, record_format};
+use crate::guard;
+use crate::wire::{parse_field, parse_records, record_format};
+
+/// Format fields identifying a daemon instance, in [`Server::verified_identity`] order.
+pub(crate) const IDENTITY_FIELDS: [&str; 4] = ["pid", "start_time", "socket_path", "version"];
 
 /// Reports whether operations execute via independent subprocess calls or a persistent control wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -260,8 +264,22 @@ impl Server {
     }
 
     pub(crate) fn run_checked(&self, cmd: &Command, opts: RunOptions) -> Result<CommandResult> {
-        let result = self.run_with(cmd, opts)?;
+        let result = self.run_typed(cmd, opts)?;
         result.check_success(cmd.name())?;
+        return Ok(result);
+    }
+
+    /// Runs a typed operation's command, returning nonzero exits in the result.
+    ///
+    /// On a bound server the command is guarded so it only runs on the bound daemon;
+    /// raw [`Self::run_with`] stays endpoint-relative.
+    pub(crate) fn run_typed(&self, cmd: &Command, opts: RunOptions) -> Result<CommandResult> {
+        let Some(bound) = &self.inner.bound else {
+            return self.run_with(cmd, opts);
+        };
+        let guarded = guard::wrap(&CommandSequence::new(vec![cmd.clone()]), bound, None, None)?;
+        let mut result = self.run_with(&guarded, opts)?;
+        guard::unwrap(&mut result, false, false)?;
         return Ok(result);
     }
 
@@ -286,8 +304,7 @@ impl Server {
     ///
     /// Requires an active running daemon and fails with [`Error::NoServer`] if none is listening.
     pub fn probe(&self) -> Result<ServerInfo> {
-        let fields = ["pid", "start_time", "socket_path", "version"];
-        let fmt = record_format(&fields);
+        let fmt = record_format(&IDENTITY_FIELDS);
         let cmd = Command::with_args("display-message", &["-p", &fmt])?;
 
         let res = self.run_with(
@@ -297,57 +314,43 @@ impl Server {
                 input: None,
             },
         )?;
-
-        if res.server_absent() {
-            return Err(Error::NoServer);
-        }
         res.check_success(cmd.name())?;
 
-        let rows = parse_records(&res.stdout, fields.len())?;
+        let rows = parse_records(&res.stdout, IDENTITY_FIELDS.len())?;
         let row = rows
-            .first()
+            .into_iter()
+            .next()
             .ok_or_else(|| return Error::Protocol("empty probe response".to_string()))?;
-
-        let pid_str = row
-            .first()
-            .ok_or_else(|| return Error::Protocol("missing pid".to_string()))?;
-        let start_time_str = row
-            .get(1)
-            .ok_or_else(|| return Error::Protocol("missing start_time".to_string()))?;
-        let socket_path = row
-            .get(2)
-            .ok_or_else(|| return Error::Protocol("missing socket_path".to_string()))?
-            .clone();
-        let version = row
-            .get(3)
-            .ok_or_else(|| return Error::Protocol("missing version".to_string()))?
-            .clone();
-
-        let pid = pid_str
-            .parse::<u32>()
-            .map_err(|_| return Error::Protocol(format!("invalid pid: {pid_str}")))?;
-        let start_time = start_time_str
-            .parse::<i64>()
-            .map_err(|_| return Error::Protocol(format!("invalid start_time: {start_time_str}")))?;
-
-        let identity = ServerIdentity {
-            pid,
-            start_time,
-            socket_path,
-            version: version.clone(),
-        };
-
-        if let Some(bound) = &self.inner.bound {
-            if bound != &identity {
-                return Err(Error::ServerChanged);
-            }
-        }
+        let identity = self.verified_identity(&row)?;
 
         return Ok(ServerInfo {
+            version: identity.version.clone(),
             identity,
-            version,
-            raw: row.clone(),
+            raw: row,
         });
+    }
+
+    /// Decodes identity fields produced by [`IDENTITY_FIELDS`] and checks them against
+    /// this handle's bound identity.
+    pub(crate) fn verified_identity(&self, row: &[String]) -> Result<ServerIdentity> {
+        let [pid, start_time, socket_path, version] = row else {
+            return Err(Error::Protocol("malformed identity record".to_string()));
+        };
+        let identity = ServerIdentity {
+            pid: parse_field(Some(pid), "pid")?,
+            start_time: parse_field(Some(start_time), "start_time")?,
+            socket_path: socket_path.clone(),
+            version: version.clone(),
+        };
+        if self
+            .inner
+            .bound
+            .as_ref()
+            .is_some_and(|bound| return bound != &identity)
+        {
+            return Err(Error::ServerChanged);
+        }
+        return Ok(identity);
     }
 
     /// Returns the installed tmux executable version without starting or contacting a daemon.

@@ -118,6 +118,7 @@ impl Server {
         if opts.verbose {
             args.push("-v");
         }
+        args.push("--");
         args.push(&path_str);
 
         let cmd = Command::with_args("source-file", &args)?;

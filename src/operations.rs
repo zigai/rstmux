@@ -4,17 +4,11 @@ use crate::create::{Direction, SplitSize};
 
 /// Options for breaking a pane out into a new window ([`crate::handles::Pane::break_out`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "represents 1:1 native tmux boolean CLI flags"
-)]
 pub struct BreakPaneOptions {
     /// Destination window slot or session target.
     pub dst_window: Option<String>,
     /// Name for the newly created window (`-n` flag).
     pub name: Option<String>,
-    /// Select the new window after creation.
-    pub select: bool,
     /// Insert new window before destination slot (`-b` flag).
     pub before: bool,
     /// Insert new window after destination slot (`-a` flag).
@@ -47,22 +41,4 @@ pub struct PipeOptions {
     pub output: bool,
     /// Only open pipe if not already open (`-o` flag).
     pub only_if_closed: bool,
-}
-
-/// Options for selecting a window.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SelectWindowOptions {
-    /// Preserves the window zoom state (`-Z` flag).
-    pub preserve_zoom: bool,
-    /// Selects the previously active window (`-l` flag).
-    pub last: bool,
-}
-
-/// Options for selecting a pane.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SelectPaneOptions {
-    /// Preserves the pane zoom state (`-Z` flag).
-    pub preserve_zoom: bool,
-    /// Selects the previously active pane (`-l` flag).
-    pub last: bool,
 }

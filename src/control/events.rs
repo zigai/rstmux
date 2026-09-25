@@ -126,8 +126,10 @@ pub enum Event {
         /// Timestamp when event was received.
         received: SystemTime,
     },
-    /// `%session-renamed name`
+    /// `%session-renamed session-id name`
     SessionRenamed {
+        /// Session ID that was renamed.
+        session_id: SessionId,
         /// New session name.
         name: String,
         /// Timestamp when event was received.
@@ -176,10 +178,12 @@ pub enum Event {
         /// Timestamp when event was received.
         received: SystemTime,
     },
-    /// `%unlinked-window-renamed window-id`
+    /// `%unlinked-window-renamed window-id name`
     UnlinkedWindowRenamed {
         /// Window ID.
         window_id: WindowId,
+        /// New window name.
+        name: String,
         /// Timestamp when event was received.
         received: SystemTime,
     },

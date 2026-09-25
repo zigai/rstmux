@@ -1,8 +1,11 @@
 //! Typed observation records returned by tmux query operations.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::guard::ClientCheck;
+use crate::handles::inner::Handle;
 use crate::handles::{
     Client, ClientName, Pane, PaneId, Session, SessionId, Window, WindowId, WindowLink,
 };
@@ -34,7 +37,7 @@ pub struct SessionInfo {
     /// Session name (`#{session_name}`).
     pub name: String,
     /// Working directory for the session (`#{session_path}`).
-    pub path: String,
+    pub path: PathBuf,
     /// Creation timestamp in epoch seconds (`#{session_created}`).
     pub created: i64,
     /// Most recent activity timestamp in epoch seconds (`#{session_activity}`).
@@ -135,7 +138,7 @@ pub struct PaneInfo {
     /// Pane title string (`#{pane_title}`).
     pub title: String,
     /// Working directory reported by tmux (`#{pane_current_path}`).
-    pub current_path: String,
+    pub current_path: PathBuf,
     /// Foreground process command name (`#{pane_current_command}`).
     pub current_command: String,
     /// Process ID of the direct child process in this pane.
@@ -211,10 +214,22 @@ pub struct ClientInfo {
 impl ClientInfo {
     /// Returns a [`Client`] handle bound to this client's name on the given server.
     pub fn handle(&self, server: Server) -> Result<Client> {
-        return Client::from_name(server, self.name.clone());
+        let origin = match server.bound_identity() {
+            Some(id) => id.clone(),
+            None => server.probe()?.identity,
+        };
+        let pid = self
+            .pid
+            .ok_or_else(|| return Error::Protocol("client missing pid".to_string()))?;
+        let check = ClientCheck {
+            name: self.name.clone(),
+            pid,
+            created: self.created,
+        };
+        let handle = Handle::new(server, origin).with_client(check);
+        return Ok(Client::from_handle(handle, self.name.clone()));
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,7 +268,7 @@ mod tests {
         let session = SessionInfo {
             id: SessionId::new("$1").unwrap(),
             name: "test-session".to_string(),
-            path: "/home/user".to_string(),
+            path: PathBuf::from("/home/user"),
             created: 1000,
             activity: 2000,
             attached: 1,
@@ -288,7 +303,7 @@ mod tests {
             window_index: Some(0),
             index: 0,
             title: "my-title".to_string(),
-            current_path: "/home/user".to_string(),
+            current_path: PathBuf::from("/home/user"),
             current_command: "zsh".to_string(),
             pid: Some(1234),
             tty: "/dev/pts/1".to_string(),

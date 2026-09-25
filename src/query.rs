@@ -1,17 +1,20 @@
 //! Query options, listing operations, format expression evaluations, and session creation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::command::{Command, RunOptions, StartPolicy};
+use crate::command::{Command, CommandResult, RunOptions, StartPolicy};
 use crate::create::{NewSessionOptions, build_program_args};
-use crate::error::{Error, Result};
+use crate::error::{CreatedObject, Effect, Error, ObjectKind, Outcome, Result};
+use crate::handles::inner::Handle;
 use crate::handles::{ClientName, PaneId, Session, SessionId, WindowId};
 use crate::layout::Layout;
-use crate::records::{ClientInfo, PaneInfo, SelectionInfo, SessionInfo, WindowInfo};
-use crate::server::Server;
+use crate::records::{
+    ClientInfo, PaneInfo, SelectionInfo, SessionInfo, WindowInfo, WindowLinkInfo,
+};
+use crate::server::{IDENTITY_FIELDS, Server};
 use crate::wire::{
-    expressions_format, literal_format, parse_field, parse_optional_field, parse_records,
-    record_format, valid_string,
+    expressions_format, literal_format, parse_field, parse_optional_field, parse_path_field,
+    parse_records, record_format, valid_string,
 };
 
 /// Options for server-side filtering and extra field extraction in queries.
@@ -26,18 +29,21 @@ pub struct QueryOptions {
 impl Server {
     /// Creates a new tmux session via `new-session`.
     pub fn new_session(&self, opts: NewSessionOptions) -> Result<Session> {
+        // Reporting the daemon identity with the new session binds the handle without
+        // a second process that could observe a different daemon.
+        let mut fields = vec!["session_id"];
+        fields.extend(IDENTITY_FIELDS);
         let mut args = vec![
             "-d".to_string(),
             "-P".to_string(),
             "-F".to_string(),
-            "#{session_id}".to_string(),
+            record_format(&fields),
         ];
 
         if let Some(name) = &opts.name {
             if !valid_string(name) || name.contains([':', '.', '\\']) {
-                return Err(Error::InvalidArgument(format!(
-                    "invalid session name: {name:?}"
-                )));
+                let err = Error::InvalidArgument(format!("invalid session name: {name:?}"));
+                return Err(err.into_operation("new_session", Outcome::not_sent()));
             }
             args.push("-s".to_string());
             args.push(literal_format(name));
@@ -45,7 +51,8 @@ impl Server {
 
         if let Some(win) = &opts.window {
             if !valid_string(win) {
-                return Err(Error::InvalidArgument("invalid window name".to_string()));
+                let err = Error::InvalidArgument("invalid window name".to_string());
+                return Err(err.into_operation("new_session", Outcome::not_sent()));
             }
             args.push("-n".to_string());
             args.push(literal_format(win));
@@ -62,37 +69,139 @@ impl Server {
             }
         }
 
-        if let Some(grp) = &opts.group {
+        if let Some(group) = &opts.group {
+            let target = match self.exact_group_target(group) {
+                Ok(t) => t,
+                Err(err) => {
+                    let effect = match &err {
+                        Error::NotFound(_) => Effect::Rejected,
+                        _ => Effect::NotSent,
+                    };
+                    return Err(err.into_operation(
+                        "new_session",
+                        Outcome {
+                            effect,
+                            steps: Vec::new(),
+                            created: Vec::new(),
+                        },
+                    ));
+                }
+            };
             args.push("-t".to_string());
-            args.push(grp.clone());
+            args.push(target);
         }
 
-        if opts.attach_if_exists {
-            args.push("-A".to_string());
-        }
-
-        let prog_args = build_program_args(
+        let prog_args = match build_program_args(
             opts.dir.as_deref(),
             opts.env.as_ref(),
             opts.session_env.as_ref(),
             opts.program.as_ref(),
-        )?;
+        ) {
+            Ok(p) => p,
+            Err(err) => {
+                return Err(err.into_operation("new_session", Outcome::not_sent()));
+            }
+        };
         args.extend(prog_args);
 
-        let cmd = Command::with_args("new-session", &args)?;
-        let res = self.run_checked(
+        let cmd = match Command::with_args("new-session", &args) {
+            Ok(c) => c,
+            Err(err) => {
+                return Err(err.into_operation("new_session", Outcome::not_sent()));
+            }
+        };
+        let res = match self.run_checked(
             &cmd,
             RunOptions {
                 start: opts.start,
                 input: None,
             },
-        )?;
+        ) {
+            Ok(res) => res,
+            Err(err) => {
+                let effect = match &err {
+                    Error::AlreadyExists(_) | Error::NotFound(_) => Effect::Rejected,
+                    Error::NoServer | Error::ServerChanged | Error::InvalidArgument(_) => {
+                        Effect::NotSent
+                    }
+                    _ => Effect::Unknown,
+                };
+                return Err(err.into_operation(
+                    "new_session",
+                    Outcome {
+                        effect,
+                        steps: Vec::new(),
+                        created: Vec::new(),
+                    },
+                ));
+            }
+        };
 
-        let out = res.stdout_string()?;
-        let id_str = out.trim();
-        let session_id = SessionId::new(id_str)?;
+        let parse_result = (|| -> Result<Session> {
+            let rows = parse_records(&res.stdout, fields.len())?;
+            let row = rows
+                .into_iter()
+                .next()
+                .ok_or_else(|| return Error::Protocol("empty new-session response".to_string()))?;
+            let (session_id, identity) = row
+                .split_first()
+                .ok_or_else(|| return Error::Protocol("empty new-session record".to_string()))?;
+            let session_id = SessionId::new(session_id)?;
+            let identity = self.verified_identity(identity)?;
+            return Ok(Session::from_handle(
+                Handle::new(self.clone(), identity),
+                session_id,
+            ));
+        })();
 
-        return Session::from_id(self.clone(), session_id);
+        match parse_result {
+            Ok(session) => return Ok(session),
+            Err(err) => {
+                let mut created = Vec::new();
+                if let Ok(rows) = parse_records(&res.stdout, 1) {
+                    if let Some(row) = rows.first() {
+                        if let Some(first) = row.first() {
+                            if !first.is_empty() {
+                                created.push(CreatedObject {
+                                    kind: ObjectKind::Session,
+                                    raw_id: first.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+                return Err(err.into_operation(
+                    "new_session",
+                    Outcome {
+                        effect: Effect::Confirmed,
+                        steps: Vec::new(),
+                        created,
+                    },
+                ));
+            }
+        }
+    }
+
+    // `new-session -t` resolves its target with tmux's prefix and pattern matching,
+    // so `grp` could join `grpbase`. Resolve an exact group or member session ID first.
+    pub(crate) fn exact_group_target(&self, group: &str) -> Result<String> {
+        if !valid_string(group) || group.is_empty() {
+            return Err(Error::InvalidArgument(format!(
+                "invalid session group: {group:?}"
+            )));
+        }
+        let sessions = self.sessions()?;
+        if let Some(member) = sessions
+            .iter()
+            .find(|s| return s.group.as_deref() == Some(group))
+        {
+            return Ok(member.id.as_str().to_string());
+        }
+        return sessions
+            .iter()
+            .find(|s| return s.name == group)
+            .map(|s| return s.id.as_str().to_string())
+            .ok_or_else(|| return Error::NotFound(format!("session group {group:?}")));
     }
 
     /// Checks if a session with the given name or ID exists via `has-session`.
@@ -107,7 +216,7 @@ impl Server {
         }
 
         let cmd = Command::with_args("has-session", &["-t", name_or_id])?;
-        let res = self.run_with(
+        let res = self.run_typed(
             &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
@@ -203,7 +312,7 @@ impl Server {
                 None => continue,
             };
             let name = row.get(1).cloned().unwrap_or_default();
-            let path = row.get(2).cloned().unwrap_or_default();
+            let path = parse_path_field(row.get(2), "session_path")?;
             let created = parse_field::<i64>(row.get(3), "session_created")?;
             let activity = parse_field::<i64>(row.get(4), "session_activity")?;
             let attached = parse_field::<usize>(row.get(5), "session_attached")?;
@@ -231,6 +340,113 @@ impl Server {
         }
 
         return Ok(out);
+    }
+
+    /// Lists all deduplicated windows and all window link slots across all sessions.
+    pub fn windows_and_links(&self) -> Result<(Vec<WindowInfo>, Vec<WindowLinkInfo>)> {
+        return self.windows_and_links_with(&QueryOptions::default());
+    }
+
+    /// Lists window links across all sessions on this server.
+    pub fn window_links(&self) -> Result<Vec<WindowLinkInfo>> {
+        return self.windows_and_links().map(|(_, l)| return l);
+    }
+
+    /// Lists windows and links matching the query options.
+    pub fn windows_and_links_with(
+        &self,
+        opts: &QueryOptions,
+    ) -> Result<(Vec<WindowInfo>, Vec<WindowLinkInfo>)> {
+        let base_fields = [
+            "session_id",
+            "window_id",
+            "window_name",
+            "window_width",
+            "window_height",
+            "window_panes",
+            "window_layout",
+            "window_zoomed_flag",
+            "window_index",
+            "window_active",
+            "window_flags",
+        ];
+        let mut fields: Vec<&str> = base_fields.to_vec();
+        for f in &opts.extra_fields {
+            fields.push(f.as_str());
+        }
+
+        let fmt = record_format(&fields);
+        let mut args = vec!["-a".to_string(), "-F".to_string(), fmt];
+        if let Some(f) = &opts.filter {
+            args.push("-f".to_string());
+            args.push(f.clone());
+        }
+
+        let cmd = Command::with_args("list-windows", &args)?;
+        let res = self.run_checked(
+            &cmd,
+            RunOptions {
+                start: StartPolicy::ExistingOnly,
+                input: None,
+            },
+        )?;
+
+        let rows = parse_records(&res.stdout, fields.len())?;
+        let mut windows = Vec::new();
+        let mut links = Vec::with_capacity(rows.len());
+        let mut seen = HashSet::new();
+
+        for row in rows {
+            let session_id = match row.first() {
+                Some(s) => SessionId::new(s)?,
+                None => continue,
+            };
+            let window_id = match row.get(1) {
+                Some(w) => WindowId::new(w)?,
+                None => continue,
+            };
+            let name = row.get(2).cloned().unwrap_or_default();
+            let width = parse_field::<usize>(row.get(3), "window_width")?;
+            let height = parse_field::<usize>(row.get(4), "window_height")?;
+            let pane_count = parse_field::<usize>(row.get(5), "window_panes")?;
+            let layout = parse_field::<Layout>(row.get(6), "window_layout")?;
+            let zoomed = row.get(7).is_some_and(|s| return s == "1");
+            let index = parse_field::<usize>(row.get(8), "window_index")?;
+            let active = row.get(9).is_some_and(|s| return s == "1");
+            let flags = row.get(10).cloned().unwrap_or_default();
+
+            let mut raw = HashMap::new();
+            for (idx, extra_name) in opts.extra_fields.iter().enumerate() {
+                if let Some(val) = row.get(base_fields.len().saturating_add(idx)) {
+                    raw.insert(extra_name.to_string(), val.clone());
+                }
+            }
+
+            if seen.insert(window_id.clone()) {
+                windows.push(WindowInfo {
+                    id: window_id.clone(),
+                    name: name.clone(),
+                    width,
+                    height,
+                    pane_count,
+                    layout,
+                    zoomed,
+                    raw: raw.clone(),
+                });
+            }
+
+            links.push(WindowLinkInfo {
+                session_id,
+                window_id,
+                window_name: name,
+                index,
+                active,
+                flags,
+                raw,
+            });
+        }
+
+        return Ok((windows, links));
     }
 
     /// Lists all windows across all sessions on this server.
@@ -282,11 +498,7 @@ impl Server {
             let width = parse_field::<usize>(row.get(2), "window_width")?;
             let height = parse_field::<usize>(row.get(3), "window_height")?;
             let pane_count = parse_field::<usize>(row.get(4), "window_panes")?;
-            let layout = row
-                .get(5)
-                .cloned()
-                .and_then(|s| return Layout::new(s).ok())
-                .unwrap_or_default();
+            let layout = parse_field::<Layout>(row.get(5), "window_layout")?;
             let zoomed = row.get(6).is_some_and(|s| return s == "1");
 
             let mut raw = HashMap::new();
@@ -310,7 +522,6 @@ impl Server {
 
         return Ok(out);
     }
-
     /// Lists all panes across all windows and sessions.
     pub fn panes(&self) -> Result<Vec<PaneInfo>> {
         return self.panes_with(&QueryOptions::default());
@@ -344,151 +555,166 @@ impl Server {
 
     fn list_panes_internal(
         &self,
-        mut args: Vec<String>,
+        args: Vec<String>,
         extra_fields: &[String],
     ) -> Result<Vec<PaneInfo>> {
-        let base_fields = [
-            "pane_id",
-            "window_id",
-            "session_id",
-            "session_name",
-            "window_name",
-            "window_index",
-            "pane_index",
-            "pane_title",
-            "pane_current_path",
-            "pane_current_command",
-            "pane_pid",
-            "pane_tty",
-            "pane_width",
-            "pane_height",
-            "pane_left",
-            "pane_top",
-            "pane_active",
-            "history_size",
-            "alternate_on",
-            "pane_dead",
-            "pane_dead_status",
-            "cursor_x",
-            "cursor_y",
-            "pane_mode",
-            "selection_present",
-            "selection_start_x",
-            "selection_start_y",
-            "selection_end_x",
-            "selection_end_y",
-            "rectangle_toggle",
-            "scroll_position",
-        ];
+        return list_panes(args, extra_fields, |cmd| {
+            return self.run_checked(
+                cmd,
+                RunOptions {
+                    start: StartPolicy::ExistingOnly,
+                    input: None,
+                },
+            );
+        });
+    }
+}
 
-        let mut fields: Vec<&str> = base_fields.to_vec();
-        for f in extra_fields {
-            fields.push(f.as_str());
-        }
+/// Lists panes with `list-panes` flags `args`, executing through `run`.
+///
+/// Handles pass their guarded executor so listings are bound to the verified daemon.
+pub(crate) fn list_panes(
+    mut args: Vec<String>,
+    extra_fields: &[String],
+    run: impl FnOnce(&Command) -> Result<CommandResult>,
+) -> Result<Vec<PaneInfo>> {
+    let base_fields = [
+        "pane_id",
+        "window_id",
+        "session_id",
+        "session_name",
+        "window_name",
+        "window_index",
+        "pane_index",
+        "pane_title",
+        "pane_current_path",
+        "pane_current_command",
+        "pane_pid",
+        "pane_tty",
+        "pane_width",
+        "pane_height",
+        "pane_left",
+        "pane_top",
+        "pane_active",
+        "history_size",
+        "alternate_on",
+        "pane_dead",
+        "pane_dead_status",
+        "cursor_x",
+        "cursor_y",
+        "pane_mode",
+        "selection_present",
+        "selection_start_x",
+        "selection_start_y",
+        "selection_end_x",
+        "selection_end_y",
+        "rectangle_toggle",
+        "scroll_position",
+    ];
 
-        let fmt = record_format(&fields);
-        args.push("-F".to_string());
-        args.push(fmt);
-
-        let cmd = Command::with_args("list-panes", &args)?;
-        let res = self.run_checked(
-            &cmd,
-            RunOptions {
-                start: StartPolicy::ExistingOnly,
-                input: None,
-            },
-        )?;
-
-        let rows = parse_records(&res.stdout, fields.len())?;
-        let mut out = Vec::with_capacity(rows.len());
-
-        for row in rows {
-            let id = match row.first() {
-                Some(p) => PaneId::new(p)?,
-                None => continue,
-            };
-            let win_id = match row.get(1) {
-                Some(w) => WindowId::new(w)?,
-                None => continue,
-            };
-
-            let session_id = row.get(2).and_then(|s| return SessionId::new(s).ok());
-            let session_name = row.get(3).filter(|s| return !s.is_empty()).cloned();
-            let window_name = row.get(4).filter(|s| return !s.is_empty()).cloned();
-            let window_index = parse_optional_field::<usize>(row.get(5), "window_index")?;
-            let index = parse_field::<usize>(row.get(6), "pane_index")?;
-            let title = row.get(7).cloned().unwrap_or_default();
-            let current_path = row.get(8).cloned().unwrap_or_default();
-            let current_command = row.get(9).cloned().unwrap_or_default();
-            let pid = parse_optional_field::<u32>(row.get(10), "pane_pid")?;
-            let tty = row.get(11).cloned().unwrap_or_default();
-            let width = parse_field::<usize>(row.get(12), "pane_width")?;
-            let height = parse_field::<usize>(row.get(13), "pane_height")?;
-            let left = parse_field::<usize>(row.get(14), "pane_left")?;
-            let top = parse_field::<usize>(row.get(15), "pane_top")?;
-            let active = row.get(16).is_some_and(|s| return s == "1");
-            let history_size = parse_field::<usize>(row.get(17), "history_size")?;
-            let alternate = row.get(18).is_some_and(|s| return s == "1");
-            let dead = row.get(19).is_some_and(|s| return s == "1");
-            let dead_status = parse_optional_field::<i32>(row.get(20), "pane_dead_status")?;
-            let cursor_x = parse_field::<usize>(row.get(21), "cursor_x")?;
-            let cursor_y = parse_field::<usize>(row.get(22), "cursor_y")?;
-            let mode = row.get(23).filter(|s| return !s.is_empty()).cloned();
-
-            let selection_present = row.get(24).is_some_and(|s| return s == "1");
-            let selection = if selection_present {
-                Some(SelectionInfo {
-                    start_x: parse_field::<usize>(row.get(25), "selection_start_x")?,
-                    start_y: parse_field::<usize>(row.get(26), "selection_start_y")?,
-                    end_x: parse_field::<usize>(row.get(27), "selection_end_x")?,
-                    end_y: parse_field::<usize>(row.get(28), "selection_end_y")?,
-                    rectangle: row.get(29).is_some_and(|s| return s == "1"),
-                    scroll_position: parse_field::<usize>(row.get(30), "scroll_position")?,
-                })
-            } else {
-                None
-            };
-
-            let mut raw = HashMap::new();
-            for (idx, extra_name) in extra_fields.iter().enumerate() {
-                if let Some(val) = row.get(base_fields.len().saturating_add(idx)) {
-                    raw.insert(extra_name.clone(), val.clone());
-                }
-            }
-
-            out.push(PaneInfo {
-                id,
-                window_id: win_id,
-                session_id,
-                session_name,
-                window_name,
-                window_index,
-                index,
-                title,
-                current_path,
-                current_command,
-                pid,
-                tty,
-                width,
-                height,
-                left,
-                top,
-                active,
-                history_size,
-                alternate,
-                dead,
-                dead_status,
-                cursor_x,
-                cursor_y,
-                mode,
-                selection,
-                raw,
-            });
-        }
-
-        return Ok(out);
+    let mut fields: Vec<&str> = base_fields.to_vec();
+    for f in extra_fields {
+        fields.push(f.as_str());
     }
 
+    let fmt = record_format(&fields);
+    args.push("-F".to_string());
+    args.push(fmt);
+
+    let cmd = Command::with_args("list-panes", &args)?;
+    let res = run(&cmd)?;
+
+    let rows = parse_records(&res.stdout, fields.len())?;
+    let mut out = Vec::with_capacity(rows.len());
+
+    for row in rows {
+        let id = match row.first() {
+            Some(p) => PaneId::new(p)?,
+            None => continue,
+        };
+        let win_id = match row.get(1) {
+            Some(w) => WindowId::new(w)?,
+            None => continue,
+        };
+
+        let session_id = parse_optional_field::<SessionId>(row.get(2), "session_id")?;
+        let session_name = row.get(3).filter(|s| return !s.is_empty()).cloned();
+        let window_name = row.get(4).filter(|s| return !s.is_empty()).cloned();
+        let window_index = parse_optional_field::<usize>(row.get(5), "window_index")?;
+        let index = parse_field::<usize>(row.get(6), "pane_index")?;
+        let title = row.get(7).cloned().unwrap_or_default();
+        let current_path = parse_path_field(row.get(8), "pane_current_path")?;
+        let current_command = row.get(9).cloned().unwrap_or_default();
+        let pid = parse_optional_field::<u32>(row.get(10), "pane_pid")?;
+        let tty = row.get(11).cloned().unwrap_or_default();
+        let width = parse_field::<usize>(row.get(12), "pane_width")?;
+        let height = parse_field::<usize>(row.get(13), "pane_height")?;
+        let left = parse_field::<usize>(row.get(14), "pane_left")?;
+        let top = parse_field::<usize>(row.get(15), "pane_top")?;
+        let active = row.get(16).is_some_and(|s| return s == "1");
+        let history_size = parse_field::<usize>(row.get(17), "history_size")?;
+        let alternate = row.get(18).is_some_and(|s| return s == "1");
+        let dead = row.get(19).is_some_and(|s| return s == "1");
+        let dead_status = parse_optional_field::<i32>(row.get(20), "pane_dead_status")?;
+        let cursor_x = parse_field::<usize>(row.get(21), "cursor_x")?;
+        let cursor_y = parse_field::<usize>(row.get(22), "cursor_y")?;
+        let mode = row.get(23).filter(|s| return !s.is_empty()).cloned();
+
+        let selection_present = row.get(24).is_some_and(|s| return s == "1");
+        let selection = if selection_present {
+            Some(SelectionInfo {
+                start_x: parse_field::<usize>(row.get(25), "selection_start_x")?,
+                start_y: parse_field::<usize>(row.get(26), "selection_start_y")?,
+                end_x: parse_field::<usize>(row.get(27), "selection_end_x")?,
+                end_y: parse_field::<usize>(row.get(28), "selection_end_y")?,
+                rectangle: row.get(29).is_some_and(|s| return s == "1"),
+                scroll_position: parse_field::<usize>(row.get(30), "scroll_position")?,
+            })
+        } else {
+            None
+        };
+
+        let mut raw = HashMap::new();
+        for (idx, extra_name) in extra_fields.iter().enumerate() {
+            if let Some(val) = row.get(base_fields.len().saturating_add(idx)) {
+                raw.insert(extra_name.clone(), val.clone());
+            }
+        }
+
+        out.push(PaneInfo {
+            id,
+            window_id: win_id,
+            session_id,
+            session_name,
+            window_name,
+            window_index,
+            index,
+            title,
+            current_path,
+            current_command,
+            pid,
+            tty,
+            width,
+            height,
+            left,
+            top,
+            active,
+            history_size,
+            alternate,
+            dead,
+            dead_status,
+            cursor_x,
+            cursor_y,
+            mode,
+            selection,
+            raw,
+        });
+    }
+
+    return Ok(out);
+}
+
+impl Server {
     /// Lists all attached clients on this server.
     pub fn clients(&self) -> Result<Vec<ClientInfo>> {
         return self.clients_with(&QueryOptions::default());
@@ -547,11 +773,15 @@ impl Server {
             // but reject malformed nonempty values.
             let width = parse_optional_field::<usize>(row.get(5), "client_width")?.unwrap_or(0);
             let height = parse_optional_field::<usize>(row.get(6), "client_height")?.unwrap_or(0);
-            let session_id = row.get(7).and_then(|s| return SessionId::new(s).ok());
+            let session_id = parse_optional_field::<SessionId>(row.get(7), "session_id")?;
             let control = row.get(8).is_some_and(|s| return s == "1");
             let read_only = row.get(9).is_some_and(|s| return s == "1");
             let flags_str = row.get(10).cloned().unwrap_or_default();
-            let flags = flags_str.split(',').map(String::from).collect();
+            let flags = flags_str
+                .split(',')
+                .filter(|flag| return !flag.is_empty())
+                .map(String::from)
+                .collect();
 
             let mut raw = HashMap::new();
             for (idx, extra_name) in opts.extra_fields.iter().enumerate() {

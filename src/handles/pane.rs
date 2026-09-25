@@ -1,10 +1,10 @@
 //! Pane handle operations, terminal interaction, scrolling, and splits.
 
 use crate::buffers::PasteOptions;
-use crate::clients::{Menu, MenuOptions, PopupOptions};
-use crate::command::{Command, CommandSequence, RunOptions, StartPolicy};
+use crate::clients::{Menu, MenuOptions, PopupOptions, menu_args, popup_args};
+use crate::command::{Command, CommandSequence};
 use crate::create::{Direction, RespawnOptions, SplitOptions, SplitSize, build_program_args};
-use crate::error::{Error, Result};
+use crate::error::{CreatedObject, Effect, Error, ObjectKind, Outcome, Result};
 use crate::handles::inner::Handle;
 use crate::handles::{PaneId, SessionId, WindowId, WindowLink};
 use crate::hooks::HookScope;
@@ -12,8 +12,10 @@ use crate::input::{CaptureOptions, CopyAction, CopyModeOptions, Key, SendKeysOpt
 use crate::layout::ResizeDirection;
 use crate::operations::{BreakPaneOptions, JoinOptions, PipeOptions};
 use crate::options::PaneOptions;
+use crate::query::QueryOptions;
+use crate::records::PaneInfo;
 use crate::server::Server;
-use crate::wire::valid_string;
+use crate::wire::{literal_format, valid_string};
 
 /// An opaque handle to a tmux pane inside a window.
 #[derive(Debug, Clone)]
@@ -25,11 +27,12 @@ pub struct Pane {
 impl Pane {
     /// Constructs a pane handle from a canonical pane ID and server.
     pub fn from_id(server: Server, id: PaneId) -> Result<Self> {
-        let info = server.probe()?;
-        return Ok(Self {
-            handle: Handle::new(server, info.identity, id.as_str()),
-            id,
-        });
+        return Ok(Self::from_handle(Handle::probe(server)?, id));
+    }
+
+    /// Wraps an already verified handle for another object on the same daemon.
+    pub(crate) const fn from_handle(handle: Handle, id: PaneId) -> Self {
+        return Self { handle, id };
     }
 
     /// Returns the pane's canonical identifier (e.g. `"%0"`).
@@ -38,6 +41,31 @@ impl Pane {
         return &self.id;
     }
 
+    /// Evaluates an explicit tmux format expression in this pane's context.
+    pub fn format(&self, expr: &str) -> Result<Vec<u8>> {
+        return self.handle.format(self.id.as_str(), false, expr);
+    }
+
+    /// Evaluates multiple explicit tmux format expressions in this pane's context.
+    pub fn format_multi(&self, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
+        return self.handle.format_multi(self.id.as_str(), false, exprs);
+    }
+
+    /// Queries the server for current point-in-time metadata of this pane.
+    pub fn info(&self) -> Result<PaneInfo> {
+        return self.info_with(&QueryOptions::default());
+    }
+
+    /// Queries the server for metadata of this pane with custom query options.
+    pub fn info_with(&self, opts: &QueryOptions) -> Result<PaneInfo> {
+        let mut opts = opts.clone();
+        opts.filter = Some(format!("#{{==:#{{pane_id}},{}}}", self.id.as_str()));
+        let panes = self.handle.server().panes_with(&opts)?;
+        return panes
+            .into_iter()
+            .next()
+            .ok_or_else(|| return Error::NotFound(self.id.as_str().to_string()));
+    }
     /// Returns the underlying server handle.
     #[must_use]
     pub fn server(&self) -> &Server {
@@ -91,10 +119,36 @@ impl Pane {
         args.extend(prog_args);
 
         let res = self.handle.act("split-window", &args)?;
-        let out = res.stdout_string()?;
-        let new_pane_id = PaneId::new(out.trim())?;
+        let out = match res.stdout_string() {
+            Ok(s) => s,
+            Err(err) => {
+                return Err(err.into_operation("split", Outcome::confirmed()));
+            }
+        };
+        let trimmed = out.trim();
+        let new_pane_id = match PaneId::new(trimmed) {
+            Ok(id) => id,
+            Err(err) => {
+                let created = if !trimmed.is_empty() {
+                    vec![CreatedObject {
+                        kind: ObjectKind::Pane,
+                        raw_id: trimmed.to_string(),
+                    }]
+                } else {
+                    Vec::new()
+                };
+                return Err(err.into_operation(
+                    "split",
+                    Outcome {
+                        effect: Effect::Confirmed,
+                        steps: Vec::new(),
+                        created,
+                    },
+                ));
+            }
+        };
 
-        return Self::from_id(self.handle.server().clone(), new_pane_id);
+        return Ok(Self::from_handle(self.handle.sibling(), new_pane_id));
     }
 
     /// Destroys this pane via `kill-pane`.
@@ -121,6 +175,7 @@ impl Pane {
             if !valid_string(name) {
                 return Err(Error::InvalidArgument("invalid window name".to_string()));
             }
+            // Unlike new-window, break-pane does not expand formats in -n.
             args.push("-n".to_string());
             args.push(name.clone());
         }
@@ -154,7 +209,12 @@ impl Pane {
             .parse::<usize>()
             .map_err(|_| return Error::Protocol(format!("invalid index: {idx_str}")))?;
 
-        return WindowLink::new(self.handle.server().clone(), sess_id, win_id, idx);
+        return Ok(WindowLink::from_handle(
+            self.handle.sibling(),
+            sess_id,
+            win_id,
+            idx,
+        ));
     }
 
     /// Joins this pane into another target pane's window via `join-pane`.
@@ -280,8 +340,10 @@ impl Pane {
         if !valid_string(title) {
             return Err(Error::InvalidArgument("title contains NUL".to_string()));
         }
-        self.handle
-            .act("select-pane", &["-t", self.id.as_str(), "-T", title])?;
+        self.handle.act(
+            "select-pane",
+            &["-t", self.id.as_str(), "-T", &literal_format(title)],
+        )?;
         return Ok(());
     }
 
@@ -372,11 +434,22 @@ impl Pane {
 
     /// Captures terminal output and scrollback history from this pane via `capture-pane`.
     pub fn capture(&self, opts: CaptureOptions) -> Result<Vec<u8>> {
+        if opts
+            .max_bytes
+            .is_some_and(|max| return max > self.server().limits().output_bytes)
+        {
+            return Err(Error::InvalidArgument(
+                "max_bytes may only tighten the configured output limit".to_string(),
+            ));
+        }
         let flag_args = opts.to_args()?;
         let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
         args.extend(flag_args);
 
-        let res = self.handle.act("capture-pane", &args)?;
+        let mut res = self.handle.act("capture-pane", &args)?;
+        if let Some(max) = opts.max_bytes {
+            res.stdout.truncate(max);
+        }
         return Ok(res.stdout);
     }
 
@@ -509,16 +582,7 @@ impl Pane {
             &["-t", self.id.as_str(), "--", "Enter"],
         )?);
 
-        let seq = CommandSequence::new(cmds);
-        self.handle.check()?;
-        let result = self.server().run_sequence_with(
-            &seq,
-            RunOptions {
-                start: StartPolicy::ExistingOnly,
-                input: None,
-            },
-        )?;
-        result.check_success("send-keys")?;
+        self.handle.act_sequence(&CommandSequence::new(cmds))?;
         return Ok(());
     }
 
@@ -591,108 +655,15 @@ impl Pane {
     /// Displays an interactive popup terminal window centered on this pane via `display-popup`.
     pub fn popup(&self, opts: PopupOptions) -> Result<()> {
         let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
-        if opts.no_border {
-            args.push("-B".to_string());
-        }
-        if opts.close_current {
-            args.push("-C".to_string());
-        }
-        if opts.close_on_exit_always {
-            args.push("-EE".to_string());
-        } else if opts.close_on_exit {
-            args.push("-E".to_string());
-        }
-        if opts.any_key {
-            args.push("-k".to_string());
-        }
-        if opts.reset {
-            args.push("-N".to_string());
-        }
-        if let Some(w) = &opts.width {
-            args.push("-w".to_string());
-            args.push(w.clone());
-        }
-        if let Some(h) = &opts.height {
-            args.push("-h".to_string());
-            args.push(h.clone());
-        }
-        if let Some(x) = &opts.x {
-            args.push("-x".to_string());
-            args.push(x.clone());
-        }
-        if let Some(y) = &opts.y {
-            args.push("-y".to_string());
-            args.push(y.clone());
-        }
-        if let Some(s) = &opts.style {
-            args.push("-s".to_string());
-            args.push(s.clone());
-        }
-        if let Some(bs) = &opts.border_style {
-            args.push("-S".to_string());
-            args.push(bs.clone());
-        }
-        if let Some(bl) = &opts.border_lines {
-            args.push("-b".to_string());
-            args.push(bl.clone());
-        }
-        if let Some(t) = &opts.title {
-            args.push("-T".to_string());
-            args.push(t.clone());
-        }
-
-        let prog_args = build_program_args(
-            opts.dir.as_deref(),
-            opts.env.as_ref(),
-            None,
-            opts.program.as_ref(),
-        )?;
-        args.extend(prog_args);
-
+        args.extend(popup_args(&opts)?);
         self.handle.act("display-popup", &args)?;
         return Ok(());
     }
 
     /// Displays an interactive menu over this pane via `display-menu`.
     pub fn menu(&self, menu: &Menu, opts: MenuOptions) -> Result<()> {
-        let mut args = vec![
-            "-t".to_string(),
-            self.id.as_str().to_string(),
-            "-T".to_string(),
-            menu.title.clone(),
-        ];
-
-        if opts.mouse {
-            args.push("-M".to_string());
-        }
-        if opts.require_click {
-            args.push("-O".to_string());
-        }
-        if let Some(x) = &opts.x {
-            args.push("-x".to_string());
-            args.push(x.clone());
-        }
-        if let Some(y) = &opts.y {
-            args.push("-y".to_string());
-            args.push(y.clone());
-        }
-        if let Some(s) = &opts.style {
-            args.push("-s".to_string());
-            args.push(s.clone());
-        }
-        if let Some(bs) = &opts.border_style {
-            args.push("-S".to_string());
-            args.push(bs.clone());
-        }
-        if let Some(bl) = &opts.border_lines {
-            args.push("-b".to_string());
-            args.push(bl.clone());
-        }
-
-        for item in &menu.items {
-            item.append_args(&mut args)?;
-        }
-
+        let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
+        args.extend(menu_args(menu, &opts)?);
         self.handle.act("display-menu", &args)?;
         return Ok(());
     }
@@ -702,8 +673,10 @@ impl Pane {
         if !valid_string(text) {
             return Err(Error::InvalidArgument("message contains NUL".to_string()));
         }
-        self.handle
-            .act("display-message", &["-t", self.id.as_str(), text])?;
+        self.handle.act(
+            "display-message",
+            &["-t", self.id.as_str(), "--", &literal_format(text)],
+        )?;
         return Ok(());
     }
 
@@ -724,12 +697,12 @@ impl Pane {
     /// Returns an accessor for pane-scoped configuration options.
     #[must_use]
     pub fn options(&self) -> PaneOptions {
-        return PaneOptions::new(self.handle.server().clone(), self.id.as_str().to_string());
+        return PaneOptions::new(self.handle.bound_server(), self.id.as_str().to_string());
     }
 
     /// Returns an accessor for pane-scoped hooks.
     #[must_use]
     pub fn hooks(&self) -> HookScope {
-        return HookScope::pane(self.handle.server().clone(), self.id.clone());
+        return HookScope::pane(self.handle.bound_server(), self.id.clone());
     }
 }

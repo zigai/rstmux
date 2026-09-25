@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use crate::config::Config;
 use crate::error::{Error, Result};
+use crate::handles::inner::Handle;
 use crate::handles::{Pane, PaneId, Session, SessionId, Window, WindowId};
 use crate::server::Server;
 
@@ -38,40 +39,40 @@ pub struct CurrentSession {
 ///
 /// Returns [`Error::NotInsideTmux`] if `$TMUX` is not set in the current process environment.
 pub fn discover_environment() -> Result<EnvironmentDiscovery> {
-    let tmux_var = match env::var("TMUX") {
-        Ok(v) if !v.is_empty() => v,
-        _ => return Err(Error::NotInsideTmux),
-    };
+    let tmux_var = env::var("TMUX").unwrap_or_default();
+    let tmux_pane = env::var("TMUX_PANE").ok();
+    return parse_environment(&tmux_var, tmux_pane.as_deref());
+}
 
-    let parts: Vec<&str> = tmux_var.split(',').collect();
-    if parts.len() < 3 {
-        return Err(Error::Protocol(format!(
-            "malformed $TMUX variable: {tmux_var:?}"
-        )));
+/// Parses explicit `$TMUX` and `$TMUX_PANE` values without reading the process environment.
+///
+/// `$TMUX` is `socket,pid,session`; fields are split from the end so socket paths may
+/// contain commas. An empty `tmux` value returns [`Error::NotInsideTmux`].
+pub fn parse_environment(tmux: &str, tmux_pane: Option<&str>) -> Result<EnvironmentDiscovery> {
+    if tmux.is_empty() {
+        return Err(Error::NotInsideTmux);
     }
-
-    let Some(socket_str) = parts.first() else {
-        return Err(Error::Protocol("missing socket in $TMUX".to_string()));
+    let malformed = || return Error::Protocol(format!("malformed $TMUX variable: {tmux:?}"));
+    let mut parts = tmux.rsplitn(3, ',');
+    let (Some(session_str), Some(pid_str), Some(socket_str)) =
+        (parts.next(), parts.next(), parts.next())
+    else {
+        return Err(malformed());
     };
-    let Some(pid_str) = parts.get(1) else {
-        return Err(Error::Protocol("missing pid in $TMUX".to_string()));
-    };
-    let Some(session_str) = parts.get(2) else {
-        return Err(Error::Protocol("missing session in $TMUX".to_string()));
-    };
-
-    let socket_path = PathBuf::from(socket_str);
+    if socket_str.is_empty() || socket_str.contains('\0') {
+        return Err(malformed());
+    }
     let pid = pid_str
         .parse::<u32>()
         .map_err(|_| return Error::Protocol(format!("invalid pid in $TMUX: {pid_str}")))?;
     let session_id = SessionId::new(format!("${session_str}"))?;
-
-    let pane_id = env::var("TMUX_PANE")
-        .ok()
-        .and_then(|p| return PaneId::new(p).ok());
+    let pane_id = match tmux_pane {
+        None | Some("") => None,
+        Some(pane) => Some(PaneId::new(pane)?),
+    };
 
     return Ok(EnvironmentDiscovery {
-        socket_path,
+        socket_path: PathBuf::from(socket_str),
         pid,
         session_id,
         pane_id,
@@ -80,11 +81,17 @@ pub fn discover_environment() -> Result<EnvironmentDiscovery> {
 
 /// Connects to the enclosing tmux server and discovers the current session, window, and pane.
 ///
-/// Returns [`Error::NotInsideTmux`] if this process is not running inside a tmux session.
+/// Returns [`Error::NotInsideTmux`] if this process is not running inside a tmux session,
+/// and [`Error::ServerChanged`] if the daemon on the ambient socket is not the one that
+/// set `$TMUX`.
 pub fn current() -> Result<CurrentSession> {
     let disc = discover_environment()?;
     let config = Config::new().socket_path(disc.socket_path);
     let server = Server::new(config)?;
+    let handle = Handle::probe(server.clone())?;
+    if handle.origin().pid != disc.pid {
+        return Err(Error::ServerChanged);
+    }
 
     let target_str = if let Some(pane) = &disc.pane_id {
         pane.as_str().to_string()
@@ -96,25 +103,45 @@ pub fn current() -> Result<CurrentSession> {
         Some(&target_str),
         &["#{session_id}", "#{window_id}", "#{pane_id}"],
     )?;
-
-    let sess_id_str = res.first().ok_or_else(|| {
-        return Error::Protocol("missing session_id in current discovery".to_string());
-    })?;
-    let win_id_str = res.get(1).ok_or_else(|| {
-        return Error::Protocol("missing window_id in current discovery".to_string());
-    })?;
-    let pane_id_str = res.get(2).ok_or_else(|| {
-        return Error::Protocol("missing pane_id in current discovery".to_string());
-    })?;
+    let [sess_id_str, win_id_str, pane_id_str] = res.as_slice() else {
+        return Err(Error::Protocol(
+            "unexpected current discovery response".to_string(),
+        ));
+    };
 
     let sess_id = SessionId::new(sess_id_str)?;
     let win_id = WindowId::new(win_id_str)?;
     let pane_id = PaneId::new(pane_id_str)?;
 
     return Ok(CurrentSession {
-        session: Session::from_id(server.clone(), sess_id)?,
-        window: Window::from_id(server.clone(), win_id)?,
-        pane: Pane::from_id(server.clone(), pane_id)?,
+        session: Session::from_handle(handle.sibling(), sess_id),
+        window: Window::from_handle(handle.sibling(), win_id),
+        pane: Pane::from_handle(handle, pane_id),
         server,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_socket_paths_containing_commas() {
+        let parsed = parse_environment("/tmp/a,b/default,123,4", Some("%7")).unwrap();
+        assert_eq!(parsed.socket_path, PathBuf::from("/tmp/a,b/default"));
+        assert_eq!(parsed.pid, 123);
+        assert_eq!(parsed.session_id.as_str(), "$4");
+        assert_eq!(parsed.pane_id.unwrap().as_str(), "%7");
+    }
+
+    #[test]
+    fn rejects_malformed_values() {
+        assert!(matches!(
+            parse_environment("", None),
+            Err(Error::NotInsideTmux)
+        ));
+        assert!(parse_environment("/tmp/s,123", None).is_err());
+        assert!(parse_environment("/tmp/s,x,1", None).is_err());
+        assert!(parse_environment("/tmp/s,1,1", Some("7")).is_err());
+    }
 }

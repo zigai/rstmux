@@ -3,9 +3,10 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::create::{Program, Size};
+use crate::create::{Program, Size, build_program_args};
 use crate::error::{Error, Result};
 use crate::input::Key;
+use crate::wire::{literal_format, valid_string};
 
 /// Status flag assigned to an attached client terminal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -68,7 +69,12 @@ impl MenuItem {
                         "menu entry name must not be empty".to_string(),
                     ));
                 }
-                args.push(name.clone());
+                if !valid_string(name) {
+                    return Err(Error::InvalidArgument(
+                        "menu entry name contains NUL".to_string(),
+                    ));
+                }
+                args.push(literal_format(name));
                 args.push(key.as_ref().map(ToString::to_string).unwrap_or_default());
                 args.push(command.clone().unwrap_or_default());
             }
@@ -204,4 +210,128 @@ pub struct DisplayPanesOptions {
     pub ignore_keys: bool,
     /// Command template executed with selected pane ID.
     pub template: Option<String>,
+}
+
+fn push_text_option(args: &mut Vec<String>, flag: &str, value: Option<&String>) -> Result<()> {
+    if let Some(value) = value {
+        if !valid_string(value) {
+            return Err(Error::InvalidArgument(format!("{flag} value contains NUL")));
+        }
+        args.push(flag.to_string());
+        args.push(value.clone());
+    }
+    return Ok(());
+}
+
+/// Builds `display-menu` flags and items after the caller's target flag.
+pub(crate) fn menu_args(menu: &Menu, opts: &MenuOptions) -> Result<Vec<String>> {
+    if !valid_string(&menu.title) {
+        return Err(Error::InvalidArgument(
+            "menu title contains NUL".to_string(),
+        ));
+    }
+    let mut args = vec!["-T".to_string(), literal_format(&menu.title)];
+    if opts.mouse {
+        args.push("-M".to_string());
+    }
+    if opts.require_click {
+        args.push("-O".to_string());
+    }
+    push_text_option(&mut args, "-x", opts.x.as_ref())?;
+    push_text_option(&mut args, "-y", opts.y.as_ref())?;
+    push_text_option(&mut args, "-s", opts.style.as_ref())?;
+    push_text_option(&mut args, "-S", opts.border_style.as_ref())?;
+    push_text_option(&mut args, "-b", opts.border_lines.as_ref())?;
+    for item in &menu.items {
+        item.append_args(&mut args)?;
+    }
+    return Ok(args);
+}
+
+/// Builds `display-popup` flags and program after the caller's target flag.
+///
+/// The start directory uses `-d`; `-c` names the target client for this command.
+pub(crate) fn popup_args(opts: &PopupOptions) -> Result<Vec<String>> {
+    let mut args = Vec::new();
+    if opts.no_border {
+        args.push("-B".to_string());
+    }
+    if opts.close_current {
+        args.push("-C".to_string());
+    }
+    if opts.close_on_exit_always {
+        args.push("-EE".to_string());
+    } else if opts.close_on_exit {
+        args.push("-E".to_string());
+    }
+    if opts.any_key {
+        args.push("-k".to_string());
+    }
+    if opts.reset {
+        args.push("-N".to_string());
+    }
+    push_text_option(&mut args, "-w", opts.width.as_ref())?;
+    push_text_option(&mut args, "-h", opts.height.as_ref())?;
+    push_text_option(&mut args, "-x", opts.x.as_ref())?;
+    push_text_option(&mut args, "-y", opts.y.as_ref())?;
+    push_text_option(&mut args, "-s", opts.style.as_ref())?;
+    push_text_option(&mut args, "-S", opts.border_style.as_ref())?;
+    push_text_option(&mut args, "-b", opts.border_lines.as_ref())?;
+    if let Some(title) = &opts.title {
+        if !valid_string(title) {
+            return Err(Error::InvalidArgument(
+                "popup title contains NUL".to_string(),
+            ));
+        }
+        args.push("-T".to_string());
+        args.push(literal_format(title));
+    }
+    if let Some(dir) = &opts.dir {
+        let dir = dir.to_string_lossy();
+        if !valid_string(&dir) {
+            return Err(Error::InvalidArgument("directory contains NUL".to_string()));
+        }
+        args.push("-d".to_string());
+        args.push(literal_format(&dir));
+    }
+    args.extend(build_program_args(
+        None,
+        opts.env.as_ref(),
+        None,
+        opts.program.as_ref(),
+    )?);
+    return Ok(args);
+}
+
+/// Builds `command-prompt` flags after the caller's client flag.
+pub(crate) fn prompt_args(prompt_text: &str, opts: &PromptOptions) -> Result<Vec<String>> {
+    if !valid_string(prompt_text) {
+        return Err(Error::InvalidArgument("prompt contains NUL".to_string()));
+    }
+    // Without -b the prompt blocks the invoking client until a user answers it.
+    let mut args = vec![
+        "-b".to_string(),
+        "-p".to_string(),
+        literal_format(prompt_text),
+    ];
+    if opts.single_char {
+        args.push("-1".to_string());
+    }
+    if opts.numeric {
+        args.push("-N".to_string());
+    }
+    if let Some(default_text) = &opts.default_text {
+        if !valid_string(default_text) {
+            return Err(Error::InvalidArgument(
+                "prompt default text contains NUL".to_string(),
+            ));
+        }
+        args.push("-I".to_string());
+        args.push(literal_format(default_text));
+    }
+    if let Some(template) = &opts.template {
+        args.push("--".to_string());
+        args.push(template.clone());
+    }
+    return Ok(args);
 }

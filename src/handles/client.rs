@@ -1,14 +1,17 @@
 //! Attached client terminal handle and UI presentation operations.
 
 use crate::clients::{
-    DisplayPanesOptions, Menu, MenuOptions, PopupOptions, PromptOptions, RefreshOptions,
+    DisplayPanesOptions, Menu, MenuOptions, PopupOptions, PromptOptions, RefreshOptions, menu_args,
+    popup_args, prompt_args,
 };
-use crate::create::build_program_args;
 use crate::error::{Error, Result};
+use crate::guard::format_bytes;
 use crate::handles::inner::Handle;
 use crate::handles::{ClientName, SessionId};
+use crate::query::QueryOptions;
+use crate::records::ClientInfo;
 use crate::server::Server;
-use crate::wire::valid_string;
+use crate::wire::{literal_format, valid_string};
 
 /// An opaque handle to an attached client terminal.
 #[derive(Debug, Clone)]
@@ -20,11 +23,17 @@ pub struct Client {
 impl Client {
     /// Constructs a client handle from a client terminal identifier and server.
     pub fn from_name(server: Server, name: ClientName) -> Result<Self> {
-        let info = server.probe()?;
-        return Ok(Self {
-            handle: Handle::new(server, info.identity, name.as_str()),
-            name,
-        });
+        let clients = server.clients()?;
+        let info = clients
+            .into_iter()
+            .find(|c| return c.name == name)
+            .ok_or_else(|| return Error::NotFound(name.as_str().to_string()))?;
+        return info.handle(server);
+    }
+
+    /// Wraps an already verified handle for another object on the same daemon.
+    pub(crate) const fn from_handle(handle: Handle, name: ClientName) -> Self {
+        return Self { handle, name };
     }
 
     /// Returns the client terminal identifier (e.g. `"/dev/pts/1"`).
@@ -37,6 +46,36 @@ impl Client {
     #[must_use]
     pub fn server(&self) -> &Server {
         return self.handle.server();
+    }
+
+    /// Evaluates an explicit tmux format expression in this client's context.
+    pub fn format(&self, expr: &str) -> Result<Vec<u8>> {
+        return self.handle.format(self.name.as_str(), true, expr);
+    }
+
+    /// Evaluates multiple explicit tmux format expressions in this client's context.
+    pub fn format_multi(&self, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
+        return self.handle.format_multi(self.name.as_str(), true, exprs);
+    }
+
+    /// Queries the server for current point-in-time metadata of this client.
+    pub fn info(&self) -> Result<ClientInfo> {
+        return self.info_with(&QueryOptions::default());
+    }
+
+    /// Queries the server for metadata of this client with custom query options.
+    pub fn info_with(&self, opts: &QueryOptions) -> Result<ClientInfo> {
+        let mut opts = opts.clone();
+        let filter = format!(
+            "#{{==:#{{client_name}},{}}}",
+            format_bytes(self.name.as_str())
+        );
+        opts.filter = Some(filter);
+        let clients = self.handle.server().clients_with(&opts)?;
+        return clients
+            .into_iter()
+            .next()
+            .ok_or_else(|| return Error::NotFound(self.name.as_str().to_string()));
     }
 
     /// Detaches this client from its active session via `detach-client`.
@@ -94,44 +133,8 @@ impl Client {
 
     /// Displays an interactive menu on this client via `display-menu`.
     pub fn menu(&self, menu: &Menu, opts: MenuOptions) -> Result<()> {
-        let mut args = vec![
-            "-c".to_string(),
-            self.name.as_str().to_string(),
-            "-T".to_string(),
-            menu.title.clone(),
-        ];
-
-        if opts.mouse {
-            args.push("-M".to_string());
-        }
-        if opts.require_click {
-            args.push("-O".to_string());
-        }
-        if let Some(x) = &opts.x {
-            args.push("-x".to_string());
-            args.push(x.clone());
-        }
-        if let Some(y) = &opts.y {
-            args.push("-y".to_string());
-            args.push(y.clone());
-        }
-        if let Some(s) = &opts.style {
-            args.push("-s".to_string());
-            args.push(s.clone());
-        }
-        if let Some(bs) = &opts.border_style {
-            args.push("-S".to_string());
-            args.push(bs.clone());
-        }
-        if let Some(bl) = &opts.border_lines {
-            args.push("-b".to_string());
-            args.push(bl.clone());
-        }
-
-        for item in &menu.items {
-            item.append_args(&mut args)?;
-        }
-
+        let mut args = vec!["-c".to_string(), self.name.as_str().to_string()];
+        args.extend(menu_args(menu, &opts)?);
         self.handle.act("display-menu", &args)?;
         return Ok(());
     }
@@ -139,64 +142,7 @@ impl Client {
     /// Displays a popup window on this client via `display-popup`.
     pub fn popup(&self, opts: PopupOptions) -> Result<()> {
         let mut args = vec!["-c".to_string(), self.name.as_str().to_string()];
-        if opts.no_border {
-            args.push("-B".to_string());
-        }
-        if opts.close_current {
-            args.push("-C".to_string());
-        }
-        if opts.close_on_exit_always {
-            args.push("-EE".to_string());
-        } else if opts.close_on_exit {
-            args.push("-E".to_string());
-        }
-        if opts.any_key {
-            args.push("-k".to_string());
-        }
-        if opts.reset {
-            args.push("-N".to_string());
-        }
-        if let Some(w) = &opts.width {
-            args.push("-w".to_string());
-            args.push(w.clone());
-        }
-        if let Some(h) = &opts.height {
-            args.push("-h".to_string());
-            args.push(h.clone());
-        }
-        if let Some(x) = &opts.x {
-            args.push("-x".to_string());
-            args.push(x.clone());
-        }
-        if let Some(y) = &opts.y {
-            args.push("-y".to_string());
-            args.push(y.clone());
-        }
-        if let Some(s) = &opts.style {
-            args.push("-s".to_string());
-            args.push(s.clone());
-        }
-        if let Some(bs) = &opts.border_style {
-            args.push("-S".to_string());
-            args.push(bs.clone());
-        }
-        if let Some(bl) = &opts.border_lines {
-            args.push("-b".to_string());
-            args.push(bl.clone());
-        }
-        if let Some(t) = &opts.title {
-            args.push("-T".to_string());
-            args.push(t.clone());
-        }
-
-        let prog_args = build_program_args(
-            opts.dir.as_deref(),
-            opts.env.as_ref(),
-            None,
-            opts.program.as_ref(),
-        )?;
-        args.extend(prog_args);
-
+        args.extend(popup_args(&opts)?);
         self.handle.act("display-popup", &args)?;
         return Ok(());
     }
@@ -208,32 +154,12 @@ impl Client {
         return Ok(());
     }
 
-    /// Prompts the user on this client terminal via `command-prompt`.
+    /// Shows a prompt on this client terminal via `command-prompt -b`.
+    ///
+    /// Returns once the prompt is displayed; the template runs when the user submits it.
     pub fn prompt(&self, prompt_text: &str, opts: PromptOptions) -> Result<()> {
-        if !valid_string(prompt_text) {
-            return Err(Error::InvalidArgument("prompt contains NUL".to_string()));
-        }
-
-        let mut args = vec![
-            "-c".to_string(),
-            self.name.as_str().to_string(),
-            "-p".to_string(),
-            prompt_text.to_string(),
-        ];
-        if opts.single_char {
-            args.push("-1".to_string());
-        }
-        if opts.numeric {
-            args.push("-N".to_string());
-        }
-        if let Some(def) = &opts.default_text {
-            args.push("-I".to_string());
-            args.push(def.clone());
-        }
-        if let Some(tmpl) = &opts.template {
-            args.push(tmpl.clone());
-        }
-
+        let mut args = vec!["-t".to_string(), self.name.as_str().to_string()];
+        args.extend(prompt_args(prompt_text, &opts)?);
         self.handle.act("command-prompt", &args)?;
         return Ok(());
     }
@@ -265,8 +191,10 @@ impl Client {
             return Err(Error::InvalidArgument("message contains NUL".to_string()));
         }
 
-        self.handle
-            .act("display-message", &["-c", self.name.as_str(), text])?;
+        self.handle.act(
+            "display-message",
+            &["-c", self.name.as_str(), "--", &literal_format(text)],
+        )?;
         return Ok(());
     }
 }

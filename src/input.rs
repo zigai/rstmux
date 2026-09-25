@@ -252,7 +252,7 @@ pub enum CaptureScreen {
     CurrentScreen,
     /// Captures specifically from the alternate screen buffer (`-a` flag).
     AlternateScreen,
-    /// Captures from the pane's active copy-mode buffer.
+    /// Captures from the pane's active mode screen, such as copy mode (`-M` flag).
     ModeScreen,
 }
 
@@ -273,7 +273,7 @@ pub struct CaptureOptions {
     pub scrollback_end: bool,
     /// Joins lines that were soft-wrapped by terminal dimensions (`-J` flag).
     pub join_wrapped: bool,
-    /// Retains ANSI formatting and color escape sequences (`-e` flag).
+    /// Retains escape sequences for text attributes, colors, and OSC 8 hyperlinks (`-e` flag).
     pub include_escapes: bool,
     /// Preserves trailing spaces on each line (`-N` flag).
     pub preserve_spaces: bool,
@@ -281,13 +281,15 @@ pub struct CaptureOptions {
     pub pane_state: bool,
     /// Suppresses errors if the target pane cannot be captured (`-q` flag).
     pub quiet: bool,
-    /// Retains terminal hyperlinks in the captured output (`-T` flag).
-    pub hyperlinks: bool,
+    /// Omits trailing cells without characters (`-T` flag).
+    pub trim_empty_cells: bool,
     /// Selects which terminal screen buffer to capture.
     pub screen: CaptureScreen,
     /// Target buffer name to store captured text into (`-b` flag).
     pub buffer: Option<String>,
-    /// Maximum bytes captured below output limit.
+    /// Truncates captured output to at most this many bytes.
+    ///
+    /// Must not exceed [`crate::Limits::output_bytes`], which still bounds the capture itself.
     pub max_bytes: Option<usize>,
     /// Escapes non-printable characters as octal `\xxx` (`-C` flag).
     pub escape_non_printable: bool,
@@ -340,7 +342,7 @@ impl CaptureOptions {
         if self.quiet {
             args.push("-q".to_string());
         }
-        if self.hyperlinks {
+        if self.trim_empty_cells {
             args.push("-T".to_string());
         }
         if self.escape_non_printable {
@@ -349,7 +351,7 @@ impl CaptureOptions {
 
         match self.screen {
             CaptureScreen::AlternateScreen => args.push("-a".to_string()),
-            CaptureScreen::ModeScreen => {}
+            CaptureScreen::ModeScreen => args.push("-M".to_string()),
             CaptureScreen::CurrentScreen => {}
         }
 

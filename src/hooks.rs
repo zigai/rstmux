@@ -16,21 +16,6 @@ pub struct HookEntry {
     pub command: String,
 }
 
-/// A key binding entry returned by `list-keys`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyBinding {
-    /// Key table name (e.g. "root", "prefix", "copy-mode").
-    pub table: String,
-    /// Bound key symbol.
-    pub key: Key,
-    /// Command sequence executed when the key is pressed.
-    pub command: String,
-    /// Optional documentation note (`-N` flag).
-    pub note: Option<String>,
-    /// Whether the key can repeat without re-pressing the prefix (`-r` flag).
-    pub repeat: bool,
-}
-
 /// Scope target for tmux hooks (`set-hook` / `show-hooks`).
 #[derive(Debug, Clone)]
 pub struct HookScope {

@@ -5,7 +5,7 @@ pub mod generated;
 use crate::command::{Command, RunOptions, StartPolicy};
 use crate::error::{Error, Result};
 use crate::server::Server;
-use crate::wire::valid_string;
+use crate::wire::{parse_words, valid_string};
 
 /// Scope target for configuration options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -75,6 +75,15 @@ pub struct ListOptionOptions {
     pub hooks: bool,
 }
 
+// tmux quotes string values in listings. Hook entries hold command text with several
+// words, which stays as tmux printed it.
+fn decode_option_value(value: &str) -> String {
+    return match parse_words(value) {
+        Ok(mut words) if words.len() == 1 => words.remove(0),
+        _ => value.to_string(),
+    };
+}
+
 #[derive(Debug, Clone)]
 struct OptionTarget {
     server: Server,
@@ -132,7 +141,7 @@ impl OptionTarget {
         args.push(name.to_string());
 
         let cmd = Command::with_args("show-options", &args)?;
-        let res = self.server.run_with(
+        let res = self.server.run_typed(
             &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
@@ -212,11 +221,12 @@ impl OptionTarget {
     }
 
     fn array(&self, name: &str) -> Result<Vec<ArrayEntry>> {
-        if !valid_string(name) || name.is_empty() {
+        if !valid_string(name) || name.is_empty() || name.starts_with('-') {
             return Err(Error::InvalidArgument("invalid option name".to_string()));
         }
 
         let mut args = self.scope_args();
+        args.push("--".to_string());
         args.push(name.to_string());
 
         let cmd = Command::with_args("show-options", &args)?;
@@ -230,29 +240,28 @@ impl OptionTarget {
 
         let out = res.stdout_string()?;
         let mut entries = Vec::new();
-
-        for line in out.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
+        for line in out.lines().filter(|line| return !line.is_empty()) {
+            let (key, value) = line
+                .split_once(' ')
+                .ok_or_else(|| return Error::Protocol(format!("malformed array line: {line:?}")))?;
+            let key = key.strip_suffix('*').unwrap_or(key);
+            let index = key
+                .strip_prefix(name)
+                .and_then(|rest| return rest.strip_prefix('['))
+                .and_then(|rest| return rest.strip_suffix(']'))
+                .ok_or_else(|| {
+                    return Error::InvalidArgument(format!("not an array option: {name}"));
+                })?
+                .parse::<usize>()
+                .map_err(|_| return Error::Protocol(format!("invalid array index: {key:?}")))?;
+            let mut words = parse_words(value)?;
+            if words.len() != 1 {
+                return Err(Error::Protocol(format!("malformed array value: {value:?}")));
             }
-
-            if let Some((idx_part, val)) = trimmed.split_once(' ') {
-                if let Some(start) = idx_part.find('[') {
-                    if let Some(end) = idx_part.find(']') {
-                        if start < end {
-                            if let Some(idx_str) = idx_part.get(start.saturating_add(1)..end) {
-                                if let Ok(idx) = idx_str.parse::<usize>() {
-                                    entries.push(ArrayEntry {
-                                        index: idx,
-                                        value: val.to_string(),
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            entries.push(ArrayEntry {
+                index,
+                value: words.remove(0),
+            });
         }
 
         return Ok(entries);
@@ -296,26 +305,17 @@ impl OptionTarget {
 
         let out = res.stdout_string()?;
         let mut entries = Vec::new();
-
-        for line in out.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-
-            let (raw_k, v) = match trimmed.split_once(' ') {
-                Some((k, val)) => (k, Some(val.to_string())),
-                None => (trimmed, None),
+        for line in out.lines().filter(|line| return !line.is_empty()) {
+            let (raw_name, value) = match line.split_once(' ') {
+                Some((name, value)) => (name, Some(decode_option_value(value))),
+                None => (line, None),
             };
-
-            let (name, inherited) = raw_k.strip_suffix('*').map_or_else(
-                || return (raw_k.to_string(), false),
-                |stripped| return (stripped.to_string(), true),
-            );
-
+            let (name, inherited) = raw_name
+                .strip_suffix('*')
+                .map_or((raw_name, false), |name| return (name, true));
             entries.push(OptionEntry {
-                name,
-                value: v,
+                name: name.to_string(),
+                value,
                 inherited,
             });
         }

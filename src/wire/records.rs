@@ -1,21 +1,17 @@
 //! Netstring record encoding, decoding, and tmux format string generators.
 
-use std::io::{BufRead, Cursor};
-use std::str::{FromStr, from_utf8};
-
 use crate::error::{Error, Result};
+use std::io::{BufRead, Cursor};
+use std::path::PathBuf;
+use std::str::{FromStr, from_utf8};
 
 /// Primary record prefix used by rstmux netstrings.
 pub(crate) const RECORD_PREFIX: &str = "TRST1:";
 
-/// Legacy/compatible record prefix from gotmux.
-#[cfg(test)]
-pub(crate) const COMPAT_RECORD_PREFIX: &str = "TGO1:";
-
 const MAX_HEADER_FIELDS: usize = 1024;
 const MIN_RECORD_OVERHEAD: usize = 3;
 
-/// Parses a required typed field without substituting a default on malformed input.
+/// Parses a required typed field from a string reference.
 pub(crate) fn parse_field<T: FromStr>(value: Option<&String>, name: &str) -> Result<T> {
     let value = value.ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
     return value
@@ -32,6 +28,71 @@ pub(crate) fn parse_optional_field<T: FromStr>(
         return Ok(None);
     }
     return parse_field(value, name).map(Some);
+}
+
+/// Parses a required typed field from raw bytes without substituting a default on malformed input.
+#[cfg(test)]
+pub(crate) fn parse_bytes_field<T: FromStr>(value: Option<&[u8]>, name: &str) -> Result<T> {
+    let bytes = value.ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
+    let text =
+        from_utf8(bytes).map_err(|_| return Error::Protocol(format!("invalid utf-8 in {name}")))?;
+    return text
+        .parse()
+        .map_err(|_| return Error::Protocol(format!("invalid {name}: {text:?}")));
+}
+
+/// Parses a path field from a string reference.
+pub(crate) fn parse_path_field(value: Option<&String>, name: &str) -> Result<PathBuf> {
+    let s = value.ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
+    return Ok(PathBuf::from(s));
+}
+
+/// Parses a path field preserving arbitrary non-UTF-8 bytes losslessly on Unix.
+#[cfg(test)]
+pub(crate) fn parse_path_bytes_field(value: Option<&[u8]>, name: &str) -> Result<PathBuf> {
+    let bytes = value.ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        return Ok(PathBuf::from(OsString::from_vec(bytes.to_vec())));
+    }
+    #[cfg(not(unix))]
+    {
+        return Ok(PathBuf::from(String::from_utf8_lossy(bytes).into_owned()));
+    }
+}
+
+/// An empty optional path field represents absence.
+#[cfg(test)]
+pub(crate) fn parse_optional_path_field(
+    value: Option<&String>,
+    name: &str,
+) -> Result<Option<PathBuf>> {
+    if value.is_some_and(String::is_empty) {
+        return Ok(None);
+    }
+    return parse_path_field(value, name).map(Some);
+}
+
+/// Decodes free-form text using lossy UTF-8 so arbitrary bytes never break record parsing.
+#[cfg(test)]
+pub(crate) fn parse_lossy_string_field<S: AsRef<[u8]> + ?Sized>(value: Option<&S>) -> String {
+    return value.map_or_else(String::new, |b| {
+        return String::from_utf8_lossy(b.as_ref()).into_owned();
+    });
+}
+
+/// Decodes an optional free-form text field, returning None if empty or absent.
+#[cfg(test)]
+pub(crate) fn parse_optional_lossy_string_field<S: AsRef<[u8]> + ?Sized>(
+    value: Option<&S>,
+) -> Option<String> {
+    let s = parse_lossy_string_field(value);
+    if s.is_empty() {
+        return None;
+    }
+    return Some(s);
 }
 
 /// Generates a tmux format string that formats requested field names into a length-prefixed netstring record.
@@ -142,26 +203,16 @@ fn scan_record_header<R: BufRead>(r: &mut R, max_bytes: usize) -> Result<(usize,
         ));
     }
 
-    let mut prefix_5 = [0u8; 5];
-    r.read_exact(&mut prefix_5)
+    let mut prefix = [0u8; RECORD_PREFIX.len()];
+    r.read_exact(&mut prefix)
         .map_err(|_| return Error::Protocol("failed to read record prefix".to_string()))?;
-
-    let prefix_len: usize = if &prefix_5 == b"TGO1:" {
-        5
-    } else if &prefix_5 == b"TRST1" {
-        let mut colon = [0u8; 1];
-        r.read_exact(&mut colon)
-            .map_err(|_| return Error::Protocol("failed to read record prefix".to_string()))?;
-        if colon.first() != Some(&b':') {
-            return Err(Error::Protocol("invalid record prefix".to_string()));
-        }
-        6
-    } else {
+    if prefix != *RECORD_PREFIX.as_bytes() {
         return Err(Error::Protocol(format!(
             "invalid record prefix: {:?}",
-            from_utf8(&prefix_5).unwrap_or("<binary>")
+            from_utf8(&prefix).unwrap_or("<binary>")
         )));
-    };
+    }
+    let prefix_len = prefix.len();
 
     let (count, dec_bytes) = read_decimal(r, MAX_HEADER_FIELDS)?;
     let used = prefix_len.saturating_add(dec_bytes);
@@ -199,18 +250,18 @@ fn scan_field<R: BufRead>(r: &mut R, max_remaining: usize) -> Result<(Vec<u8>, u
     return Ok((content, used));
 }
 
-/// Reads one complete record from a buffered reader and decodes its fields.
-pub(crate) fn read_record_fields<R: BufRead>(r: &mut R, max_bytes: usize) -> Result<Vec<String>> {
+/// Reads one complete record from a buffered reader and decodes its fields as raw bytes.
+pub(crate) fn read_record_bytes_fields<R: BufRead>(
+    r: &mut R,
+    max_bytes: usize,
+) -> Result<Vec<Vec<u8>>> {
     let (count, mut used) = scan_record_header(r, max_bytes)?;
     let mut fields = Vec::with_capacity(count);
 
     for _ in 0..count {
         let (content, n) = scan_field(r, max_bytes.saturating_sub(used))?;
         used = used.saturating_add(n);
-        let s = String::from_utf8(content).map_err(|_| {
-            return Error::Protocol("record field content is not valid utf-8".to_string());
-        })?;
-        fields.push(s);
+        fields.push(content);
     }
     if used >= max_bytes {
         return Err(Error::Protocol("record exceeds byte limit".to_string()));
@@ -229,8 +280,8 @@ pub(crate) fn read_record_fields<R: BufRead>(r: &mut R, max_bytes: usize) -> Res
     return Ok(fields);
 }
 
-/// Parses all records from the provided raw byte output, verifying expected field count on each row.
-pub(crate) fn parse_records(data: &[u8], field_count: usize) -> Result<Vec<Vec<String>>> {
+/// Parses all records from the provided raw byte output as raw bytes, verifying expected field count on each row.
+pub(crate) fn parse_records_bytes(data: &[u8], field_count: usize) -> Result<Vec<Vec<Vec<u8>>>> {
     let mut out = Vec::new();
     let mut cursor = Cursor::new(data);
 
@@ -240,7 +291,7 @@ pub(crate) fn parse_records(data: &[u8], field_count: usize) -> Result<Vec<Vec<S
             break;
         }
 
-        let fields = read_record_fields(&mut cursor, remaining)?;
+        let fields = read_record_bytes_fields(&mut cursor, remaining)?;
         if fields.len() != field_count {
             return Err(Error::Protocol(format!(
                 "record field count mismatch: expected {field_count}, got {}",
@@ -252,6 +303,20 @@ pub(crate) fn parse_records(data: &[u8], field_count: usize) -> Result<Vec<Vec<S
     }
 
     return Ok(out);
+}
+
+/// Parses all records from the provided raw byte output, verifying expected field count on each row.
+pub(crate) fn parse_records(data: &[u8], field_count: usize) -> Result<Vec<Vec<String>>> {
+    let rows = parse_records_bytes(data, field_count)?;
+    return Ok(rows
+        .into_iter()
+        .map(|row| {
+            return row
+                .into_iter()
+                .map(|b| return String::from_utf8_lossy(&b).into_owned())
+                .collect();
+        })
+        .collect());
 }
 
 /// Decodes octal escape sequences (`\ooo`) in tmux control output into raw bytes.
@@ -326,8 +391,14 @@ mod tests {
 
         let wire = encode_record(&values);
         let mut cursor = Cursor::new(&wire);
-        let decoded = read_record_fields(&mut cursor, wire.len()).unwrap();
-        assert_eq!(decoded, values);
+        let decoded = read_record_bytes_fields(&mut cursor, wire.len()).unwrap();
+        assert_eq!(
+            decoded,
+            values
+                .iter()
+                .map(|s| return s.as_bytes().to_vec())
+                .collect::<Vec<_>>()
+        );
 
         let rows = parse_records(&wire, values.len()).unwrap();
         assert_eq!(rows.len(), 1);
@@ -345,23 +416,8 @@ mod tests {
     }
 
     #[test]
-    fn test_compat_record_prefix_support() {
-        let legacy = b"TGO1:2:3:foo,3:bar,\n";
-        assert!(legacy.starts_with(COMPAT_RECORD_PREFIX.as_bytes()));
-        let rows = parse_records(legacy, 2).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0], vec!["foo", "bar"]);
-
-        let mut cursor = Cursor::new(legacy);
-        let fields = read_record_fields(&mut cursor, legacy.len()).unwrap();
-        assert_eq!(fields, vec!["foo", "bar"]);
-
-        let mut mixed = encode_record(&["one", "two"]);
-        mixed.extend_from_slice(b"TGO1:2:5:three,4:four,\n");
-        let mixed_rows = parse_records(&mixed, 2).unwrap();
-        assert_eq!(mixed_rows.len(), 2);
-        assert_eq!(mixed_rows[0], vec!["one", "two"]);
-        assert_eq!(mixed_rows[1], vec!["three", "four"]);
+    fn test_foreign_record_prefix_is_rejected() {
+        assert!(parse_records(b"TGO1:2:3:foo,3:bar,\n", 2).is_err());
     }
 
     #[test]
@@ -426,7 +482,7 @@ mod tests {
         for case in &malformed_cases {
             let bytes = case.as_bytes();
             let mut cursor = Cursor::new(bytes);
-            assert!(read_record_fields(&mut cursor, bytes.len()).is_err());
+            assert!(read_record_bytes_fields(&mut cursor, bytes.len()).is_err());
         }
     }
 
@@ -434,18 +490,18 @@ mod tests {
     fn test_malicious_record_length_bounds() {
         let overflow_len = b"TRST1:1:9999999999999999999999999999999999999999999999999:\n";
         let mut cursor = Cursor::new(overflow_len);
-        assert!(read_record_fields(&mut cursor, 1024).is_err());
+        assert!(read_record_bytes_fields(&mut cursor, 1024).is_err());
 
         let u64_overflow = b"TRST1:18446744073709551616:0:,\n";
         let mut cursor2 = Cursor::new(u64_overflow);
-        assert!(read_record_fields(&mut cursor2, 1024).is_err());
+        assert!(read_record_bytes_fields(&mut cursor2, 1024).is_err());
     }
 
     #[test]
     fn test_malicious_header_field_count_limit() {
         let huge_fields = b"TRST1:1025:\n";
         let mut cursor = Cursor::new(huge_fields);
-        assert!(read_record_fields(&mut cursor, 1024).is_err());
+        assert!(read_record_bytes_fields(&mut cursor, 1024).is_err());
     }
 
     #[test]
@@ -462,7 +518,7 @@ mod tests {
 
         for case in truncated_cases {
             let mut cursor = Cursor::new(case);
-            assert!(read_record_fields(&mut cursor, 1024).is_err());
+            assert!(read_record_bytes_fields(&mut cursor, 1024).is_err());
         }
     }
 
@@ -477,7 +533,7 @@ mod tests {
 
         for case in corrupt_cases {
             let mut cursor = Cursor::new(case);
-            assert!(read_record_fields(&mut cursor, 1024).is_err());
+            assert!(read_record_bytes_fields(&mut cursor, 1024).is_err());
         }
     }
 
@@ -487,10 +543,10 @@ mod tests {
         let full_len = wire.len();
 
         let mut cursor_ok = Cursor::new(&wire);
-        assert!(read_record_fields(&mut cursor_ok, full_len).is_ok());
+        assert!(read_record_bytes_fields(&mut cursor_ok, full_len).is_ok());
 
         let mut cursor_err = Cursor::new(&wire);
-        assert!(read_record_fields(&mut cursor_err, full_len.saturating_sub(1)).is_err());
+        assert!(read_record_bytes_fields(&mut cursor_err, full_len.saturating_sub(1)).is_err());
     }
 
     #[test]
@@ -533,5 +589,43 @@ mod tests {
 
         let rows = parse_records(&wire, 3).unwrap();
         assert_eq!(rows[0], vec![emoji, cjk, accent]);
+    }
+
+    #[test]
+    fn test_non_utf8_record_parsing() {
+        let mut wire = Vec::new();
+        wire.extend_from_slice(b"TRST1:3:3:foo,4:\xe9\xf1ab,2:42,\n");
+
+        let byte_rows = parse_records_bytes(&wire, 3).unwrap();
+        assert_eq!(byte_rows.len(), 1);
+        assert_eq!(byte_rows[0][0], b"foo");
+        assert_eq!(byte_rows[0][1], b"\xe9\xf1ab");
+        assert_eq!(byte_rows[0][2], b"42");
+
+        let string_rows = parse_records(&wire, 3).unwrap();
+        assert_eq!(string_rows[0][0], "foo");
+        assert!(string_rows[0][1].contains('\u{FFFD}'));
+        assert_eq!(string_rows[0][2], "42");
+
+        let path = parse_path_bytes_field(Some(&byte_rows[0][1]), "test_path").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert_eq!(path.as_os_str().as_bytes(), b"\xe9\xf1ab");
+        }
+
+        let num: usize = parse_bytes_field(Some(&byte_rows[0][2]), "test_num").unwrap();
+        assert_eq!(num, 42);
+
+        assert!(parse_bytes_field::<usize>(Some(&byte_rows[0][1]), "invalid_utf8").is_err());
+
+        let opt_path = parse_optional_path_field(Some(&"abc".to_string()), "opt_path").unwrap();
+        assert_eq!(opt_path, Some(PathBuf::from("abc")));
+
+        let lossy = parse_lossy_string_field(Some(&b"\xe9"[..]));
+        assert_eq!(lossy, "\u{FFFD}");
+
+        let opt_lossy = parse_optional_lossy_string_field(Some(&b""[..]));
+        assert_eq!(opt_lossy, None);
     }
 }

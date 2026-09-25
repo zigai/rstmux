@@ -1,9 +1,15 @@
 //! Session window link membership operations (`WindowLink`).
 
+use crate::command::Command;
+use crate::command::CommandSequence;
 use crate::error::{Error, Result};
+use crate::guard::LinkCheck;
 use crate::handles::inner::Handle;
 use crate::handles::{Session, SessionId, Window, WindowId};
+use crate::query::QueryOptions;
+use crate::records::WindowLinkInfo;
 use crate::server::Server;
+use crate::wire::{parse_field, parse_records, record_format};
 
 /// Represents a window linked into a specific session slot index.
 ///
@@ -24,14 +30,32 @@ impl WindowLink {
         window_id: WindowId,
         index: usize,
     ) -> Result<Self> {
-        let info = server.probe()?;
-        let target = format!("{}:{index}", session_id.as_str());
-        return Ok(Self {
-            handle: Handle::new(server, info.identity, target),
+        return Ok(Self::from_handle(
+            Handle::probe(server)?,
             session_id,
             window_id,
             index,
+        ));
+    }
+
+    /// Wraps a handle on a verified daemon, adding the slot check for this link.
+    pub(crate) fn from_handle(
+        handle: Handle,
+        session_id: SessionId,
+        window_id: WindowId,
+        index: usize,
+    ) -> Self {
+        let handle = handle.with_link(LinkCheck {
+            session_id: session_id.clone(),
+            window_id: window_id.clone(),
+            index,
         });
+        return Self {
+            handle,
+            session_id,
+            window_id,
+            index,
+        };
     }
 
     /// Returns the session ID containing this link.
@@ -58,14 +82,44 @@ impl WindowLink {
         return format!("{}:{}", self.session_id.as_str(), self.index);
     }
 
+    /// Evaluates an explicit tmux format expression in this window link's context.
+    pub fn format(&self, expr: &str) -> Result<Vec<u8>> {
+        return self.handle.format(&self.target(), false, expr);
+    }
+
+    /// Evaluates multiple explicit tmux format expressions in this window link's context.
+    pub fn format_multi(&self, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
+        return self.handle.format_multi(&self.target(), false, exprs);
+    }
+
+    /// Queries the server for current point-in-time metadata of this window link slot.
+    pub fn info(&self) -> Result<WindowLinkInfo> {
+        return self.info_with(&QueryOptions::default());
+    }
+
+    /// Queries the server for metadata of this window link slot with custom query options.
+    pub fn info_with(&self, _opts: &QueryOptions) -> Result<WindowLinkInfo> {
+        let links = self.session()?.windows()?;
+        return links
+            .into_iter()
+            .find(|l| return l.index == self.index && l.window_id == self.window_id)
+            .ok_or_else(|| return Error::NotFound(self.target()));
+    }
+
     /// Returns the underlying window handle.
     pub fn window(&self) -> Result<Window> {
-        return Window::from_id(self.handle.server().clone(), self.window_id.clone());
+        return Ok(Window::from_handle(
+            self.handle.sibling(),
+            self.window_id.clone(),
+        ));
     }
 
     /// Returns the parent session handle.
     pub fn session(&self) -> Result<Session> {
-        return Session::from_id(self.handle.server().clone(), self.session_id.clone());
+        return Ok(Session::from_handle(
+            self.handle.sibling(),
+            self.session_id.clone(),
+        ));
     }
 
     /// Focuses this window link in its session via `select-window`.
@@ -95,7 +149,7 @@ impl WindowLink {
         select: bool,
     ) -> Result<Self> {
         let dst_target = dst_index.map_or_else(
-            || return dst_session.as_str().to_string(),
+            || return format!("{}:", dst_session.as_str()),
             |idx| return format!("{}:{idx}", dst_session.as_str()),
         );
 
@@ -104,26 +158,25 @@ impl WindowLink {
             self.target(),
             "-t".to_string(),
             dst_target,
-            "-P".to_string(),
-            "-F".to_string(),
-            "#{window_index}".to_string(),
         ];
         if !select {
             args.push("-d".to_string());
         }
 
-        let res = self.handle.act("move-window", &args)?;
-        let out = res.stdout_string()?;
-        let slot_idx = out.trim().parse::<usize>().map_err(|_| {
-            return Error::Protocol(format!("invalid index in move-window output: {out}"));
-        })?;
+        // move-window has no -P; report the destination slot in the same invocation.
+        let seq = CommandSequence::new(vec![
+            Command::with_args("move-window", &args)?,
+            link_query(dst_session, &self.window_id)?,
+        ]);
+        let res = self.handle.act_sequence(&seq)?;
+        let slot_idx = parse_link_index(&res.stdout, dst_index)?;
 
-        return Self::new(
-            self.handle.server().clone(),
+        return Ok(Self::from_handle(
+            self.handle.sibling(),
             dst_session.clone(),
             self.window_id.clone(),
             slot_idx,
-        );
+        ));
     }
 
     /// Swaps this window with another window slot via `swap-window`.
@@ -133,5 +186,48 @@ impl WindowLink {
             &["-s", &self.target(), "-t", &other.target()],
         )?;
         return Ok(());
+    }
+}
+
+/// Lists the slot indexes where `window_id` is linked in `session_id`.
+pub(crate) fn link_query(session_id: &SessionId, window_id: &WindowId) -> Result<Command> {
+    let filter = format!("#{{==:#{{window_id}},{}}}", window_id.as_str());
+    return Command::with_args(
+        "list-windows",
+        &[
+            "-t",
+            session_id.as_str(),
+            "-f",
+            &filter,
+            "-F",
+            &record_format(&["window_index"]),
+        ],
+    );
+}
+
+/// Selects the slot reported by [`link_query`], preferring `wanted` when given.
+///
+/// A window linked into the same session more than once is ambiguous without `wanted`.
+pub(crate) fn parse_link_index(stdout: &[u8], wanted: Option<usize>) -> Result<usize> {
+    let indexes = parse_records(stdout, 1)?
+        .into_iter()
+        .map(|row| return parse_field::<usize>(row.first(), "window_index"))
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(wanted) = wanted {
+        if indexes.contains(&wanted) {
+            return Ok(wanted);
+        }
+        return Err(Error::Inconsistent(format!(
+            "window not linked at requested index {wanted}"
+        )));
+    }
+    match indexes.as_slice() {
+        [index] => return Ok(*index),
+        [] => return Err(Error::Inconsistent("window link not found".to_string())),
+        _ => {
+            return Err(Error::AmbiguousTarget(
+                "window is linked more than once in the session".to_string(),
+            ));
+        }
     }
 }

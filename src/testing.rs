@@ -5,14 +5,13 @@ use std::fs;
 use std::ops::Deref;
 use std::path::PathBuf;
 
-use rustix::process::{Pid, Signal, kill_process};
-
 use tempfile::TempDir;
 
+use crate::command::{Command, RunOptions, StartPolicy};
 use crate::config::{Config, Limits, LogLevel, Socket, Utf8Mode};
 use crate::create::{NewSessionOptions, Program, Size};
 use crate::error::{Error, Result};
-use crate::server::{Server, ServerIdentity};
+use crate::server::Server;
 
 /// An isolated, real tmux daemon fixture with an initial session named `"fixture"`.
 ///
@@ -20,7 +19,6 @@ use crate::server::{Server, ServerIdentity};
 #[derive(Debug)]
 pub struct TmuxTestServer {
     server: Server,
-    identity: Option<ServerIdentity>,
     _dir: TempDir,
 }
 
@@ -61,8 +59,10 @@ impl TmuxTestServer {
         };
 
         let server = Server::new(config)?;
-
-        let session = server.new_session(
+        // Owning the fixture before starting tmux lets Drop stop a daemon whose
+        // initial session could not be created.
+        let fixture = Self { server, _dir: dir };
+        fixture.server.new_session(
             NewSessionOptions::default()
                 .name("fixture")
                 .program(Program::exec("/bin/sh"))
@@ -72,14 +72,7 @@ impl TmuxTestServer {
                 }),
         )?;
 
-        let identity = server.probe().map(|info| return info.identity).ok();
-        let _ = session;
-
-        return Ok(Self {
-            server,
-            identity,
-            _dir: dir,
-        });
+        return Ok(fixture);
     }
 
     /// Returns a reference to the underlying [`Server`].
@@ -98,13 +91,16 @@ impl Deref for TmuxTestServer {
 
 impl Drop for TmuxTestServer {
     fn drop(&mut self) {
-        if let Some(ident) = &self.identity {
-            if ident.pid > 0 {
-                let raw_pid = i32::try_from(ident.pid).unwrap_or(0);
-                if let Some(proc_pid) = Pid::from_raw(raw_pid) {
-                    let _ = kill_process(proc_pid, Signal::KILL);
-                }
-            }
+        // The socket lives in this fixture's private directory, so whatever daemon
+        // answers on it belongs to the fixture; no PID can be reused onto it.
+        if let Ok(command) = Command::new("kill-server") {
+            let _ = self.server.run_with(
+                &command,
+                RunOptions {
+                    start: StartPolicy::ExistingOnly,
+                    input: None,
+                },
+            );
         }
     }
 }

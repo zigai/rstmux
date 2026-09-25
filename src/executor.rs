@@ -2,12 +2,14 @@
 
 use std::collections::HashMap;
 use std::io::{Error as IoError, ErrorKind as IoErrorKind, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::PathBuf;
 use std::process::{Child, Command as StdCommand, Stdio};
 
 use parking_lot::{Condvar, Mutex};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::io::Errno;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -117,7 +119,12 @@ impl Runner {
         let start = Instant::now();
         let timeout = self.limits.command_timeout;
         let _guard = self.sem.acquire(start, timeout)?;
-        if input.is_some_and(|bytes| return bytes.len() > self.limits.input_bytes) {
+        let arg_bytes = args
+            .iter()
+            .map(String::len)
+            .fold(0_usize, usize::saturating_add);
+        let input_bytes = input.map_or(0, <[u8]>::len);
+        if arg_bytes.saturating_add(input_bytes) > self.limits.input_bytes {
             return Err(Error::InputLimit);
         }
         let mut cmd = self.prepare(args);
@@ -177,9 +184,46 @@ impl Runner {
                 }
             }
             if !progress {
-                thread::sleep(remaining.min(Duration::from_millis(2)));
+                wait_for_io(
+                    &[
+                        stdout_pipe
+                            .as_ref()
+                            .map(|pipe| return (pipe.as_fd(), PollFlags::IN)),
+                        stderr_pipe
+                            .as_ref()
+                            .map(|pipe| return (pipe.as_fd(), PollFlags::IN)),
+                        stdin
+                            .as_ref()
+                            .map(|pipe| return (pipe.as_fd(), PollFlags::OUT)),
+                    ],
+                    remaining,
+                )?;
             }
         }
+    }
+}
+
+/// Blocks until one of `fds` is ready or `timeout` elapses, instead of sleeping in a loop.
+///
+/// With no descriptors left (all pipes closed while the child has not exited yet), it
+/// sleeps briefly so the caller can poll for the exit status.
+pub(crate) fn wait_for_io(
+    fds: &[Option<(BorrowedFd<'_>, PollFlags)>],
+    timeout: Duration,
+) -> Result<()> {
+    let mut poll_fds: Vec<PollFd<'_>> = fds
+        .iter()
+        .flatten()
+        .map(|&(fd, flags)| return PollFd::from_borrowed_fd(fd, flags))
+        .collect();
+    if poll_fds.is_empty() {
+        thread::sleep(timeout.min(Duration::from_millis(2)));
+        return Ok(());
+    }
+    let timeout = Timespec::try_from(timeout).ok();
+    match poll(&mut poll_fds, timeout.as_ref()) {
+        Ok(_) | Err(Errno::INTR) => return Ok(()),
+        Err(error) => return Err(Error::Io(error.into())),
     }
 }
 
@@ -339,6 +383,17 @@ mod tests {
         };
         let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, limits);
         let res = runner.execute(&["-c".to_string(), "cat".to_string()], Some(b"12345"));
+        assert!(matches!(res, Err(Error::InputLimit)));
+    }
+
+    #[test]
+    fn test_runner_input_limit_counts_arguments() {
+        let limits = Limits {
+            input_bytes: 16,
+            ..Limits::default()
+        };
+        let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, limits);
+        let res = runner.execute(&["-c".to_string(), "x".repeat(32)], None);
         assert!(matches!(res, Err(Error::InputLimit)));
     }
 

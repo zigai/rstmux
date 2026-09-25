@@ -32,15 +32,6 @@ impl ResizeDirection {
     }
 }
 
-/// Options for swapping panes via [`crate::handles::Pane::swap_with`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct SwapPaneOptions {
-    /// Swaps with the previous pane (`-U` flag).
-    pub up: bool,
-    /// Swaps with the next pane (`-D` flag).
-    pub down: bool,
-}
-
 /// Represents a named or serialized tmux window pane layout geometry.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Layout(Cow<'static, str>);

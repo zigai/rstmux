@@ -15,6 +15,11 @@ const fn is_sequence_invalid(c: u8) -> bool {
     return matches!(c, b'{' | b'}' | b'\n');
 }
 
+// An unquoted `#` at the start of a word begins a comment running to the end of the text.
+const fn is_word_comment(c: u8, quote: u8, started: bool) -> bool {
+    return c == b'#' && quote == 0 && !started;
+}
+
 const fn toggle_quote(c: u8, quote: u8) -> (u8, bool) {
     if c == b'\'' && quote != b'"' {
         if quote == b'\'' {
@@ -42,6 +47,8 @@ const fn map_escape_char(c: u8) -> Option<u8> {
         b'f' => return Some(0x0c),
         b'v' => return Some(0x0b),
         b'a' => return Some(0x07),
+        b'e' => return Some(0x1b),
+        b's' => return Some(b' '),
         b'\n' => return None,
         _ => return Some(c),
     }
@@ -121,6 +128,10 @@ pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
             continue;
         }
 
+        if is_word_comment(c, quote, started) {
+            break;
+        }
+
         if quote == 0 && is_word_separator(c) {
             return Err(Error::InvalidArgument(
                 "unsupported or malformed tmux command text".to_string(),
@@ -171,92 +182,74 @@ pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
     return Ok(words);
 }
 
-fn is_sequence_separator(bytes: &[u8], i: usize) -> (usize, bool) {
-    if bytes.get(i) == Some(&b';') {
-        return (0, true);
-    }
-    if bytes.get(i) == Some(&b'\\') && bytes.get(i.saturating_add(1)) == Some(&b';') {
-        return (1, true);
-    }
-    return (0, false);
+fn sequence_part(bytes: &[u8], start: usize, end: usize) -> Result<&str> {
+    let part = bytes.get(start..end).ok_or_else(malformed)?;
+    return Ok(from_utf8(part)
+        .map_err(|_| return Error::InvalidArgument("invalid utf-8 sequence".to_string()))?
+        .trim());
 }
 
-/// Splits a compound tmux command string separated by semicolons into individual command strings.
+fn malformed() -> Error {
+    return Error::InvalidArgument("unsupported or malformed tmux command text".to_string());
+}
+
+/// Splits tmux command text on unquoted `;` separators into individual command strings.
+///
+/// An escaped `\;` is a literal semicolon inside an argument, matching tmux's parser.
 pub(crate) fn split_sequence(text: &str) -> Result<Vec<String>> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut start = 0;
+    let mut end = bytes.len();
     let mut quote = 0u8;
+    let mut word_started = false;
 
     let mut i = 0;
-    while i < bytes.len() {
-        let Some(&c) = bytes.get(i) else {
+    while let Some(&c) = bytes.get(i) {
+        if is_word_comment(c, quote, word_started) {
+            end = i;
             break;
-        };
+        }
 
         if quote == 0 {
             if is_sequence_invalid(c) {
-                return Err(Error::InvalidArgument(
-                    "unsupported or malformed tmux command text".to_string(),
-                ));
+                return Err(malformed());
             }
 
-            let (adv, is_sep) = is_sequence_separator(bytes, i);
-            if is_sep {
-                let part_slice = bytes.get(start..i).ok_or_else(|| {
-                    return Error::InvalidArgument(
-                        "unsupported or malformed tmux command text".to_string(),
-                    );
-                })?;
-                let part_str = from_utf8(part_slice)
-                    .map_err(|_| {
-                        return Error::InvalidArgument("invalid utf-8 sequence".to_string());
-                    })?
-                    .trim();
-
-                if part_str.is_empty() {
-                    return Err(Error::InvalidArgument(
-                        "unsupported or malformed tmux command text".to_string(),
-                    ));
+            if c == b';' {
+                let part = sequence_part(bytes, start, i)?;
+                if part.is_empty() {
+                    return Err(malformed());
                 }
-
-                out.push(part_str.to_string());
-                let next_i = i.saturating_add(adv);
-                start = next_i.saturating_add(1);
+                out.push(part.to_string());
+                start = i.saturating_add(1);
                 i = start;
+                word_started = false;
                 continue;
             }
         }
 
         if c == b'\\' && quote != b'\'' {
             if i.saturating_add(1) >= bytes.len() {
-                return Err(Error::InvalidArgument(
-                    "unsupported or malformed tmux command text".to_string(),
-                ));
+                return Err(malformed());
             }
             i = i.saturating_add(2);
+            word_started = true;
             continue;
         }
 
-        let (next_quote, _) = toggle_quote(c, quote);
-        quote = next_quote;
+        quote = toggle_quote(c, quote).0;
+        word_started = quote != 0 || !is_space(c);
         i = i.saturating_add(1);
     }
 
     if quote != 0 {
-        return Err(Error::InvalidArgument(
-            "unsupported or malformed tmux command text".to_string(),
-        ));
+        return Err(malformed());
     }
 
-    if let Some(remaining_slice) = bytes.get(start..) {
-        let remaining_str = from_utf8(remaining_slice)
-            .map_err(|_| return Error::InvalidArgument("invalid utf-8 sequence".to_string()))?
-            .trim();
-
-        if !remaining_str.is_empty() {
-            out.push(remaining_str.to_string());
-        }
+    let part = sequence_part(bytes, start, end)?;
+    if !part.is_empty() {
+        out.push(part.to_string());
     }
 
     return Ok(out);
@@ -297,9 +290,33 @@ mod tests {
     }
 
     #[test]
-    fn test_split_sequence_escaped_semicolon() {
-        let seq = split_sequence(r"new-session -d \; split-window -h").unwrap();
-        assert_eq!(seq, vec!["new-session -d", "split-window -h"]);
+    fn test_split_sequence_escaped_semicolon_is_literal() {
+        let seq = split_sequence(r"display -p a\;b").unwrap();
+        assert_eq!(seq, vec![r"display -p a\;b"]);
+        assert_eq!(parse_words(&seq[0]).unwrap(), vec!["display", "-p", "a;b"]);
+    }
+
+    #[test]
+    fn test_comments_end_command_text() {
+        let seq = split_sequence("display -p x # comment ; ignored").unwrap();
+        assert_eq!(seq, vec!["display -p x"]);
+        assert_eq!(parse_words("x # comment").unwrap(), vec!["x"]);
+        assert_eq!(parse_words("x#literal").unwrap(), vec!["x#literal"]);
+        assert_eq!(parse_words("\"#literal\"").unwrap(), vec!["#literal"]);
+    }
+
+    #[test]
+    fn test_parse_words_named_escapes() {
+        assert_eq!(parse_words(r"\e").unwrap(), vec!["\x1b"]);
+        assert_eq!(parse_words(r"\s").unwrap(), vec![" "]);
+        assert_eq!(parse_words(r"\q").unwrap(), vec!["q"]);
+    }
+
+    #[test]
+    fn test_split_sequence_rejects_malformed_text() {
+        for text in ["{display}", "x ; ; y", "x \"unterminated", "x\ny"] {
+            assert!(split_sequence(text).is_err(), "accepted {text:?}");
+        }
     }
 
     #[test]

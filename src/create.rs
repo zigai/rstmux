@@ -35,6 +35,10 @@ pub struct Size {
     pub height: usize,
 }
 
+// tmux treats a single program operand as shell text; this fixed launcher forces an
+// execvp of a zero-argument executable instead.
+const EXEC_LAUNCHER: &str = r#"exec "$@""#;
+
 /// Specifies how an initial process is launched in a session, window, or pane.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Program {
@@ -142,7 +146,7 @@ impl Program {
                     return Ok(vec![
                         "/bin/sh".to_string(),
                         "-c".to_string(),
-                        r#"exec "$@""#.to_string(),
+                        EXEC_LAUNCHER.to_string(),
                         "rstmux-exec".to_string(),
                         command.clone(),
                     ]);
@@ -177,10 +181,8 @@ pub struct NewSessionOptions {
     pub size: Option<Size>,
     /// Daemon auto-spawn start policy.
     pub start: StartPolicy,
-    /// Session group to join.
+    /// Session group to join, by exact group name or exact name of a member session.
     pub group: Option<String>,
-    /// If true and a session with the same name exists, attach to it instead of failing (`-A` flag).
-    pub attach_if_exists: bool,
 }
 
 impl NewSessionOptions {
@@ -385,6 +387,89 @@ impl RespawnOptions {
     }
 }
 
+// Exports assignments up to the `--` marker, then execs the program. Assignments always
+// contain `=`, so none can be mistaken for the marker, and no launcher variable can be
+// overwritten by a caller-chosen name.
+const ENVIRONMENT_LAUNCHER: &str =
+    r#"while [ "$1" != "--" ]; do export "$1" || exit; shift; done; shift; exec "$@""#;
+
+// Runs the script with the caller's shell after `env` applies the assignments.
+const SHELL_ENVIRONMENT_LAUNCHER: &str =
+    r#"s=$1; shift; exec env "$@" "${SHELL:-/bin/sh}" -c "$s""#;
+
+fn valid_env_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    return bytes
+        .next()
+        .is_some_and(|first| return first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|byte| return byte.is_ascii_alphanumeric() || byte == b'_');
+}
+
+fn wrap_program_env(
+    program: &Program,
+    program_argv: Vec<String>,
+    env: &HashMap<String, String>,
+) -> Result<Vec<String>> {
+    let mut assignments = Vec::with_capacity(env.len());
+    let mut sorted: Vec<_> = env.iter().collect();
+    sorted.sort_by_key(|(k, _)| return *k);
+    for (k, v) in sorted {
+        if !valid_env_name(k) || !valid_string(v) {
+            return Err(Error::InvalidArgument(format!(
+                "invalid environment variable: {k:?}"
+            )));
+        }
+        assignments.push(format!("{k}={v}"));
+    }
+
+    match program {
+        Program::Default => {
+            return Err(Error::Unsupported(
+                "Env requires explicit Exec or Shell Program".to_string(),
+            ));
+        }
+        Program::Exec { command, .. } => {
+            if command.starts_with('-') && !command.contains('/') {
+                return Err(Error::Unsupported(
+                    "environment launcher requires an explicit path for a leading-dash executable"
+                        .to_string(),
+                ));
+            }
+            // Program::argv adds its own launcher for zero-argument executables; the
+            // environment launcher already execs without shell interpretation.
+            let tail = match program_argv.as_slice() {
+                [sh, flag, launcher, _, command]
+                    if sh == "/bin/sh" && flag == "-c" && launcher == EXEC_LAUNCHER =>
+                {
+                    vec![command.clone()]
+                }
+                _ => program_argv,
+            };
+            let mut argv = vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                ENVIRONMENT_LAUNCHER.to_string(),
+                "rstmux-env".to_string(),
+            ];
+            argv.extend(assignments);
+            argv.push("--".to_string());
+            argv.extend(tail);
+            return Ok(argv);
+        }
+        Program::Shell(script) => {
+            let mut argv = vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                SHELL_ENVIRONMENT_LAUNCHER.to_string(),
+                "rstmux-env".to_string(),
+                script.clone(),
+            ];
+            argv.extend(assignments);
+            return Ok(argv);
+        }
+    }
+}
+
 /// Formats program arguments, directory, and environment into tmux command tokens.
 pub fn build_program_args(
     dir: Option<&Path>,
@@ -419,42 +504,15 @@ pub fn build_program_args(
 
     if let Some(prog) = program {
         let prog_argv = prog.argv()?;
-        if let Some(penv) = env {
-            if !penv.is_empty() {
-                if matches!(prog, Program::Default) {
-                    return Err(Error::Unsupported(
-                        "Env requires explicit Exec or Shell Program".to_string(),
-                    ));
-                }
-                // Wrapper launcher
-                let mut env_args = Vec::new();
-                let mut sorted: Vec<_> = penv.iter().collect();
-                sorted.sort_by_key(|(k, _)| return *k);
-                for (k, v) in sorted {
-                    env_args.push(format!("{k}={v}"));
-                }
-                args.push("/bin/sh".to_string());
-                args.push("-c".to_string());
-                let launcher = if matches!(prog, Program::Shell(_)) {
-                    r#"tmux_shell=${SHELL:-/bin/sh}; n=$1; shift; while [ "$n" -gt 0 ]; do export "$1" || exit; shift; n=$((n - 1)); done; exec "$tmux_shell" -c "$1""#
-                } else {
-                    r#"n=$1; shift; while [ "$n" -gt 0 ]; do export "$1" || exit; shift; n=$((n - 1)); done; exec "$@""#
-                };
-                args.push(launcher.to_string());
-                args.push("rstmux-env".to_string());
-                args.push(env_args.len().to_string());
-                args.extend(env_args);
-                args.extend(prog_argv);
-                return Ok(args);
-            }
+        if let Some(penv) = env.filter(|penv| return !penv.is_empty()) {
+            args.extend(wrap_program_env(prog, prog_argv, penv)?);
+            return Ok(args);
         }
         args.extend(prog_argv);
-    } else if let Some(penv) = env {
-        if !penv.is_empty() {
-            return Err(Error::Unsupported(
-                "Env requires explicit Exec or Shell Program".to_string(),
-            ));
-        }
+    } else if env.is_some_and(|penv| return !penv.is_empty()) {
+        return Err(Error::Unsupported(
+            "Env requires explicit Exec or Shell Program".to_string(),
+        ));
     }
 
     return Ok(args);

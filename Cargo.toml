@@ -24,16 +24,21 @@ include = [
 
 [features]
 default = []
+## Enables `rstmux::testing`, which launches isolated tmux daemons for integration tests.
+testing = ["dep:tempfile"]
 
 [dependencies]
 crossbeam-channel = "0.5.17"
 parking_lot = "0.12.5"
-rustix = { version = "1.0", features = ["fs", "process"] }
-tempfile = "3.17"
+rustix = { version = "1.0", features = ["event", "fs", "pipe", "process"] }
+tempfile = { version = "3.17", optional = true }
 thiserror = "2.0"
 
 [dev-dependencies]
 portable-pty = "0.9.0"
+# Integration tests use the fixture through the public `testing` feature.
+rstmux = { path = ".", features = ["testing"] }
+tempfile = "3.17"
 [workspace]
 resolver = "3"
 

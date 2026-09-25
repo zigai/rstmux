@@ -7,7 +7,7 @@ use crate::command::{Command, CommandResult};
 use crate::error::{Error, Result};
 use crate::handles::SessionId;
 use crate::server::Server;
-use crate::wire::valid_string;
+use crate::wire::{literal_format, valid_string};
 
 /// Options for attaching an interactive terminal client to a session via `attach-session`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -86,7 +86,7 @@ impl Server {
                 return Err(Error::InvalidArgument("dir contains NUL".to_string()));
             }
             full_args.push("-c".to_string());
-            full_args.push(path_str.to_string());
+            full_args.push(literal_format(&path_str));
         }
         if !opts.flags.is_empty() {
             full_args.push("-f".to_string());

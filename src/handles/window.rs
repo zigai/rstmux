@@ -1,13 +1,17 @@
 //! Window handle operations and layout management.
 
+use crate::command::{Command, CommandSequence};
 use crate::create::{RespawnOptions, SplitOptions, build_program_args};
 use crate::error::{Error, Result};
 use crate::handles::inner::Handle;
-use crate::handles::{Pane, PaneId, Session, SessionId, WindowId, WindowLink};
+use crate::handles::window_link::{link_query, parse_link_index};
+use crate::handles::{Pane, PaneId, SessionId, WindowId, WindowLink};
 use crate::hooks::HookScope;
 use crate::layout::Layout;
 use crate::options::WindowOptions;
-use crate::records::PaneInfo;
+use crate::query::QueryOptions;
+use crate::query::list_panes;
+use crate::records::{PaneInfo, WindowInfo};
 use crate::server::Server;
 use crate::wire::{literal_format, valid_string};
 
@@ -23,17 +27,44 @@ pub struct Window {
 impl Window {
     /// Constructs a window handle from a canonical window ID and server.
     pub fn from_id(server: Server, id: WindowId) -> Result<Self> {
-        let info = server.probe()?;
-        return Ok(Self {
-            handle: Handle::new(server, info.identity, id.as_str()),
-            id,
-        });
+        return Ok(Self::from_handle(Handle::probe(server)?, id));
+    }
+
+    /// Wraps an already verified handle for another object on the same daemon.
+    pub(crate) const fn from_handle(handle: Handle, id: WindowId) -> Self {
+        return Self { handle, id };
     }
 
     /// Returns the window's canonical identifier (e.g. `"@0"`).
     #[must_use]
     pub fn id(&self) -> &WindowId {
         return &self.id;
+    }
+
+    /// Evaluates an explicit tmux format expression in this window's context.
+    pub fn format(&self, expr: &str) -> Result<Vec<u8>> {
+        return self.handle.format(self.id.as_str(), false, expr);
+    }
+
+    /// Evaluates multiple explicit tmux format expressions in this window's context.
+    pub fn format_multi(&self, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
+        return self.handle.format_multi(self.id.as_str(), false, exprs);
+    }
+
+    /// Queries the server for current point-in-time metadata of this window.
+    pub fn info(&self) -> Result<WindowInfo> {
+        return self.info_with(&QueryOptions::default());
+    }
+
+    /// Queries the server for metadata of this window with custom query options.
+    pub fn info_with(&self, opts: &QueryOptions) -> Result<WindowInfo> {
+        let mut query_opts = opts.clone();
+        query_opts.filter = Some(format!("#{{==:#{{window_id}},{}}}", self.id.as_str()));
+        let windows = self.handle.server().windows_with(&query_opts)?;
+        return windows
+            .into_iter()
+            .next()
+            .ok_or_else(|| return Error::NotFound(self.id.as_str().to_string()));
     }
 
     /// Returns the underlying server handle.
@@ -145,7 +176,7 @@ impl Window {
         select: bool,
     ) -> Result<WindowLink> {
         let dst_target = index.map_or_else(
-            || return target_session.as_str().to_string(),
+            || return format!("{}:", target_session.as_str()),
             |idx| return format!("{}:{idx}", target_session.as_str()),
         );
 
@@ -159,32 +190,30 @@ impl Window {
             args.push("-d".to_string());
         }
 
-        self.handle.act("link-window", &args)?;
+        // link-window has no -P; report the new slot in the same invocation.
+        let seq = CommandSequence::new(vec![
+            Command::with_args("link-window", &args)?,
+            link_query(target_session, &self.id)?,
+        ]);
+        let res = self.handle.act_sequence(&seq)?;
+        let slot_idx = parse_link_index(&res.stdout, index)?;
 
-        let slot_idx = index.unwrap_or_else(|| {
-            let sess = Session::from_id(self.server().clone(), target_session.clone()).ok();
-            return sess
-                .and_then(|s| return s.windows().ok())
-                .and_then(|wins| {
-                    return wins
-                        .iter()
-                        .find(|w| return w.window_id == self.id)
-                        .map(|w| return w.index);
-                })
-                .unwrap_or(0);
-        });
-
-        return WindowLink::new(
-            self.handle.server().clone(),
+        return Ok(WindowLink::from_handle(
+            self.handle.sibling(),
             target_session.clone(),
             self.id.clone(),
             slot_idx,
-        );
+        ));
     }
 
     /// Lists all panes inside this window via `list-panes`.
     pub fn panes(&self) -> Result<Vec<PaneInfo>> {
-        return self.server().panes_in_window(&self.id);
+        let args = vec!["-t".to_string(), self.id.to_string()];
+        return list_panes(args, &[], |cmd| {
+            return self
+                .handle
+                .act_sequence(&CommandSequence::new(vec![cmd.clone()]));
+        });
     }
 
     /// Queries the currently focused pane in this window.
@@ -195,7 +224,7 @@ impl Window {
         )?;
         let pane_id_str = res.stdout_string()?.trim().to_string();
         let pane_id = PaneId::new(pane_id_str)?;
-        return Pane::from_id(self.server().clone(), pane_id);
+        return Ok(Pane::from_handle(self.handle.sibling(), pane_id));
     }
 
     /// Splits the currently active pane in this window.
@@ -207,12 +236,12 @@ impl Window {
     /// Returns an accessor for window-scoped configuration options.
     #[must_use]
     pub fn options(&self) -> WindowOptions {
-        return WindowOptions::window(self.handle.server().clone(), self.id.as_str().to_string());
+        return WindowOptions::window(self.handle.bound_server(), self.id.as_str().to_string());
     }
 
     /// Returns an accessor for window-scoped hooks.
     #[must_use]
     pub fn hooks(&self) -> HookScope {
-        return HookScope::window(self.handle.server().clone(), self.id.clone());
+        return HookScope::window(self.handle.bound_server(), self.id.clone());
     }
 }
