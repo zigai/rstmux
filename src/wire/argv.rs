@@ -1,7 +1,10 @@
 //! Argument validation, escaping, and quoting for tmux commands.
 
-use crate::error::{Error, Result};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
+use crate::error::{Error, Result};
 /// Escapes only the special trailing-semicolon rule in tmux command arguments.
 ///
 /// It is NOT shell quoting. Already-present backslashes are preserved.
@@ -21,6 +24,28 @@ pub(crate) fn escape_argv(s: &str) -> String {
 #[must_use]
 pub(crate) fn valid_string(s: &str) -> bool {
     return !s.contains('\0');
+}
+/// Checks whether a path contains embedded NUL bytes.
+#[must_use]
+pub(crate) fn path_contains_nul(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        return path.as_os_str().as_bytes().contains(&0);
+    }
+    #[cfg(not(unix))]
+    {
+        return path.to_string_lossy().contains('\0');
+    }
+}
+
+/// Validates that a path is free of NUL bytes and valid UTF-8, returning a string slice.
+pub(crate) fn path_to_str<'path>(path: &'path Path, field: &'static str) -> Result<&'path str> {
+    if path_contains_nul(path) {
+        return Err(Error::InvalidArgument(format!("{field} contains NUL")));
+    }
+    return path
+        .to_str()
+        .ok_or_else(|| return Error::InvalidArgument(format!("{field} is not valid UTF-8")));
 }
 
 /// Checks whether a command name consists of valid tmux command characters.

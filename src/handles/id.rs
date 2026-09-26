@@ -3,272 +3,121 @@ use std::fmt;
 use std::str::FromStr;
 
 fn is_valid_id(s: &str, prefix: char) -> bool {
-    if s.len() < 2 {
-        return false;
-    }
-
-    let mut chars = s.chars();
-    if chars.next() != Some(prefix) {
-        return false;
-    }
-
-    let Some(rest) = s.get(1..) else {
+    let Some(rest) = s.strip_prefix(prefix) else {
         return false;
     };
-
+    if rest.is_empty() {
+        return false;
+    }
     // No leading zeroes unless the ID is exactly "0" after the prefix
     if rest.len() > 1 && rest.starts_with('0') {
         return false;
     }
-
     return rest.chars().all(|c| return c.is_ascii_digit()) && rest.parse::<u32>().is_ok();
 }
 
-/// A canonical tmux session identifier prefixed with `$` (e.g. `"$0"`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SessionId(String);
+fn is_valid_client_name(s: &str) -> bool {
+    return !s.is_empty() && !s.contains(['\0', '\r', '\n']);
+}
 
-impl SessionId {
-    /// Validates and constructs a [`SessionId`].
-    pub fn new(id: impl Into<String>) -> Result<Self> {
-        let s = id.into();
-        if is_valid_id(&s, '$') {
-            return Ok(Self(s));
-        } else {
-            return Err(Error::InvalidArgument(format!("invalid session ID: {s:?}")));
+macro_rules! impl_id_type {
+    (
+        $(#[$meta:meta])*
+        $name:ident, $validator:expr, $err_desc:literal
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(String);
+
+        impl $name {
+            /// Validates and constructs an instance.
+            pub fn new(id: impl Into<String>) -> Result<Self> {
+                let s = id.into();
+                if Self::is_valid(&s) {
+                    return Ok(Self(s));
+                } else {
+                    return Err(Error::InvalidArgument(format!(
+                        concat!("invalid ", $err_desc, ": {:?}"),
+                        s
+                    )));
+                }
+            }
+
+            /// Checks if a string represents a syntactically valid identifier.
+            #[must_use]
+            pub fn is_valid(s: &str) -> bool {
+                return ($validator)(s);
+            }
+
+            /// Returns the raw ID string slice.
+            #[must_use]
+            pub fn as_str(&self) -> &str {
+                return &self.0;
+            }
         }
-    }
 
-    /// Checks if a string represents a syntactically valid session ID.
-    #[must_use]
-    pub fn is_valid(s: &str) -> bool {
-        return is_valid_id(s, '$');
-    }
-
-    /// Returns the raw ID string slice.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        return &self.0;
-    }
-}
-
-impl AsRef<str> for SessionId {
-    fn as_ref(&self) -> &str {
-        return self.as_str();
-    }
-}
-
-impl FromStr for SessionId {
-    type Err = Error;
-    fn from_str(s: &str) -> Result<Self> {
-        return Self::new(s);
-    }
-}
-
-impl TryFrom<String> for SessionId {
-    type Error = Error;
-    fn try_from(s: String) -> Result<Self> {
-        return Self::new(s);
-    }
-}
-
-impl TryFrom<&str> for SessionId {
-    type Error = Error;
-    fn try_from(s: &str) -> Result<Self> {
-        return Self::new(s);
-    }
-}
-
-impl fmt::Display for SessionId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        return write!(f, "{}", self.0);
-    }
-}
-
-/// A canonical tmux window identifier prefixed with `@` (e.g. `"@0"`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct WindowId(String);
-
-impl WindowId {
-    /// Validates and constructs a [`WindowId`].
-    pub fn new(id: impl Into<String>) -> Result<Self> {
-        let s = id.into();
-        if is_valid_id(&s, '@') {
-            return Ok(Self(s));
-        } else {
-            return Err(Error::InvalidArgument(format!("invalid window ID: {s:?}")));
+        impl AsRef<str> for $name {
+            fn as_ref(&self) -> &str {
+                return self.as_str();
+            }
         }
-    }
 
-    /// Checks if a string represents a syntactically valid window ID.
-    #[must_use]
-    pub fn is_valid(s: &str) -> bool {
-        return is_valid_id(s, '@');
-    }
-
-    /// Returns the raw ID string slice.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        return &self.0;
-    }
-}
-
-impl AsRef<str> for WindowId {
-    fn as_ref(&self) -> &str {
-        return self.as_str();
-    }
-}
-
-impl FromStr for WindowId {
-    type Err = Error;
-    fn from_str(s: &str) -> Result<Self> {
-        return Self::new(s);
-    }
-}
-
-impl TryFrom<String> for WindowId {
-    type Error = Error;
-    fn try_from(s: String) -> Result<Self> {
-        return Self::new(s);
-    }
-}
-
-impl TryFrom<&str> for WindowId {
-    type Error = Error;
-    fn try_from(s: &str) -> Result<Self> {
-        return Self::new(s);
-    }
-}
-
-impl fmt::Display for WindowId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        return write!(f, "{}", self.0);
-    }
-}
-
-/// A canonical tmux pane identifier prefixed with `%` (e.g. `"%0"`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PaneId(String);
-
-impl PaneId {
-    /// Validates and constructs a [`PaneId`].
-    pub fn new(id: impl Into<String>) -> Result<Self> {
-        let s = id.into();
-        if is_valid_id(&s, '%') {
-            return Ok(Self(s));
-        } else {
-            return Err(Error::InvalidArgument(format!("invalid pane ID: {s:?}")));
+        impl FromStr for $name {
+            type Err = Error;
+            fn from_str(s: &str) -> Result<Self> {
+                return Self::new(s);
+            }
         }
-    }
 
-    /// Checks if a string represents a syntactically valid pane ID.
-    #[must_use]
-    pub fn is_valid(s: &str) -> bool {
-        return is_valid_id(s, '%');
-    }
-
-    /// Returns the raw ID string slice.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        return &self.0;
-    }
-}
-
-impl AsRef<str> for PaneId {
-    fn as_ref(&self) -> &str {
-        return self.as_str();
-    }
-}
-
-impl FromStr for PaneId {
-    type Err = Error;
-    fn from_str(s: &str) -> Result<Self> {
-        return Self::new(s);
-    }
-}
-
-impl TryFrom<String> for PaneId {
-    type Error = Error;
-    fn try_from(s: String) -> Result<Self> {
-        return Self::new(s);
-    }
-}
-
-impl TryFrom<&str> for PaneId {
-    type Error = Error;
-    fn try_from(s: &str) -> Result<Self> {
-        return Self::new(s);
-    }
-}
-
-impl fmt::Display for PaneId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        return write!(f, "{}", self.0);
-    }
-}
-
-/// Identifies an attached client terminal (e.g. `"/dev/pts/1"`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ClientName(String);
-
-impl ClientName {
-    /// Validates and constructs a [`ClientName`].
-    pub fn new(name: impl Into<String>) -> Result<Self> {
-        let s = name.into();
-        if Self::is_valid(&s) {
-            return Ok(Self(s));
-        } else {
-            return Err(Error::InvalidArgument(format!(
-                "invalid client name: {s:?}"
-            )));
+        impl TryFrom<String> for $name {
+            type Error = Error;
+            fn try_from(s: String) -> Result<Self> {
+                return Self::new(s);
+            }
         }
-    }
 
-    /// Checks if a string represents a syntactically valid client terminal name.
-    #[must_use]
-    pub fn is_valid(s: &str) -> bool {
-        return !s.is_empty() && !s.contains(['\0', '\r', '\n']);
-    }
+        impl TryFrom<&str> for $name {
+            type Error = Error;
+            fn try_from(s: &str) -> Result<Self> {
+                return Self::new(s);
+            }
+        }
 
-    /// Returns the raw client name string slice.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        return &self.0;
-    }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                return write!(f, "{}", self.0);
+            }
+        }
+    };
 }
 
-impl AsRef<str> for ClientName {
-    fn as_ref(&self) -> &str {
-        return self.as_str();
-    }
-}
+impl_id_type!(
+    /// A canonical tmux session identifier prefixed with `$` (e.g. `"$0"`).
+    SessionId,
+    |s| return is_valid_id(s, '$'),
+    "session ID"
+);
 
-impl FromStr for ClientName {
-    type Err = Error;
-    fn from_str(s: &str) -> Result<Self> {
-        return Self::new(s);
-    }
-}
+impl_id_type!(
+    /// A canonical tmux window identifier prefixed with `@` (e.g. `"@0"`).
+    WindowId,
+    |s| return is_valid_id(s, '@'),
+    "window ID"
+);
 
-impl TryFrom<String> for ClientName {
-    type Error = Error;
-    fn try_from(s: String) -> Result<Self> {
-        return Self::new(s);
-    }
-}
+impl_id_type!(
+    /// A canonical tmux pane identifier prefixed with `%` (e.g. `"%0"`).
+    PaneId,
+    |s| return is_valid_id(s, '%'),
+    "pane ID"
+);
 
-impl TryFrom<&str> for ClientName {
-    type Error = Error;
-    fn try_from(s: &str) -> Result<Self> {
-        return Self::new(s);
-    }
-}
-
-impl fmt::Display for ClientName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        return write!(f, "{}", self.0);
-    }
-}
+impl_id_type!(
+    /// Identifies an attached client terminal (e.g. `"/dev/pts/1"`).
+    ClientName,
+    is_valid_client_name,
+    "client name"
+);
 
 #[cfg(test)]
 mod tests {

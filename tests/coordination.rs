@@ -5,7 +5,7 @@ use std::thread;
 use std::time::Duration;
 
 use rstmux::command::Command;
-use rstmux::coordination::SourceOptions;
+use rstmux::coordination::{ShellMode, SourceOptions};
 use rstmux::testing::TmuxTestServer;
 use tempfile::NamedTempFile;
 
@@ -85,7 +85,7 @@ fn test_run_shell() {
     let server = TmuxTestServer::new().unwrap();
 
     let res = server
-        .run_shell("echo 'shell execution test'", false)
+        .run_shell("echo 'shell execution test'", ShellMode::Foreground)
         .unwrap();
     assert_eq!(res.exit_code, Some(0));
     assert!(

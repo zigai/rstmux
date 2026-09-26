@@ -1,11 +1,12 @@
 //! Configuration and endpoint settings for tmux execution.
 
+use std::collections::HashMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::error::{Error, Result};
-use crate::wire::valid_string;
+use crate::wire::{path_contains_nul, valid_string};
 
 /// Default command deadline (5 seconds).
 pub const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -96,6 +97,24 @@ impl Socket {
         return Self::Path(path.into());
     }
 }
+impl From<PathBuf> for Socket {
+    fn from(path: PathBuf) -> Self {
+        return Self::Path(path);
+    }
+}
+
+impl From<&Path> for Socket {
+    fn from(path: &Path) -> Self {
+        return Self::Path(path.to_path_buf());
+    }
+}
+
+impl From<&PathBuf> for Socket {
+    fn from(path: &PathBuf) -> Self {
+        return Self::Path(path.clone());
+    }
+}
+
 
 /// Records the exact socket selection parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,7 +151,7 @@ pub struct Config {
     /// Alternate configuration file (`-f` flag).
     pub config_file: Option<PathBuf>,
     /// Process environment for tmux subprocesses.
-    pub env: Option<Vec<String>>,
+    pub env: Option<HashMap<String, String>>,
     /// Working directory for subprocess execution.
     pub dir: Option<PathBuf>,
     /// Resource limits.
@@ -243,6 +262,26 @@ impl Config {
         self.terminal_features = features;
         return self;
     }
+    /// Sets the executable binary path.
+    #[must_use]
+    pub fn binary(mut self, binary: impl Into<PathBuf>) -> Self {
+        self.binary = binary.into();
+        return self;
+    }
+
+    /// Sets the process environment map for tmux subprocesses.
+    #[must_use]
+    pub fn env(mut self, env: HashMap<String, String>) -> Self {
+        self.env = Some(env);
+        return self;
+    }
+
+    /// Sets whether tmux behaves as a login shell (`-l` flag).
+    #[must_use]
+    pub const fn login_shell(mut self, login_shell: bool) -> Self {
+        self.login_shell = login_shell;
+        return self;
+    }
 
     /// Validates the configuration values.
     pub fn validate(&self) -> Result<()> {
@@ -259,20 +298,32 @@ impl Config {
                     )));
                 }
             }
-            Some(Socket::Path(path)) if !valid_string(&path.to_string_lossy()) => {
-                return Err(Error::InvalidArgument(
-                    "socket path contains NUL byte".to_string(),
-                ));
+            Some(Socket::Path(path)) => {
+                if path_contains_nul(path) {
+                    return Err(Error::InvalidArgument(
+                        "socket path contains NUL byte".to_string(),
+                    ));
+                }
+                if path.to_str().is_none() {
+                    return Err(Error::InvalidArgument(
+                        "socket path is not valid UTF-8".to_string(),
+                    ));
+                }
             }
-            Some(Socket::Path(_)) | None => {}
+            None => {}
         }
 
-        if let Some(file) = &self.config_file
-            && !valid_string(&file.to_string_lossy())
-        {
-            return Err(Error::InvalidArgument(
-                "config file contains NUL byte".to_string(),
-            ));
+        if let Some(file) = &self.config_file {
+            if path_contains_nul(file) {
+                return Err(Error::InvalidArgument(
+                    "config file contains NUL byte".to_string(),
+                ));
+            }
+            if file.to_str().is_none() {
+                return Err(Error::InvalidArgument(
+                    "config file is not valid UTF-8".to_string(),
+                ));
+            }
         }
 
         for feat in &self.terminal_features {

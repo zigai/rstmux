@@ -1,9 +1,10 @@
 //! Process configuration, deadlines, and operational error propagation.
 
+use std::collections::HashMap;
 use std::fs::{Permissions, set_permissions, write};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -51,7 +52,7 @@ fn scripted_server(script: &str, limits: Limits) -> Result<(TempDir, Server)> {
     wait_until_executable(&binary)?;
     let server = Server::new(Config {
         binary,
-        env: Some(vec!["RSTMUX_PROCESS_TEST=preserved".to_string()]),
+        env: Some(HashMap::from([("RSTMUX_PROCESS_TEST".to_string(), "preserved".to_string())])),
         dir: Some(directory.path().to_path_buf()),
         limits,
         ..Config::default()
@@ -69,7 +70,7 @@ fn all_process_paths_preserve_configuration_after_binding() {
     let bound = server.with_bound_identity(ServerIdentity {
         pid: 1,
         start_time: 1,
-        socket_path: "unused-test-socket".to_string(),
+        socket_path: PathBuf::from("unused-test-socket"),
         version: "test".to_string(),
     });
     let command = Command::new("display-message").unwrap();
@@ -163,7 +164,7 @@ fn auxiliary_process_paths_obey_command_timeout() {
         server.version().map(|_| ()),
         server.usage().map(|_| ()),
     ] {
-        assert!(matches!(result, Err(Error::Io(error)) if error.kind() == ErrorKind::TimedOut));
+        assert!(matches!(result, Err(Error::Timeout)));
     }
     assert!(start.elapsed() < Duration::from_secs(1));
 }

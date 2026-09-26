@@ -1,8 +1,9 @@
 //! Scoped tmux configuration options (`ServerOptions`, `SessionOptions`, `WindowOptions`, `PaneOptions`).
 
-pub mod generated;
+mod accessors;
 
-use crate::command::{Command, RunOptions, StartPolicy};
+use crate::command::{Command, RunOptions};
+use crate::config::StartPolicy;
 use crate::error::{Error, Result};
 use crate::server::Server;
 use crate::wire::{parse_words, valid_string};

@@ -1,7 +1,7 @@
 //! Subprocess execution runner with concurrency throttling, timeouts, and byte limits.
 
 use std::collections::HashMap;
-use std::io::{Error as IoError, ErrorKind as IoErrorKind, Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::PathBuf;
 use std::process::{Child, Command as StdCommand, Stdio};
@@ -135,7 +135,7 @@ impl Runner {
         });
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(Error::Io)?;
+        let mut child = cmd.spawn()?;
         let result = self.collect_output(&mut child, input.unwrap_or(&[]), start);
         // All pipes are closed before terminating/reaping the child on failure.
         if result.is_err() {
@@ -177,7 +177,7 @@ impl Runner {
             if stdout_pipe.is_none()
                 && stderr_pipe.is_none()
                 && stdin.is_none()
-                && let Some(status) = child.try_wait().map_err(Error::Io)?
+                && let Some(status) = child.try_wait()?
             {
                 return Ok(CommandResult {
                     stdout,
@@ -230,10 +230,7 @@ pub(crate) fn wait_for_io(
 }
 
 pub(crate) fn timed_out() -> Error {
-    return Error::Io(IoError::new(
-        IoErrorKind::TimedOut,
-        "tmux command timed out",
-    ));
+    return Error::Timeout;
 }
 
 pub(crate) fn set_nonblocking(pipe: &impl AsFd) -> Result<()> {
@@ -261,15 +258,13 @@ pub(crate) fn read_pipe(
             if output.len().saturating_add(count) > limit {
                 return Err(Error::OutputLimit);
             }
-            if let Some(bytes) = buffer.get(..count) {
-                output.extend_from_slice(bytes);
-            }
+            output.extend_from_slice(&buffer[..count]);
             return Ok(true);
         }
         Err(error)
             if matches!(
                 error.kind(),
-                IoErrorKind::WouldBlock | IoErrorKind::Interrupted
+                ErrorKind::WouldBlock | ErrorKind::Interrupted
             ) =>
         {
             return Ok(false);
@@ -289,13 +284,11 @@ pub(crate) fn write_pipe(
     let Some(writer) = pipe else {
         return Ok(false);
     };
-    let remaining = input
-        .get(*written..)
-        .ok_or_else(|| return Error::Protocol("invalid input offset".to_string()))?;
+    let remaining = &input[*written..];
     match writer.write(remaining) {
         Ok(0) => {
-            return Err(Error::Io(IoError::new(
-                IoErrorKind::WriteZero,
+            return Err(Error::Io(std::io::Error::new(
+                ErrorKind::WriteZero,
                 "tmux stdin closed",
             )));
         }
@@ -306,7 +299,7 @@ pub(crate) fn write_pipe(
         Err(error)
             if matches!(
                 error.kind(),
-                IoErrorKind::WouldBlock | IoErrorKind::Interrupted
+                ErrorKind::WouldBlock | ErrorKind::Interrupted
             ) =>
         {
             return Ok(false);
@@ -316,10 +309,10 @@ pub(crate) fn write_pipe(
 }
 
 pub(crate) fn terminate(child: &mut Child) -> Result<()> {
-    if child.try_wait().map_err(Error::Io)?.is_none() {
-        child.kill().map_err(Error::Io)?;
+    if child.try_wait()?.is_none() {
+        child.kill()?;
     }
-    child.wait().map_err(Error::Io)?;
+    child.wait()?;
     return Ok(());
 }
 
@@ -411,7 +404,7 @@ mod tests {
         for input in [None, Some(input.as_slice())] {
             let start = Instant::now();
             let res = runner.execute(&["-c".to_string(), "exec sleep 2".to_string()], input);
-            assert!(matches!(res, Err(Error::Io(error)) if error.kind() == IoErrorKind::TimedOut));
+            assert!(matches!(res, Err(Error::Timeout)));
             assert!(start.elapsed() < Duration::from_secs(1));
         }
     }
@@ -424,7 +417,7 @@ mod tests {
             &["-c".to_string(), "exec 0<&-; exec sleep 2".to_string()],
             Some(&input),
         );
-        assert!(matches!(result, Err(Error::Io(error)) if error.kind() == IoErrorKind::BrokenPipe));
+        assert!(matches!(result, Err(Error::Io(error)) if error.kind() == ErrorKind::BrokenPipe));
     }
 
     #[test]
@@ -438,7 +431,7 @@ mod tests {
         let start = Instant::now();
         let _permit = runner.sem.acquire(start, limits.command_timeout).unwrap();
         let result = runner.execute(&["-c".to_string(), "printf unexpected".to_string()], None);
-        assert!(matches!(result, Err(Error::Io(error)) if error.kind() == IoErrorKind::TimedOut));
+        assert!(matches!(result, Err(Error::Timeout)));
         assert!(start.elapsed() < Duration::from_secs(1));
     }
 

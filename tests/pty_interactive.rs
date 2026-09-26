@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use rstmux::clients::{Menu, MenuItem, MenuOptions};
 use rstmux::input::Key;
+use rstmux::config::StartPolicy;
 use rstmux::testing::TmuxTestServer;
 
 #[test]
@@ -34,7 +35,7 @@ fn test_interactive_pty_terminal_and_menu() {
     if let Ok(p) = env::var("PATH") {
         cmd.env("PATH", p);
     }
-    let base_args = server.base_args(false);
+    let base_args = server.base_args(StartPolicy::ExistingOnly);
     for a in base_args {
         cmd.arg(a);
     }

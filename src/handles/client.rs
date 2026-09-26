@@ -4,7 +4,7 @@ use crate::clients::{
     DisplayPanesOptions, Menu, MenuOptions, PopupOptions, PromptOptions, RefreshOptions, menu_args,
     popup_args, prompt_args,
 };
-use crate::error::{Error, Result};
+use crate::error::{Error, ObjectKind, Result};
 use crate::guard::format_bytes;
 use crate::handles::inner::Handle;
 use crate::handles::{ClientName, SessionId};
@@ -50,12 +50,12 @@ impl Client {
 
     /// Evaluates an explicit tmux format expression in this client's context.
     pub fn format(&self, expr: &str) -> Result<Vec<u8>> {
-        return self.handle.format(self.name.as_str(), true, expr);
+        return self.handle.format(self.name.as_str(), ObjectKind::Client, expr);
     }
 
     /// Evaluates multiple explicit tmux format expressions in this client's context.
     pub fn format_multi(&self, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
-        return self.handle.format_multi(self.name.as_str(), true, exprs);
+        return self.handle.format_multi(self.name.as_str(), ObjectKind::Client, exprs);
     }
 
     /// Queries the server for current point-in-time metadata of this client.

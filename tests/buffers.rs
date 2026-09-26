@@ -110,3 +110,17 @@ fn test_paste_buffer_into_pane() {
         "expected pasted-content in output: {output}"
     );
 }
+#[cfg(unix)]
+#[test]
+fn test_buffer_file_non_utf8_path_rejected() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    let server = TmuxTestServer::new().unwrap();
+    let invalid_path = Path::new(OsStr::from_bytes(b"/tmp/\xff"));
+    let res = server.load_buffer_file(invalid_path, Some("test"));
+    assert!(res.is_err());
+    let err_msg = res.unwrap_err().to_string();
+    assert!(err_msg.contains("not valid UTF-8"));
+}

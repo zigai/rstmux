@@ -59,7 +59,7 @@ pub struct ServerIdentity {
     /// Server daemon start time in epoch seconds.
     pub start_time: i64,
     /// Canonical socket path reported by tmux.
-    pub socket_path: String,
+    pub socket_path: PathBuf,
     /// Tmux server version string.
     pub version: String,
 }
@@ -93,7 +93,7 @@ pub struct Server {
 
 impl fmt::Display for Server {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        return write!(f, "tmux.Server({})", self.inner.endpoint);
+        return write!(f, "Server({})", self.inner.endpoint);
     }
 }
 
@@ -104,20 +104,11 @@ impl Server {
     pub fn new(config: Config) -> Result<Self> {
         config.validate()?;
 
-        let mut env_map = None;
-        if let Some(env_list) = &config.env {
-            let mut map = HashMap::new();
-            for item in env_list {
-                if let Some((k, v)) = item.split_once('=') {
-                    map.insert(k.to_string(), v.to_string());
-                }
-            }
-            env_map = Some(map);
-        }
+        let env_map = config.env.clone();
 
         let dir = match &config.dir {
             Some(d) => {
-                let abs = canonicalize(d).map_err(Error::Io)?;
+                let abs = canonicalize(d)?;
                 if !abs.is_dir() {
                     return Err(Error::InvalidArgument(format!(
                         "dir is not a directory: {d:?}"
@@ -195,7 +186,7 @@ impl Server {
 
     /// Returns the base command-line flags prepended to all tmux invocations.
     #[must_use]
-    pub fn base_args(&self, allow_start: bool) -> Vec<String> {
+    pub fn base_args(&self, policy: StartPolicy) -> Vec<String> {
         let mut args = Vec::new();
 
         if self.inner.config.utf8 != Utf8Mode::Omit {
@@ -221,14 +212,14 @@ impl Server {
             args.push(self.inner.config.terminal_features.join(","));
         }
 
-        if !allow_start || self.inner.bound.is_some() {
+        if policy == StartPolicy::ExistingOnly || self.inner.bound.is_some() {
             args.push("-N".to_string());
         }
 
         match &self.inner.endpoint.socket {
             Some(Socket::Path(path)) => {
                 args.push("-S".to_string());
-                args.push(path.to_string_lossy().to_string());
+                args.push(path.to_str().unwrap_or("").to_string());
             }
             Some(Socket::Name(name)) => {
                 args.push("-L".to_string());
@@ -239,7 +230,7 @@ impl Server {
 
         if let Some(file) = &self.inner.config.config_file {
             args.push("-f".to_string());
-            args.push(file.to_string_lossy().to_string());
+            args.push(file.to_str().unwrap_or("").to_string());
         }
 
         return args;
@@ -256,8 +247,7 @@ impl Server {
     ///
     /// A nonzero exit status is returned in [`CommandResult::exit_code`], not as an error.
     pub fn run_with(&self, cmd: &Command, opts: RunOptions) -> Result<CommandResult> {
-        let allow_start = opts.start == StartPolicy::AllowStart;
-        let mut full_args = self.base_args(allow_start);
+        let mut full_args = self.base_args(opts.start);
         full_args.extend(cmd.wire_args());
 
         return self.inner.runner.execute(&full_args, opts.input.as_deref());
@@ -279,7 +269,7 @@ impl Server {
         };
         let guarded = guard::wrap(&CommandSequence::new(vec![cmd.clone()]), bound, None, None)?;
         let mut result = self.run_with(&guarded, opts)?;
-        guard::unwrap(&mut result, false, false)?;
+        guard::unwrap(&mut result, guard::GuardScope::Server)?;
         return Ok(result);
     }
 
@@ -294,8 +284,7 @@ impl Server {
         seq: &CommandSequence,
         opts: RunOptions,
     ) -> Result<CommandResult> {
-        let allow_start = opts.start == StartPolicy::AllowStart;
-        let mut full_args = self.base_args(allow_start);
+        let mut full_args = self.base_args(opts.start);
         full_args.extend(seq.to_wire_args());
 
         return self.inner.runner.execute(&full_args, opts.input.as_deref());
@@ -337,9 +326,9 @@ impl Server {
             return Err(Error::Protocol("malformed identity record".to_string()));
         };
         let identity = ServerIdentity {
-            pid: parse_field(Some(pid), "pid")?,
-            start_time: parse_field(Some(start_time), "start_time")?,
-            socket_path: socket_path.clone(),
+            pid: parse_field(Some(pid.as_str()), "pid")?,
+            start_time: parse_field(Some(start_time.as_str()), "start_time")?,
+            socket_path: PathBuf::from(socket_path),
             version: version.clone(),
         };
         if self
@@ -413,8 +402,8 @@ fn send_signal(pid: u32, sig: Signal) -> Result<()> {
 }
 
 fn resolve_binary(binary: &Path) -> Result<PathBuf> {
-    let name = binary.to_string_lossy();
-    if name.contains('/') {
+    let has_separator = binary.components().count() > 1;
+    if has_separator {
         if binary.is_file() {
             return Ok(binary.to_path_buf());
         }
@@ -424,7 +413,7 @@ fn resolve_binary(binary: &Path) -> Result<PathBuf> {
         )));
     }
 
-    if let Ok(path_var) = env::var("PATH") {
+    if let Some(path_var) = env::var_os("PATH") {
         for dir in env::split_paths(&path_var) {
             let candidate = dir.join(binary);
             if candidate.is_file() {

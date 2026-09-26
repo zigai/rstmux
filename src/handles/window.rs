@@ -2,7 +2,7 @@
 
 use crate::command::{Command, CommandSequence};
 use crate::create::{RespawnOptions, SplitOptions, build_program_args};
-use crate::error::{Error, Result};
+use crate::error::{Error, ObjectKind, Result};
 use crate::handles::inner::Handle;
 use crate::handles::window_link::{link_query, parse_link_index};
 use crate::handles::{Pane, PaneId, SessionId, WindowId, WindowLink};
@@ -43,12 +43,12 @@ impl Window {
 
     /// Evaluates an explicit tmux format expression in this window's context.
     pub fn format(&self, expr: &str) -> Result<Vec<u8>> {
-        return self.handle.format(self.id.as_str(), false, expr);
+        return self.handle.format(self.id.as_str(), ObjectKind::Window, expr);
     }
 
     /// Evaluates multiple explicit tmux format expressions in this window's context.
     pub fn format_multi(&self, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
-        return self.handle.format_multi(self.id.as_str(), false, exprs);
+        return self.handle.format_multi(self.id.as_str(), ObjectKind::Window, exprs);
     }
 
     /// Queries the server for current point-in-time metadata of this window.

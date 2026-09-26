@@ -1,7 +1,8 @@
 //! Internal handle representation with daemon provenance verification.
 
-use crate::command::{Command, CommandResult, CommandSequence, RunOptions, StartPolicy};
-use crate::error::{Effect, Error, Outcome, Result};
+use crate::command::{Command, CommandResult, CommandSequence, RunOptions};
+use crate::config::StartPolicy;
+use crate::error::{Effect, Error, ObjectKind, Outcome, Result};
 use crate::guard::{self, ClientCheck, LinkCheck, format_bytes};
 use crate::server::{Server, ServerIdentity};
 use crate::wire::{expressions_format, parse_records, valid_string};
@@ -95,7 +96,7 @@ impl Handle {
             .bound_identity()
             .is_some_and(|bound| return bound != &self.origin)
         {
-            return Err(Error::ServerChanged.into_operation(&name, Outcome::not_sent()));
+            return Err(Error::ServerChanged.into_operation(&name, Outcome::new(Effect::NotSent)));
         }
 
         let guarded = guard::wrap(seq, &self.origin, self.link.as_ref(), self.client.as_ref())?;
@@ -110,16 +111,23 @@ impl Handle {
             Err(err) => {
                 let outcome = match &err {
                     Error::InvalidArgument(_) | Error::InputLimit | Error::NoServer => {
-                        Outcome::not_sent()
+                        Outcome::new(Effect::NotSent)
                     }
-                    _ => Outcome::unknown(),
+                    _ => Outcome::new(Effect::Unknown),
                 };
                 return Err(err.into_operation(&name, outcome));
             }
         };
 
-        if let Err(err) = guard::unwrap(&mut res, self.link.is_some(), self.client.is_some()) {
-            return Err(err.into_operation(&name, Outcome::not_sent()));
+        let scope = if self.link.is_some() {
+            guard::GuardScope::Link
+        } else if self.client.is_some() {
+            guard::GuardScope::Client
+        } else {
+            guard::GuardScope::Server
+        };
+        if let Err(err) = guard::unwrap(&mut res, scope) {
+            return Err(err.into_operation(&name, Outcome::new(Effect::NotSent)));
         }
 
         if let Err(err) = res.check_success(&name) {
@@ -131,11 +139,7 @@ impl Handle {
             };
             return Err(err.into_operation(
                 &name,
-                Outcome {
-                    effect,
-                    steps: Vec::new(),
-                    created: Vec::new(),
-                },
+                Outcome::new(effect),
             ));
         }
 
@@ -146,7 +150,7 @@ impl Handle {
     pub(crate) fn format_multi(
         &self,
         target: &str,
-        is_client: bool,
+        kind: ObjectKind,
         exprs: &[&str],
     ) -> Result<Vec<Vec<u8>>> {
         if exprs.is_empty() {
@@ -161,6 +165,7 @@ impl Handle {
         }
 
         let fmt = expressions_format(exprs);
+        let is_client = kind == ObjectKind::Client;
         let cmd = if is_client {
             let filter = format!("#{{==:#{{client_name}},{}}}", format_bytes(target));
             Command::with_args("list-clients", &["-f", &filter, "-F", &fmt])?
@@ -185,8 +190,8 @@ impl Handle {
     }
 
     /// Evaluates a single format expression in the target's context, guarded by identity.
-    pub(crate) fn format(&self, target: &str, is_client: bool, expr: &str) -> Result<Vec<u8>> {
-        let rows = self.format_multi(target, is_client, &[expr])?;
+    pub(crate) fn format(&self, target: &str, kind: ObjectKind, expr: &str) -> Result<Vec<u8>> {
+        let rows = self.format_multi(target, kind, &[expr])?;
         return rows
             .into_iter()
             .next()

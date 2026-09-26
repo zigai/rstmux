@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use crate::create::{Program, Size, build_program_args};
 use crate::error::{Error, Result};
 use crate::input::Key;
-use crate::wire::{literal_format, valid_string};
+use crate::wire::{literal_format, path_to_str, valid_string};
 
 /// Status flag assigned to an attached client terminal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -287,12 +287,9 @@ pub(crate) fn popup_args(opts: &PopupOptions) -> Result<Vec<String>> {
         args.push(literal_format(title));
     }
     if let Some(dir) = &opts.dir {
-        let dir = dir.to_string_lossy();
-        if !valid_string(&dir) {
-            return Err(Error::InvalidArgument("directory contains NUL".to_string()));
-        }
+        let dir_str = path_to_str(dir, "directory")?;
         args.push("-d".to_string());
-        args.push(literal_format(&dir));
+        args.push(literal_format(dir_str));
     }
     args.extend(build_program_args(
         None,

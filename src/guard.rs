@@ -112,10 +112,22 @@ pub(crate) fn wrap(
     );
 }
 
+/// Scope of the identity guard check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum GuardScope {
+    /// Guard checking only daemon PID and start time.
+    #[default]
+    Server,
+    /// Guard additionally checking that the window link occupies its slot.
+    Link,
+    /// Guard additionally checking client terminal identity.
+    Client,
+}
+
 /// Strips the guard marker from `result`, reporting identity changes as errors.
 ///
 /// Failures of the wrapped commands are left in `result` for the caller to classify.
-pub(crate) fn unwrap(result: &mut CommandResult, link: bool, client: bool) -> Result<()> {
+pub(crate) fn unwrap(result: &mut CommandResult, scope: GuardScope) -> Result<()> {
     if result.stdout.starts_with(GUARD_OK) {
         result.stdout.drain(..GUARD_OK.len());
         return Ok(());
@@ -132,8 +144,8 @@ pub(crate) fn unwrap(result: &mut CommandResult, link: bool, client: bool) -> Re
     if result.exit_code != Some(0) {
         // The guard itself failed before either branch ran (for example, no server).
         return match result.check_success("if-shell") {
-            Err(Error::NotFound(_)) if link => Err(Error::LinkChanged),
-            Err(Error::NotFound(_)) if client => Err(Error::ClientChanged),
+            Err(Error::NotFound(_)) if scope == GuardScope::Link => Err(Error::LinkChanged),
+            Err(Error::NotFound(_)) if scope == GuardScope::Client => Err(Error::ClientChanged),
             Err(error) => Err(error),
             Ok(()) => Err(Error::Protocol("guard failed without status".to_string())),
         };
@@ -144,13 +156,14 @@ pub(crate) fn unwrap(result: &mut CommandResult, link: bool, client: bool) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use crate::wire::{parse_words, split_sequence};
 
     fn identity() -> ServerIdentity {
         return ServerIdentity {
             pid: 42,
             start_time: 1_700_000_000,
-            socket_path: "/tmp/s".to_string(),
+            socket_path: PathBuf::from("/tmp/s"),
             version: "3.6".to_string(),
         };
     }
@@ -192,7 +205,7 @@ mod tests {
             stderr: Vec::new(),
             exit_code: Some(0),
         };
-        unwrap(&mut ok, false, false).unwrap();
+        unwrap(&mut ok, GuardScope::Server).unwrap();
         assert_eq!(ok.stdout, b"%5\n");
 
         let mut changed = CommandResult {
@@ -201,7 +214,7 @@ mod tests {
             exit_code: Some(0),
         };
         assert!(matches!(
-            unwrap(&mut changed, true, false),
+            unwrap(&mut changed, GuardScope::Link),
             Err(Error::LinkChanged)
         ));
 
@@ -211,7 +224,7 @@ mod tests {
             exit_code: Some(0),
         };
         assert!(matches!(
-            unwrap(&mut missing, false, false),
+            unwrap(&mut missing, GuardScope::Server),
             Err(Error::Protocol(_))
         ));
 
@@ -221,7 +234,7 @@ mod tests {
             exit_code: Some(0),
         };
         assert!(matches!(
-            unwrap(&mut client_changed, false, true),
+            unwrap(&mut client_changed, GuardScope::Client),
             Err(Error::ClientChanged)
         ));
     }

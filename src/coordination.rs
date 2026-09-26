@@ -2,10 +2,11 @@
 
 use std::path::Path;
 
-use crate::command::{Command, CommandResult, RunOptions, StartPolicy};
+use crate::command::{Command, CommandResult, RunOptions};
+use crate::config::StartPolicy;
 use crate::error::{Error, Result};
 use crate::server::Server;
-use crate::wire::valid_string;
+use crate::wire::path_to_str;
 
 /// Options for sourcing a configuration file or text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -17,6 +18,16 @@ pub struct SourceOptions {
     /// Enables verbose logging during evaluation (`-v` flag).
     pub verbose: bool,
 }
+/// Execution mode for [`Server::run_shell`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ShellMode {
+    /// Executes synchronously in the foreground and waits for output (default).
+    #[default]
+    Foreground,
+    /// Executes asynchronously in the background (`-b` flag).
+    Background,
+}
+
 
 fn valid_channel_name(s: &str) -> bool {
     return !s.is_empty()
@@ -28,9 +39,10 @@ impl Server {
     /// Blocks until a signal is received on the named channel via `wait-for`.
     pub fn wait_for(&self, channel: &str) -> Result<()> {
         if !valid_channel_name(channel) {
-            return Err(Error::InvalidArgument(format!(
-                "invalid channel name: {channel:?}"
-            )));
+            return Err(Error::InvalidName {
+                kind: "channel",
+                value: channel.to_string(),
+            });
         }
 
         let cmd = Command::with_args("wait-for", &[channel])?;
@@ -47,9 +59,10 @@ impl Server {
     /// Wakes all waiters on the named channel (`wait-for -S`).
     pub fn signal(&self, channel: &str) -> Result<()> {
         if !valid_channel_name(channel) {
-            return Err(Error::InvalidArgument(format!(
-                "invalid channel name: {channel:?}"
-            )));
+            return Err(Error::InvalidName {
+                kind: "channel",
+                value: channel.to_string(),
+            });
         }
 
         let cmd = Command::with_args("wait-for", &["-S", channel])?;
@@ -66,9 +79,10 @@ impl Server {
     /// Acquires a named channel lock (`wait-for -L`), blocking until available.
     pub fn lock(&self, channel: &str) -> Result<()> {
         if !valid_channel_name(channel) {
-            return Err(Error::InvalidArgument(format!(
-                "invalid channel name: {channel:?}"
-            )));
+            return Err(Error::InvalidName {
+                kind: "channel",
+                value: channel.to_string(),
+            });
         }
 
         let cmd = Command::with_args("wait-for", &["-L", channel])?;
@@ -85,9 +99,10 @@ impl Server {
     /// Releases a previously locked channel (`wait-for -U`).
     pub fn unlock(&self, channel: &str) -> Result<()> {
         if !valid_channel_name(channel) {
-            return Err(Error::InvalidArgument(format!(
-                "invalid channel name: {channel:?}"
-            )));
+            return Err(Error::InvalidName {
+                kind: "channel",
+                value: channel.to_string(),
+            });
         }
 
         let cmd = Command::with_args("wait-for", &["-U", channel])?;
@@ -103,10 +118,7 @@ impl Server {
 
     /// Sources and executes commands from a file on the filesystem via `source-file`.
     pub fn source_file(&self, path: &Path, opts: SourceOptions) -> Result<()> {
-        let path_str = path.to_string_lossy();
-        if !valid_string(&path_str) {
-            return Err(Error::InvalidArgument("path contains NUL".to_string()));
-        }
+        let path_str = path_to_str(path, "path")?;
 
         let mut args = Vec::new();
         if opts.parse_only {
@@ -119,7 +131,7 @@ impl Server {
             args.push("-v");
         }
         args.push("--");
-        args.push(&path_str);
+        args.push(path_str);
 
         let cmd = Command::with_args("source-file", &args)?;
         self.run_checked(
@@ -189,9 +201,9 @@ impl Server {
     }
 
     /// Executes a shell script via `run-shell`.
-    pub fn run_shell(&self, script: &str, background: bool) -> Result<CommandResult> {
+    pub fn run_shell(&self, script: &str, mode: ShellMode) -> Result<CommandResult> {
         let mut args = Vec::new();
-        if background {
+        if mode == ShellMode::Background {
             args.push("-b");
         }
         args.push(script);

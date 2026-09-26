@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use crate::command::CommandSequence;
 use crate::create::{NewWindowOptions, Placement, build_program_args};
 use crate::environment::EnvironmentScope;
-use crate::error::{Error, Result};
+use crate::error::{Error, ObjectKind, Result};
 use crate::handles::inner::Handle;
 use crate::handles::{SessionId, WindowId, WindowLink};
 use crate::hooks::HookScope;
@@ -56,12 +56,12 @@ impl Session {
 
     /// Evaluates an explicit tmux format expression in this session's context.
     pub fn format(&self, expr: &str) -> Result<Vec<u8>> {
-        return self.handle.format(self.id.as_str(), false, expr);
+        return self.handle.format(self.id.as_str(), ObjectKind::Session, expr);
     }
 
     /// Evaluates multiple explicit tmux format expressions in this session's context.
     pub fn format_multi(&self, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
-        return self.handle.format_multi(self.id.as_str(), false, exprs);
+        return self.handle.format_multi(self.id.as_str(), ObjectKind::Session, exprs);
     }
 
     /// Queries the server for current point-in-time metadata of this session.
@@ -214,7 +214,7 @@ impl Session {
                 None => continue,
             };
             let win_name = row.get(2).cloned().unwrap_or_default();
-            let win_idx = parse_field::<usize>(row.get(3), "window_index")?;
+            let win_idx = parse_field::<usize>(row.get(3).map(String::as_str), "window_index")?;
             let active = row.get(4).is_some_and(|s| return s == "1");
             let flags = row.get(5).cloned().unwrap_or_default();
 

@@ -43,12 +43,12 @@ impl Pane {
 
     /// Evaluates an explicit tmux format expression in this pane's context.
     pub fn format(&self, expr: &str) -> Result<Vec<u8>> {
-        return self.handle.format(self.id.as_str(), false, expr);
+        return self.handle.format(self.id.as_str(), ObjectKind::Pane, expr);
     }
 
     /// Evaluates multiple explicit tmux format expressions in this pane's context.
     pub fn format_multi(&self, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
-        return self.handle.format_multi(self.id.as_str(), false, exprs);
+        return self.handle.format_multi(self.id.as_str(), ObjectKind::Pane, exprs);
     }
 
     /// Queries the server for current point-in-time metadata of this pane.
@@ -122,7 +122,7 @@ impl Pane {
         let out = match res.stdout_string() {
             Ok(s) => s,
             Err(err) => {
-                return Err(err.into_operation("split", Outcome::confirmed()));
+                return Err(err.into_operation("split", Outcome::new(Effect::Confirmed)));
             }
         };
         let trimmed = out.trim();
@@ -139,11 +139,7 @@ impl Pane {
                 };
                 return Err(err.into_operation(
                     "split",
-                    Outcome {
-                        effect: Effect::Confirmed,
-                        steps: Vec::new(),
-                        created,
-                    },
+                    Outcome::new(Effect::Confirmed).with_created(created),
                 ));
             }
         };

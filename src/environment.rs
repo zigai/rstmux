@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 
-use crate::command::{Command, RunOptions, StartPolicy};
+use crate::command::{Command, RunOptions};
+use crate::config::StartPolicy;
 use crate::error::{Error, Result};
 use crate::handles::SessionId;
 use crate::server::Server;

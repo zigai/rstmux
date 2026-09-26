@@ -1,5 +1,6 @@
 //! Integration tests for daemon replacement, stale handle detection, and recovery.
 
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -21,14 +22,14 @@ fn test_daemon_replacement_stale_handle_rejection() {
     let config_file = dir.path().join("tmux.conf");
     fs::write(&config_file, b"").unwrap();
 
-    let mut env = Vec::new();
+    let mut env = HashMap::new();
     if let Ok(p) = env::var("PATH") {
-        env.push(format!("PATH={p}"));
+        env.insert("PATH".to_string(), p);
     }
-    env.push(format!("HOME={}", dir.path().display()));
-    env.push("SHELL=/bin/sh".to_string());
-    env.push("TERM=xterm-256color".to_string());
-    env.push("LC_ALL=C.UTF-8".to_string());
+    env.insert("HOME".to_string(), dir.path().display().to_string());
+    env.insert("SHELL".to_string(), "/bin/sh".to_string());
+    env.insert("TERM".to_string(), "xterm-256color".to_string());
+    env.insert("LC_ALL".to_string(), "C.UTF-8".to_string());
 
     let binary = env::var("TMUX_TEST_BINARY")
         .ok()

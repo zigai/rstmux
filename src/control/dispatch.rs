@@ -6,7 +6,7 @@
 //! `if-shell` emits one per nested command), so counting blocks cannot match responses.
 
 use std::collections::VecDeque;
-use std::io::{Error as IoError, ErrorKind, Write};
+use std::io::{ErrorKind, Write};
 use std::mem::take;
 use std::os::fd::{AsFd, OwnedFd};
 use std::process::{self, Child, ChildStderr, ChildStdin, ChildStdout};
@@ -193,7 +193,7 @@ impl Dispatcher {
         if let Some(handle) = worker.take() {
             return handle
                 .join()
-                .map_err(|_| return Error::Io(IoError::other("control worker panicked")))?;
+                .map_err(|_| return Error::Io(std::io::Error::other("control worker panicked")))?;
         }
         return Ok(());
     }
@@ -302,15 +302,13 @@ impl State {
             }
             match writer.write(remaining) {
                 Ok(0) => {
-                    return Err(Error::Io(IoError::new(
+                    return Err(Error::Io(std::io::Error::new(
                         ErrorKind::WriteZero,
                         "control stdin closed",
                     )));
                 }
                 Ok(count) => {
-                    remaining = remaining
-                        .get(count..)
-                        .ok_or_else(|| return Error::Protocol("invalid write length".to_string()))?
+                    remaining = &remaining[count..];
                 }
                 Err(error)
                     if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
@@ -539,13 +537,12 @@ impl State {
                 diagnostics.clear();
             }
             let mut consumed = 0;
-            while let Some(remainder) = lines.get(consumed..) {
+            while consumed < lines.len() {
+                let remainder = &lines[consumed..];
                 let Some(end) = remainder.iter().position(|byte| return *byte == b'\n') else {
                     break;
                 };
-                let line = remainder
-                    .get(..end)
-                    .ok_or_else(|| return Error::Protocol("invalid line boundary".to_string()))?;
+                let line = &remainder[..end];
                 let line = line.strip_suffix(b"\r").unwrap_or(line);
                 let line = line.strip_prefix(b"\x1bP1000p").unwrap_or(line);
                 consumed = consumed.saturating_add(end).saturating_add(1);
@@ -610,9 +607,10 @@ fn complete(request: Request) -> Result<CommandResult> {
 // because it can own an `io::Error`, so I/O causes are reproduced by kind.
 fn clone_error(error: &Error) -> Error {
     return match error {
-        Error::Io(io) => Error::Io(IoError::new(io.kind(), io.to_string())),
+        Error::Io(io) => Error::Io(std::io::Error::new(io.kind(), io.to_string())),
         Error::Protocol(message) => Error::Protocol(message.clone()),
         Error::OutputLimit => Error::OutputLimit,
+        Error::Timeout => Error::Timeout,
         Error::CommandFailed {
             command,
             exit_code,
@@ -628,7 +626,6 @@ fn clone_error(error: &Error) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::io::ErrorKind;
     use std::process::{Command as StdCommand, Stdio};
     use std::sync::Arc;
     use std::thread;
@@ -691,7 +688,7 @@ mod tests {
                 ..Limits::default()
             },
         );
-        assert!(matches!(result, Err(Error::Io(error)) if error.kind() == ErrorKind::TimedOut));
+        assert!(matches!(result, Err(Error::Timeout)));
         assert!(start.elapsed() < Duration::from_secs(1));
         assert!(matches!(
             waitpid(Some(pid), WaitOptions::NOHANG),
@@ -742,9 +739,7 @@ mod tests {
         .unwrap();
         let command = Command::with_args("display-message", &["x".repeat(256 * 1024)]).unwrap();
         let start = Instant::now();
-        assert!(
-            matches!(dispatcher.send_command(&command), Err(Error::Io(error)) if error.kind() == ErrorKind::TimedOut)
-        );
+        assert!(matches!(dispatcher.send_command(&command), Err(Error::Timeout)));
         assert!(start.elapsed() < Duration::from_secs(1));
         assert!(dispatcher.is_closed());
         dispatcher.close().unwrap();

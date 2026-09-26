@@ -1,6 +1,7 @@
 //! Scoped tmux hooks and key bindings management.
 
-use crate::command::{Command, CommandSequence, RunOptions, StartPolicy};
+use crate::command::{Command, CommandSequence, RunOptions};
+use crate::config::StartPolicy;
 use crate::error::{Error, Result};
 use crate::handles::{PaneId, SessionId, WindowId};
 use crate::input::Key;

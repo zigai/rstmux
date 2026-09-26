@@ -1,6 +1,6 @@
 //! Immutable tmux commands, sequences, execution options, and command line parser.
 
-pub use crate::config::StartPolicy;
+use crate::config::StartPolicy;
 use crate::config::{Config, LogLevel, Socket, Utf8Mode};
 use crate::error::{Error, Result};
 use crate::wire::{
@@ -12,6 +12,63 @@ use std::slice::Iter as SliceIter;
 use std::str::{Chars, from_utf8};
 use std::vec::IntoIter as VecIntoIter;
 
+/// A fluent builder for constructing a [`Command`].
+#[derive(Debug, Clone)]
+pub struct CommandBuilder {
+    name: String,
+    args: Vec<String>,
+}
+
+impl CommandBuilder {
+    /// Creates a new command builder with the given command name.
+    #[must_use]
+    pub fn new(name: impl Into<String>) -> Self {
+        return Self {
+            name: name.into(),
+            args: Vec::new(),
+        };
+    }
+
+    /// Appends a single argument to the builder.
+    #[must_use]
+    pub fn arg(mut self, arg: impl Into<String>) -> Self {
+        self.args.push(arg.into());
+        return self;
+    }
+
+    /// Appends multiple arguments to the builder.
+    #[must_use]
+    pub fn args<I, S>(mut self, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.args.extend(args.into_iter().map(Into::into));
+        return self;
+    }
+
+    /// Validates and constructs the immutable [`Command`].
+    pub fn build(self) -> Result<Command> {
+        if !valid_command_name(&self.name) {
+            return Err(Error::InvalidName {
+                kind: "command",
+                value: self.name,
+            });
+        }
+        for a in &self.args {
+            if !valid_string(a) {
+                return Err(Error::InvalidArgument(
+                    "command argument contains NUL byte".to_string(),
+                ));
+            }
+        }
+        return Ok(Command {
+            name: self.name,
+            args: self.args,
+        });
+    }
+}
+
 /// An immutable, validated tmux command with literal string arguments.
 ///
 /// Arguments are safely escaped and not evaluated by a shell.
@@ -22,6 +79,13 @@ pub struct Command {
 }
 
 impl Command {
+    /// Validates and constructs an immutable [`Command`] without arguments.
+    /// Returns a fluent builder for constructing a [`Command`].
+    #[must_use]
+    pub fn builder(name: impl Into<String>) -> CommandBuilder {
+        return CommandBuilder::new(name);
+    }
+
     /// Validates and constructs an immutable [`Command`] without arguments.
     ///
     /// Rejects empty names and invalid command names.
@@ -46,8 +110,8 @@ impl Command {
         return Ok(cmd);
     }
 
-    /// Adds a single argument to the command.
-    pub fn arg(mut self, arg: impl AsRef<str>) -> Result<Self> {
+    /// Appends a single argument to the command in place.
+    pub fn arg(&mut self, arg: impl AsRef<str>) -> Result<&mut Self> {
         let s = arg.as_ref();
         if !valid_string(s) {
             return Err(Error::InvalidArgument(
@@ -55,12 +119,6 @@ impl Command {
             ));
         }
         self.args.push(s.to_string());
-        return Ok(self);
-    }
-
-    /// Adds multiple arguments to the command.
-    pub fn with_arguments(mut self, new_args: &[impl AsRef<str>]) -> Result<Self> {
-        self.add_args(new_args)?;
         return Ok(self);
     }
 
@@ -91,8 +149,14 @@ impl Command {
 
     /// Returns true if this command has a valid name and arguments.
     #[must_use]
-    pub fn valid(&self) -> bool {
+    pub fn is_valid(&self) -> bool {
         return valid_command_name(&self.name) && self.args.iter().all(|a| return valid_string(a));
+    }
+
+    /// Returns true if this command has a valid name and arguments.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        return self.is_valid();
     }
 
     /// Formats the command into argv tokens with escaped trailing semicolons.
@@ -384,11 +448,9 @@ pub fn parse_sequence(text: &str) -> Result<CommandSequence> {
             continue;
         }
 
-        let Some(first) = words.first() else {
+        let Some((first, rest_slice)) = words.split_first() else {
             continue;
         };
-
-        let rest_slice = words.get(1..).unwrap_or(&[]);
         let cmd = Command::with_args(first, rest_slice)?;
         cmds.push(cmd);
     }
@@ -423,7 +485,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommandLine> {
             break;
         }
 
-        let flag_body = arg.get(1..).unwrap_or("");
+        let flag_body = &arg[1..];
         let mut chars = flag_body.chars().peekable();
 
         while let Some(c) = chars.next() {
@@ -492,7 +554,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommandLine> {
                 "command arguments not permitted with -D or -c".to_string(),
             ));
         }
-        let remaining = args.get(cmd_start_idx..).unwrap_or(&[]);
+        let remaining = &args[cmd_start_idx..];
         commands = parse_command_tokens(remaining)?;
         if commands.is_empty() {
             return Err(Error::InvalidArgument(
@@ -591,31 +653,32 @@ mod tests {
         let cmd = Command::with_args("new-session", &["-d", "-s", "my-session"]).unwrap();
         assert_eq!(cmd.name(), "new-session");
         assert_eq!(cmd.args(), &["-d", "-s", "my-session"]);
-        assert!(cmd.valid());
+        assert!(cmd.is_valid());
 
         let no_arg_cmd = Command::new("detach-client").unwrap();
         assert_eq!(no_arg_cmd.name(), "detach-client");
         assert!(no_arg_cmd.args().is_empty());
 
-        let built = Command::new("display-message")
-            .unwrap()
+        let built = Command::builder("display-message")
             .arg("-p")
-            .unwrap()
             .arg("hello")
+            .build()
             .unwrap();
         assert_eq!(built.args(), &["-p", "hello"]);
+        assert!(built.is_valid());
+
+        let mut mut_cmd = Command::new("display-message").unwrap();
+        mut_cmd.arg("-p").unwrap().arg("hello").unwrap();
+        assert_eq!(mut_cmd.args(), &["-p", "hello"]);
     }
 
     #[test]
     fn test_command_new_invalid() {
         assert!(Command::new("").is_err());
         assert!(Command::new("bad name").is_err());
-        assert!(
-            Command::new("new-session")
-                .unwrap()
-                .arg("bad\0arg")
-                .is_err()
-        );
+        let mut bad_cmd = Command::new("new-session").unwrap();
+        assert!(bad_cmd.arg("bad\0arg").is_err());
+        assert!(Command::builder("new-session").arg("bad\0arg").build().is_err());
         assert!(Command::with_args("new-session", &["bad\0arg"]).is_err());
     }
 

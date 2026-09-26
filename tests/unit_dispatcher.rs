@@ -10,6 +10,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use rstmux::command::Command;
+use rstmux::config::StartPolicy;
 use rstmux::control::{ControlOptions, Event, EventOptions};
 use rstmux::error::Error;
 use rstmux::handles::PaneId;
@@ -360,7 +361,7 @@ fn test_dispatcher_no_echo_control_connection() {
     if let Ok(p) = env::var("PATH") {
         cmd.env("PATH", p);
     }
-    for a in server.base_args(false) {
+    for a in server.base_args(StartPolicy::ExistingOnly) {
         cmd.arg(a);
     }
     cmd.arg("-CC");

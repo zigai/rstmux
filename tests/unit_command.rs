@@ -18,12 +18,12 @@ fn test_command_new_valid() {
     let cmd = Command::with_args("new-session", &["-d", "-s", "my-session"]).unwrap();
     assert_eq!(cmd.name(), "new-session");
     assert_eq!(cmd.args(), &["-d", "-s", "my-session"]);
-    assert!(cmd.valid());
+    assert!(cmd.is_valid());
 
     let no_args = Command::new("list-sessions").unwrap();
     assert_eq!(no_args.name(), "list-sessions");
     assert!(no_args.args().is_empty());
-    assert!(no_args.valid());
+    assert!(no_args.is_valid());
 }
 
 /// Tests that invalid command names (empty, leading hyphen, spaces, separators, control chars) are rejected.

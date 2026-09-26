@@ -1,103 +1,121 @@
 //! Error types for tmux operations.
 
 use std::fmt;
-use std::io::Error as IoError;
-use std::result::Result as StdResult;
 
 /// The primary error enum returned by tmux operations.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// Indicates `$TMUX` is missing from the environment when ambient discovery was requested.
-    #[error("tmux: not inside tmux")]
+    #[error("not inside tmux")]
     NotInsideTmux,
 
     /// Indicates no tmux daemon is listening on the selected socket endpoint.
-    #[error("tmux: no server on selected endpoint")]
+    #[error("no server on selected endpoint")]
     NoServer,
 
     /// Indicates the target session, window, pane, client, or buffer does not exist.
-    #[error("tmux: object not found: {0}")]
+    #[error("object not found: {0}")]
     NotFound(String),
 
     /// Indicates tmux refused to create an object because its name is already in use.
-    #[error("tmux: object already exists: {0}")]
+    #[error("object already exists: {0}")]
     AlreadyExists(String),
 
     /// Indicates an unqualified target matched multiple objects.
-    #[error("tmux: ambiguous target: {0}")]
+    #[error("ambiguous target: {0}")]
     AmbiguousTarget(String),
 
     /// Indicates a handle lacks provenance or refers to an invalid or stale ID.
-    #[error("tmux: invalid handle: {0}")]
+    #[error("invalid handle: {0}")]
     InvalidHandle(String),
 
-    /// Indicates an invalid parameter (out of range, NUL byte, etc.).
-    #[error("tmux: invalid argument: {0}")]
+    /// Indicates an invalid parameter (out of range, etc.).
+    #[error("invalid argument: {0}")]
     InvalidArgument(String),
 
+    /// Indicates an invalid object name or identifier.
+    #[error("invalid {kind} name: {value:?}")]
+    InvalidName {
+        /// The kind of name that was invalid (e.g. "session", "window", "key").
+        kind: &'static str,
+        /// The invalid string value.
+        value: String,
+    },
+
+    /// Indicates a parameter contains an illegal embedded NUL byte.
+    #[error("{field} contains NUL byte")]
+    ContainsNul {
+        /// The field or parameter name.
+        field: &'static str,
+    },
+
     /// Indicates the daemon PID, start time, or socket changed since handle creation.
-    #[error("tmux: daemon identity changed")]
+    #[error("daemon identity changed")]
     ServerChanged,
 
     /// Indicates the window at the target session slot index changed or was unlinked.
-    #[error("tmux: window link changed")]
+    #[error("window link changed")]
     LinkChanged,
 
     /// Indicates the target client terminal disconnected or changed identity.
-    #[error("tmux: client identity changed")]
+    #[error("client identity changed")]
     ClientChanged,
 
     /// Indicates a feature, option, or flag is not supported by this tmux version.
-    #[error("tmux: unsupported feature or version: {0}")]
+    #[error("unsupported feature or version: {0}")]
     Unsupported(String),
 
     /// Indicates the operation cannot run over the active transport.
-    #[error("tmux: unsupported execution transport: {0}")]
+    #[error("unsupported execution transport: {0}")]
     TransportUnsupported(String),
 
     /// Indicates command output exceeded configured [`crate::Limits::output_bytes`].
-    #[error("tmux: output byte limit exceeded")]
+    #[error("output byte limit exceeded")]
     OutputLimit,
 
     /// Indicates payload sent to tmux exceeded configured [`crate::Limits::input_bytes`].
-    #[error("tmux: input byte limit exceeded")]
+    #[error("input byte limit exceeded")]
     InputLimit,
 
     /// Indicates resource queue or reservation capacity was exceeded.
-    #[error("tmux: resource reservation cannot fit: {0}")]
+    #[error("resource reservation cannot fit: {0}")]
     ResourceLimit(String),
 
     /// Indicates malformed control framing or an unexpected wire response.
-    #[error("tmux: invalid control protocol: {0}")]
+    #[error("invalid control protocol: {0}")]
     Protocol(String),
 
     /// Indicates an event subscription overflowed its buffer capacity and events were lost.
-    #[error("tmux: subscription events lost")]
+    #[error("subscription events lost")]
     EventsLost,
 
     /// Indicates the connection or event stream is closed.
-    #[error("tmux: closed")]
+    #[error("closed")]
     Closed,
 
     /// Indicates connection teardown timed out before background workers exited.
-    #[error("tmux: shutdown incomplete")]
+    #[error("shutdown incomplete")]
     ShutdownIncomplete,
 
     /// Indicates multiple concurrent reads were attempted on an event stream.
-    #[error("tmux: concurrent event reads")]
+    #[error("concurrent event reads")]
     ConcurrentRead,
 
     /// Indicates contradictory observation state during snapshot or query operations.
-    #[error("tmux: inconsistent observation: {0}")]
+    #[error("inconsistent observation: {0}")]
     Inconsistent(String),
 
+    /// Indicates an operation or command timed out.
+    #[error("timed out")]
+    Timeout,
+
     /// Indicates an underlying I/O error occurred while interacting with the tmux process or socket.
-    #[error("tmux I/O error: {0}")]
-    Io(#[from] IoError),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
 
     /// Indicates a tmux command process exited with an error status.
-    #[error("tmux command '{command}' failed (exit code {exit_code:?})")]
+    #[error("command '{command}' failed (exit code {exit_code:?})")]
     CommandFailed {
         /// The command string that failed.
         command: String,
@@ -121,7 +139,7 @@ pub enum Error {
 }
 
 /// Specialized [`Result`] type alias for tmux operations.
-pub type Result<T, E = Error> = StdResult<T, E>;
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Classifies a tmux object type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -209,41 +227,11 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    /// Creates a new outcome with [`Effect::NotSent`].
+    /// Creates a new outcome with the given effect.
     #[must_use]
-    pub const fn not_sent() -> Self {
+    pub const fn new(effect: Effect) -> Self {
         return Self {
-            effect: Effect::NotSent,
-            steps: Vec::new(),
-            created: Vec::new(),
-        };
-    }
-
-    /// Creates a new outcome with [`Effect::Unknown`].
-    #[must_use]
-    pub const fn unknown() -> Self {
-        return Self {
-            effect: Effect::Unknown,
-            steps: Vec::new(),
-            created: Vec::new(),
-        };
-    }
-
-    /// Creates a new outcome with [`Effect::Confirmed`].
-    #[must_use]
-    pub const fn confirmed() -> Self {
-        return Self {
-            effect: Effect::Confirmed,
-            steps: Vec::new(),
-            created: Vec::new(),
-        };
-    }
-
-    /// Creates a new outcome with [`Effect::Rejected`].
-    #[must_use]
-    pub const fn rejected() -> Self {
-        return Self {
-            effect: Effect::Rejected,
+            effect,
             steps: Vec::new(),
             created: Vec::new(),
         };

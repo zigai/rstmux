@@ -2,7 +2,7 @@
 
 use crate::command::Command;
 use crate::command::CommandSequence;
-use crate::error::{Error, Result};
+use crate::error::{Error, ObjectKind, Result};
 use crate::guard::LinkCheck;
 use crate::handles::inner::Handle;
 use crate::handles::{Session, SessionId, Window, WindowId};
@@ -84,12 +84,12 @@ impl WindowLink {
 
     /// Evaluates an explicit tmux format expression in this window link's context.
     pub fn format(&self, expr: &str) -> Result<Vec<u8>> {
-        return self.handle.format(&self.target(), false, expr);
+        return self.handle.format(&self.target(), ObjectKind::WindowLink, expr);
     }
 
     /// Evaluates multiple explicit tmux format expressions in this window link's context.
     pub fn format_multi(&self, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
-        return self.handle.format_multi(&self.target(), false, exprs);
+        return self.handle.format_multi(&self.target(), ObjectKind::WindowLink, exprs);
     }
 
     /// Queries the server for current point-in-time metadata of this window link slot.
@@ -211,7 +211,7 @@ pub(crate) fn link_query(session_id: &SessionId, window_id: &WindowId) -> Result
 pub(crate) fn parse_link_index(stdout: &[u8], wanted: Option<usize>) -> Result<usize> {
     let indexes = parse_records(stdout, 1)?
         .into_iter()
-        .map(|row| return parse_field::<usize>(row.first(), "window_index"))
+        .map(|row| return parse_field::<usize>(row.first().map(String::as_str), "window_index"))
         .collect::<Result<Vec<_>>>()?;
     if let Some(wanted) = wanted {
         if indexes.contains(&wanted) {

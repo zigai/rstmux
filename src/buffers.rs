@@ -2,11 +2,13 @@
 
 use std::path::Path;
 
-use crate::command::{Command, RunOptions, StartPolicy};
+use crate::command::{Command, RunOptions};
+use crate::config::StartPolicy;
 use crate::error::{Error, Result};
 use crate::server::Server;
 use crate::wire::{
-    literal_format, parse_field, parse_optional_field, parse_records, record_format, valid_string,
+    literal_format, parse_field, parse_optional_field, parse_records, path_to_str, record_format,
+    valid_string,
 };
 
 /// Identifies a tmux paste buffer by explicit name or the automatic most recent stack top.
@@ -26,7 +28,10 @@ impl BufferRef {
     pub fn name(name: impl Into<String>) -> Result<Self> {
         let s = name.into();
         if !valid_string(&s) || s.is_empty() {
-            return Err(Error::InvalidArgument("invalid buffer name".to_string()));
+            return Err(Error::InvalidName {
+                kind: "buffer",
+                value: s,
+            });
         }
         return Ok(Self { name: Some(s) });
     }
@@ -101,9 +106,9 @@ impl Server {
                 None => continue,
             };
 
-            let size = parse_field::<usize>(row.get(1), "buffer_size")?;
+            let size = parse_field::<usize>(row.get(1).map(String::as_str), "buffer_size")?;
 
-            let created = parse_optional_field::<i64>(row.get(2), "buffer_created")?;
+            let created = parse_optional_field::<i64>(row.get(2).map(String::as_str), "buffer_created")?;
 
             out.push(BufferInfo {
                 name,
@@ -156,7 +161,10 @@ impl Server {
         let mut args = vec!["-"];
         if let Some(n) = name {
             if !valid_string(n) || n.is_empty() {
-                return Err(Error::InvalidArgument("invalid buffer name".to_string()));
+                return Err(Error::InvalidName {
+                    kind: "buffer",
+                    value: n.to_string(),
+                });
             }
             args.insert(0, n);
             args.insert(0, "-b");
@@ -206,24 +214,23 @@ impl Server {
 
     /// Loads paste buffer content from a file on the filesystem.
     pub fn load_buffer_file(&self, path: &Path, name: Option<&str>) -> Result<()> {
-        let path_str = path.to_string_lossy();
-        if !valid_string(&path_str) {
-            return Err(Error::InvalidArgument("path contains NUL".to_string()));
-        }
+        let path_str = path_to_str(path, "path")?;
 
         let mut args = Vec::new();
         if let Some(n) = name {
             if !valid_string(n) || n.is_empty() {
-                return Err(Error::InvalidArgument("invalid buffer name".to_string()));
+                return Err(Error::InvalidName {
+                    kind: "buffer",
+                    value: n.to_string(),
+                });
             }
             args.push("-b");
             args.push(n);
         }
         // tmux expands formats in buffer file paths; `--` keeps a leading dash literal.
-        let literal_path = literal_format(&path_str);
+        let literal_path = literal_format(path_str);
         args.push("--");
         args.push(&literal_path);
-
         let cmd = Command::with_args("load-buffer", &args)?;
         self.run_checked(
             &cmd,
@@ -238,10 +245,7 @@ impl Server {
 
     /// Saves paste buffer content to a file on the filesystem.
     pub fn save_buffer_file(&self, path: &Path, name: Option<&str>, append: bool) -> Result<()> {
-        let path_str = path.to_string_lossy();
-        if !valid_string(&path_str) {
-            return Err(Error::InvalidArgument("path contains NUL".to_string()));
-        }
+        let path_str = path_to_str(path, "path")?;
 
         let mut args = Vec::new();
         if append {
@@ -249,16 +253,18 @@ impl Server {
         }
         if let Some(n) = name {
             if !valid_string(n) || n.is_empty() {
-                return Err(Error::InvalidArgument("invalid buffer name".to_string()));
+                return Err(Error::InvalidName {
+                    kind: "buffer",
+                    value: n.to_string(),
+                });
             }
             args.push("-b");
             args.push(n);
         }
         // tmux expands formats in buffer file paths; `--` keeps a leading dash literal.
-        let literal_path = literal_format(&path_str);
+        let literal_path = literal_format(path_str);
         args.push("--");
         args.push(&literal_path);
-
         let cmd = Command::with_args("save-buffer", &args)?;
         self.run_checked(
             &cmd,

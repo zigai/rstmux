@@ -2,6 +2,7 @@
 //! error classification, ObjectKind metadata, server probe identity, and query formatting.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use rstmux::create::NewSessionOptions;
 use rstmux::error::{Effect, Error, ObjectKind};
@@ -24,7 +25,7 @@ fn test_server_probe_identity() {
         "expected daemon start time > 0"
     );
     assert!(
-        !probe.identity.socket_path.is_empty(),
+        !probe.identity.socket_path.as_os_str().is_empty(),
         "expected non-empty socket path"
     );
     assert!(
@@ -42,7 +43,7 @@ fn test_server_identity_equality_and_hashing() {
     let id1 = ServerIdentity {
         pid: 1234,
         start_time: 1_700_000_000,
-        socket_path: "/tmp/tmux-1000/default".to_string(),
+        socket_path: PathBuf::from("/tmp/tmux-1000/default"),
         version: "3.4".to_string(),
     };
     let id2 = id1.clone();
@@ -207,12 +208,12 @@ fn test_object_kind_display_and_properties() {
 #[test]
 fn test_error_display_and_classification() {
     let err_not_inside = Error::NotInsideTmux;
-    assert_eq!(format!("{err_not_inside}"), "tmux: not inside tmux");
+    assert_eq!(format!("{err_not_inside}"), "not inside tmux");
 
     let err_no_server = Error::NoServer;
     assert_eq!(
         format!("{err_no_server}"),
-        "tmux: no server on selected endpoint"
+        "no server on selected endpoint"
     );
 
     let err_not_found = Error::NotFound("target $99".to_string());
@@ -227,7 +228,7 @@ fn test_error_display_and_classification() {
     let err_server_changed = Error::ServerChanged;
     assert_eq!(
         format!("{err_server_changed}"),
-        "tmux: daemon identity changed"
+        "daemon identity changed"
     );
 
     let err_unsupported = Error::Unsupported("flag -Z".to_string());
@@ -236,11 +237,23 @@ fn test_error_display_and_classification() {
     let err_out_limit = Error::OutputLimit;
     assert_eq!(
         format!("{err_out_limit}"),
-        "tmux: output byte limit exceeded"
+        "output byte limit exceeded"
     );
 
     let err_in_limit = Error::InputLimit;
-    assert_eq!(format!("{err_in_limit}"), "tmux: input byte limit exceeded");
+    assert_eq!(format!("{err_in_limit}"), "input byte limit exceeded");
+
+    let err_timeout = Error::Timeout;
+    assert_eq!(format!("{err_timeout}"), "timed out");
+
+    let err_invalid_name = Error::InvalidName {
+        kind: "session",
+        value: "bad:name".to_string(),
+    };
+    assert_eq!(
+        format!("{err_invalid_name}"),
+        "invalid session name: \"bad:name\""
+    );
 }
 
 /// Verifies that querying a non-existent session returns `Error::NotFound` without mutating state.

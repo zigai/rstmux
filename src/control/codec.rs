@@ -119,10 +119,7 @@ fn next_field(bytes: &[u8]) -> (&[u8], &[u8]) {
         .iter()
         .position(|&b| return b == b' ')
         .map_or((bytes, &[]), |at| {
-            return (
-                bytes.get(..at).unwrap_or_default(),
-                bytes.get(at.saturating_add(1)..).unwrap_or_default(),
-            );
+            return (&bytes[..at], &bytes[at + 1..]);
         });
 }
 
@@ -162,10 +159,7 @@ fn split_value(payload: &[u8]) -> Result<(&[u8], &[u8])> {
         .windows(3)
         .position(|window| return window == b" : ")
         .ok_or_else(|| return Error::Protocol("missing value separator".to_string()))?;
-    return Ok((
-        payload.get(..at).unwrap_or_default(),
-        payload.get(at.saturating_add(3)..).unwrap_or_default(),
-    ));
+    return Ok((&payload[..at], &payload[at + 3..]));
 }
 
 fn single_field(payload: &[u8], field: &str) -> Result<()> {

@@ -13,6 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::command::{Command, CommandResult};
+use crate::config::StartPolicy;
 use crate::create::{Program, Size, build_program_args};
 pub use events::Event;
 pub use stream::{EventOptions, EventStream, RecvError, RecvTimeoutError};
@@ -141,7 +142,7 @@ impl Server {
         session: &Session,
         opts: ControlOptions,
     ) -> Result<ControlConnection> {
-        let mut args = self.base_args(false);
+        let mut args = self.base_args(StartPolicy::ExistingOnly);
         if opts.no_echo {
             args.push("-CC".to_string());
         } else {
@@ -156,18 +157,7 @@ impl Server {
             args.push("-f".to_string());
             args.push(opts.client_flags.join(","));
         }
-        let mut std_cmd = self.prepare_std_command(&args);
-        std_cmd.stdin(Stdio::piped());
-        std_cmd.stdout(Stdio::piped());
-        std_cmd.stderr(Stdio::piped());
-
-        let child = std_cmd.spawn().map_err(Error::Io)?;
-        let dispatcher = Dispatcher::spawn(child, self.limits())?;
-
-        return Ok(ControlConnection {
-            server: self.clone(),
-            dispatcher,
-        });
+        return self.spawn_control_connection(&args);
     }
 
     /// Launches a new session attached directly to an interactive control mode connection.
@@ -175,7 +165,7 @@ impl Server {
         &self,
         opts: ControlNewSessionOptions,
     ) -> Result<ControlConnection> {
-        let mut args = self.base_args(true);
+        let mut args = self.base_args(StartPolicy::AllowStart);
         if opts.control.no_echo {
             args.push("-CC".to_string());
         } else {
@@ -201,14 +191,15 @@ impl Server {
             args.push(literal_format(win));
         }
         if let Some(size) = opts.size {
-            if size.width > 0 {
-                args.push("-x".to_string());
-                args.push(size.width.to_string());
+            if size.width == 0 || size.height == 0 {
+                return Err(Error::InvalidArgument(
+                    "size width and height must be positive".to_string(),
+                ));
             }
-            if size.height > 0 {
-                args.push("-y".to_string());
-                args.push(size.height.to_string());
-            }
+            args.push("-x".to_string());
+            args.push(size.width.to_string());
+            args.push("-y".to_string());
+            args.push(size.height.to_string());
         }
         if let Some(group) = &opts.group {
             args.push("-t".to_string());
@@ -226,12 +217,15 @@ impl Server {
         )?;
         args.extend(prog_args);
 
-        let mut std_cmd = self.prepare_std_command(&args);
+        return self.spawn_control_connection(&args);
+    }
+    fn spawn_control_connection(&self, args: &[String]) -> Result<ControlConnection> {
+        let mut std_cmd = self.prepare_std_command(args);
         std_cmd.stdin(Stdio::piped());
         std_cmd.stdout(Stdio::piped());
         std_cmd.stderr(Stdio::piped());
 
-        let child = std_cmd.spawn().map_err(Error::Io)?;
+        let child = std_cmd.spawn()?;
         let dispatcher = Dispatcher::spawn(child, self.limits())?;
 
         return Ok(ControlConnection {

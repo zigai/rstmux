@@ -1,5 +1,6 @@
 //! Test fixtures providing isolated, private tmux servers for tests.
 
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::ops::Deref;
@@ -7,10 +8,10 @@ use std::path::PathBuf;
 
 use tempfile::TempDir;
 
-use crate::command::{Command, RunOptions, StartPolicy};
-use crate::config::{Config, Limits, LogLevel, Socket, Utf8Mode};
+use crate::command::{Command, RunOptions};
+use crate::config::{Config, Limits, LogLevel, Socket, StartPolicy, Utf8Mode};
 use crate::create::{NewSessionOptions, Program, Size};
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::server::Server;
 
 /// An isolated, real tmux daemon fixture with an initial session named `"fixture"`.
@@ -25,21 +26,20 @@ pub struct TmuxTestServer {
 impl TmuxTestServer {
     /// Starts an isolated tmux daemon on a private socket in a temporary directory.
     pub fn new() -> Result<Self> {
-        let dir = TempDir::new().map_err(Error::Io)?;
+        let dir = TempDir::new()?;
         let socket_path = dir.path().join("s");
         let config_file = dir.path().join("tmux.conf");
 
-        fs::write(&config_file, b"").map_err(Error::Io)?;
+        fs::write(&config_file, b"")?;
 
-        let mut env = Vec::new();
+        let mut env = HashMap::new();
         if let Ok(p) = env::var("PATH") {
-            env.push(format!("PATH={p}"));
+            env.insert("PATH".to_string(), p);
         }
-        env.push(format!("HOME={}", dir.path().display()));
-        env.push("SHELL=/bin/sh".to_string());
-        env.push("TERM=xterm-256color".to_string());
-        env.push("LC_ALL=C.UTF-8".to_string());
-
+        env.insert("HOME".to_string(), dir.path().display().to_string());
+        env.insert("SHELL".to_string(), "/bin/sh".to_string());
+        env.insert("TERM".to_string(), "xterm-256color".to_string());
+        env.insert("LC_ALL".to_string(), "C.UTF-8".to_string());
         let binary = env::var("TMUX_TEST_BINARY")
             .ok()
             .map_or_else(|| return PathBuf::from("tmux"), PathBuf::from);

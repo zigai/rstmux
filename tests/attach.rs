@@ -13,6 +13,7 @@ use rustix::process::{Pid, Signal, kill_process};
 
 use rstmux::attach::AttachOptions;
 use rstmux::command::Command;
+use rstmux::config::StartPolicy;
 use rstmux::error::Error;
 use rstmux::testing::TmuxTestServer;
 
@@ -40,7 +41,7 @@ fn attach_pty_client(
     if let Ok(p) = env::var("PATH") {
         cmd.env("PATH", p);
     }
-    for a in server.base_args(false) {
+    for a in server.base_args(StartPolicy::ExistingOnly) {
         cmd.arg(a);
     }
     cmd.arg("attach-session");
@@ -225,7 +226,7 @@ fn test_prepare_default_terminal() {
         .map(|s| return s.to_string_lossy().to_string())
         .collect();
 
-    let expected = server.base_args(true);
+    let expected = server.base_args(StartPolicy::AllowStart);
     assert_eq!(args, expected);
     return;
 }
@@ -573,7 +574,7 @@ fn test_interactive_pty_master_hangup_teardown() {
     if let Ok(p) = env::var("PATH") {
         cmd.env("PATH", p);
     }
-    for a in server.base_args(false) {
+    for a in server.base_args(StartPolicy::ExistingOnly) {
         cmd.arg(a);
     }
     cmd.arg("attach-session");

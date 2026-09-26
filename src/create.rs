@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::StartPolicy;
 use crate::error::{Error, Result};
-use crate::wire::{literal_format, valid_string};
+use crate::wire::{literal_format, path_to_str, valid_string};
 
 /// Split orientation for panes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -34,6 +34,14 @@ pub struct Size {
     /// Height in rows.
     pub height: usize,
 }
+impl Size {
+    /// Constructs a [`Size`] with the given width and height dimensions.
+    #[must_use]
+    pub const fn new(width: usize, height: usize) -> Self {
+        return Self { width, height };
+    }
+}
+
 
 // tmux treats a single program operand as shell text; this fixed launcher forces an
 // execvp of a zero-argument executable instead.
@@ -480,12 +488,9 @@ pub fn build_program_args(
     let mut args = Vec::new();
 
     if let Some(d) = dir {
-        let path_str = d.to_string_lossy();
-        if !valid_string(&path_str) {
-            return Err(Error::InvalidArgument("directory contains NUL".to_string()));
-        }
+        let path_str = path_to_str(d, "directory")?;
         args.push("-c".to_string());
-        args.push(literal_format(&path_str));
+        args.push(literal_format(path_str));
     }
 
     if let Some(tenv) = tmux_env {

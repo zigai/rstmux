@@ -56,10 +56,9 @@ impl Key {
             return false;
         }
 
-        if s.chars().count() == 1
-            && let Some(c) = s.chars().next()
-        {
-            return (c as u32) >= 32 && (c as u32) != 127;
+        let mut chars = s.chars();
+        if let (Some(c), None) = (chars.next(), chars.next()) {
+            return !c.is_ascii_control();
         }
 
         return is_named_key(s) || is_function_key(s) || is_user_key(s) || is_mouse_key(s);

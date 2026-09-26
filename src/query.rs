@@ -2,7 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::command::{Command, CommandResult, RunOptions, StartPolicy};
+use crate::command::{Command, CommandResult, RunOptions};
+use crate::config::StartPolicy;
 use crate::create::{NewSessionOptions, build_program_args};
 use crate::error::{CreatedObject, Effect, Error, ObjectKind, Outcome, Result};
 use crate::handles::inner::Handle;
@@ -43,7 +44,7 @@ impl Server {
         if let Some(name) = &opts.name {
             if !valid_string(name) || name.contains([':', '.', '\\']) {
                 let err = Error::InvalidArgument(format!("invalid session name: {name:?}"));
-                return Err(err.into_operation("new_session", Outcome::not_sent()));
+                return Err(err.into_operation("new_session", Outcome::new(Effect::NotSent)));
             }
             args.push("-s".to_string());
             args.push(literal_format(name));
@@ -52,21 +53,23 @@ impl Server {
         if let Some(win) = &opts.window {
             if !valid_string(win) {
                 let err = Error::InvalidArgument("invalid window name".to_string());
-                return Err(err.into_operation("new_session", Outcome::not_sent()));
+                return Err(err.into_operation("new_session", Outcome::new(Effect::NotSent)));
             }
             args.push("-n".to_string());
             args.push(literal_format(win));
         }
 
         if let Some(size) = opts.size {
-            if size.width > 0 {
-                args.push("-x".to_string());
-                args.push(size.width.to_string());
+            if size.width == 0 || size.height == 0 {
+                let err = Error::InvalidArgument(
+                    "size width and height must be positive".to_string(),
+                );
+                return Err(err.into_operation("new_session", Outcome::new(Effect::NotSent)));
             }
-            if size.height > 0 {
-                args.push("-y".to_string());
-                args.push(size.height.to_string());
-            }
+            args.push("-x".to_string());
+            args.push(size.width.to_string());
+            args.push("-y".to_string());
+            args.push(size.height.to_string());
         }
 
         if let Some(group) = &opts.group {
@@ -79,11 +82,7 @@ impl Server {
                     };
                     return Err(err.into_operation(
                         "new_session",
-                        Outcome {
-                            effect,
-                            steps: Vec::new(),
-                            created: Vec::new(),
-                        },
+                        Outcome::new(effect),
                     ));
                 }
             };
@@ -99,7 +98,7 @@ impl Server {
         ) {
             Ok(p) => p,
             Err(err) => {
-                return Err(err.into_operation("new_session", Outcome::not_sent()));
+                return Err(err.into_operation("new_session", Outcome::new(Effect::NotSent)));
             }
         };
         args.extend(prog_args);
@@ -107,7 +106,7 @@ impl Server {
         let cmd = match Command::with_args("new-session", &args) {
             Ok(c) => c,
             Err(err) => {
-                return Err(err.into_operation("new_session", Outcome::not_sent()));
+                return Err(err.into_operation("new_session", Outcome::new(Effect::NotSent)));
             }
         };
         let res = match self.run_checked(
@@ -128,11 +127,7 @@ impl Server {
                 };
                 return Err(err.into_operation(
                     "new_session",
-                    Outcome {
-                        effect,
-                        steps: Vec::new(),
-                        created: Vec::new(),
-                    },
+                    Outcome::new(effect),
                 ));
             }
         };
@@ -170,11 +165,7 @@ impl Server {
                 }
                 return Err(err.into_operation(
                     "new_session",
-                    Outcome {
-                        effect: Effect::Confirmed,
-                        steps: Vec::new(),
-                        created,
-                    },
+                    Outcome::new(Effect::Confirmed).with_created(created),
                 ));
             }
         }
@@ -310,11 +301,11 @@ impl Server {
                 None => continue,
             };
             let name = row.get(1).cloned().unwrap_or_default();
-            let path = parse_path_field(row.get(2), "session_path")?;
-            let created = parse_field::<i64>(row.get(3), "session_created")?;
-            let activity = parse_field::<i64>(row.get(4), "session_activity")?;
-            let attached = parse_field::<usize>(row.get(5), "session_attached")?;
-            let window_count = parse_field::<usize>(row.get(6), "session_windows")?;
+            let path = parse_path_field(row.get(2).map(String::as_str), "session_path")?;
+            let created = parse_field::<i64>(row.get(3).map(String::as_str), "session_created")?;
+            let activity = parse_field::<i64>(row.get(4).map(String::as_str), "session_activity")?;
+            let attached = parse_field::<usize>(row.get(5).map(String::as_str), "session_attached")?;
+            let window_count = parse_field::<usize>(row.get(6).map(String::as_str), "session_windows")?;
             let group = row.get(7).filter(|s| return !s.is_empty()).cloned();
 
             let mut raw = HashMap::new();
@@ -404,12 +395,12 @@ impl Server {
                 None => continue,
             };
             let name = row.get(2).cloned().unwrap_or_default();
-            let width = parse_field::<usize>(row.get(3), "window_width")?;
-            let height = parse_field::<usize>(row.get(4), "window_height")?;
-            let pane_count = parse_field::<usize>(row.get(5), "window_panes")?;
-            let layout = parse_field::<Layout>(row.get(6), "window_layout")?;
+            let width = parse_field::<usize>(row.get(3).map(String::as_str), "window_width")?;
+            let height = parse_field::<usize>(row.get(4).map(String::as_str), "window_height")?;
+            let pane_count = parse_field::<usize>(row.get(5).map(String::as_str), "window_panes")?;
+            let layout = parse_field::<Layout>(row.get(6).map(String::as_str), "window_layout")?;
             let zoomed = row.get(7).is_some_and(|s| return s == "1");
-            let index = parse_field::<usize>(row.get(8), "window_index")?;
+            let index = parse_field::<usize>(row.get(8).map(String::as_str), "window_index")?;
             let active = row.get(9).is_some_and(|s| return s == "1");
             let flags = row.get(10).cloned().unwrap_or_default();
 
@@ -493,10 +484,10 @@ impl Server {
                 None => continue,
             };
             let name = row.get(1).cloned().unwrap_or_default();
-            let width = parse_field::<usize>(row.get(2), "window_width")?;
-            let height = parse_field::<usize>(row.get(3), "window_height")?;
-            let pane_count = parse_field::<usize>(row.get(4), "window_panes")?;
-            let layout = parse_field::<Layout>(row.get(5), "window_layout")?;
+            let width = parse_field::<usize>(row.get(2).map(String::as_str), "window_width")?;
+            let height = parse_field::<usize>(row.get(3).map(String::as_str), "window_height")?;
+            let pane_count = parse_field::<usize>(row.get(4).map(String::as_str), "window_panes")?;
+            let layout = parse_field::<Layout>(row.get(5).map(String::as_str), "window_layout")?;
             let zoomed = row.get(6).is_some_and(|s| return s == "1");
 
             let mut raw = HashMap::new();
@@ -635,38 +626,38 @@ pub(crate) fn list_panes(
             None => continue,
         };
 
-        let session_id = parse_optional_field::<SessionId>(row.get(2), "session_id")?;
+        let session_id = parse_optional_field::<SessionId>(row.get(2).map(String::as_str), "session_id")?;
         let session_name = row.get(3).filter(|s| return !s.is_empty()).cloned();
         let window_name = row.get(4).filter(|s| return !s.is_empty()).cloned();
-        let window_index = parse_optional_field::<usize>(row.get(5), "window_index")?;
-        let index = parse_field::<usize>(row.get(6), "pane_index")?;
+        let window_index = parse_optional_field::<usize>(row.get(5).map(String::as_str), "window_index")?;
+        let index = parse_field::<usize>(row.get(6).map(String::as_str), "pane_index")?;
         let title = row.get(7).cloned().unwrap_or_default();
-        let current_path = parse_path_field(row.get(8), "pane_current_path")?;
+        let current_path = parse_path_field(row.get(8).map(String::as_str), "pane_current_path")?;
         let current_command = row.get(9).cloned().unwrap_or_default();
-        let pid = parse_optional_field::<u32>(row.get(10), "pane_pid")?;
+        let pid = parse_optional_field::<u32>(row.get(10).map(String::as_str), "pane_pid")?;
         let tty = row.get(11).cloned().unwrap_or_default();
-        let width = parse_field::<usize>(row.get(12), "pane_width")?;
-        let height = parse_field::<usize>(row.get(13), "pane_height")?;
-        let left = parse_field::<usize>(row.get(14), "pane_left")?;
-        let top = parse_field::<usize>(row.get(15), "pane_top")?;
+        let width = parse_field::<usize>(row.get(12).map(String::as_str), "pane_width")?;
+        let height = parse_field::<usize>(row.get(13).map(String::as_str), "pane_height")?;
+        let left = parse_field::<usize>(row.get(14).map(String::as_str), "pane_left")?;
+        let top = parse_field::<usize>(row.get(15).map(String::as_str), "pane_top")?;
         let active = row.get(16).is_some_and(|s| return s == "1");
-        let history_size = parse_field::<usize>(row.get(17), "history_size")?;
+        let history_size = parse_field::<usize>(row.get(17).map(String::as_str), "history_size")?;
         let alternate = row.get(18).is_some_and(|s| return s == "1");
         let dead = row.get(19).is_some_and(|s| return s == "1");
-        let dead_status = parse_optional_field::<i32>(row.get(20), "pane_dead_status")?;
-        let cursor_x = parse_field::<usize>(row.get(21), "cursor_x")?;
-        let cursor_y = parse_field::<usize>(row.get(22), "cursor_y")?;
+        let dead_status = parse_optional_field::<i32>(row.get(20).map(String::as_str), "pane_dead_status")?;
+        let cursor_x = parse_field::<usize>(row.get(21).map(String::as_str), "cursor_x")?;
+        let cursor_y = parse_field::<usize>(row.get(22).map(String::as_str), "cursor_y")?;
         let mode = row.get(23).filter(|s| return !s.is_empty()).cloned();
 
         let selection_present = row.get(24).is_some_and(|s| return s == "1");
         let selection = if selection_present {
             Some(SelectionInfo {
-                start_x: parse_field::<usize>(row.get(25), "selection_start_x")?,
-                start_y: parse_field::<usize>(row.get(26), "selection_start_y")?,
-                end_x: parse_field::<usize>(row.get(27), "selection_end_x")?,
-                end_y: parse_field::<usize>(row.get(28), "selection_end_y")?,
+                start_x: parse_field::<usize>(row.get(25).map(String::as_str), "selection_start_x")?,
+                start_y: parse_field::<usize>(row.get(26).map(String::as_str), "selection_start_y")?,
+                end_x: parse_field::<usize>(row.get(27).map(String::as_str), "selection_end_x")?,
+                end_y: parse_field::<usize>(row.get(28).map(String::as_str), "selection_end_y")?,
                 rectangle: row.get(29).is_some_and(|s| return s == "1"),
-                scroll_position: parse_field::<usize>(row.get(30), "scroll_position")?,
+                scroll_position: parse_field::<usize>(row.get(30).map(String::as_str), "scroll_position")?,
             })
         } else {
             None
@@ -764,14 +755,14 @@ impl Server {
             };
             let name = ClientName::new(name_str)?;
             let tty = row.get(1).cloned().unwrap_or_default();
-            let pid = parse_optional_field::<u32>(row.get(2), "client_pid")?;
-            let created = parse_field::<i64>(row.get(3), "client_created")?;
-            let activity = parse_field::<i64>(row.get(4), "client_activity")?;
+            let pid = parse_optional_field::<u32>(row.get(2).map(String::as_str), "client_pid")?;
+            let created = parse_field::<i64>(row.get(3).map(String::as_str), "client_created")?;
+            let activity = parse_field::<i64>(row.get(4).map(String::as_str), "client_activity")?;
             // Control clients can omit terminal dimensions. Preserve zero for absence,
             // but reject malformed nonempty values.
-            let width = parse_optional_field::<usize>(row.get(5), "client_width")?.unwrap_or(0);
-            let height = parse_optional_field::<usize>(row.get(6), "client_height")?.unwrap_or(0);
-            let session_id = parse_optional_field::<SessionId>(row.get(7), "session_id")?;
+            let width = parse_optional_field::<usize>(row.get(5).map(String::as_str), "client_width")?.unwrap_or(0);
+            let height = parse_optional_field::<usize>(row.get(6).map(String::as_str), "client_height")?.unwrap_or(0);
+            let session_id = parse_optional_field::<SessionId>(row.get(7).map(String::as_str), "session_id")?;
             let control = row.get(8).is_some_and(|s| return s == "1");
             let read_only = row.get(9).is_some_and(|s| return s == "1");
             let flags_str = row.get(10).cloned().unwrap_or_default();

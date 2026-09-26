@@ -1,7 +1,7 @@
 //! Netstring record encoding, decoding, and tmux format string generators.
 
 use crate::error::{Error, Result};
-use std::io::{BufRead, Cursor};
+use std::io::BufRead;
 use std::path::PathBuf;
 use std::str::{FromStr, from_utf8};
 
@@ -12,7 +12,7 @@ const MAX_HEADER_FIELDS: usize = 1024;
 const MIN_RECORD_OVERHEAD: usize = 3;
 
 /// Parses a required typed field from a string reference.
-pub(crate) fn parse_field<T: FromStr>(value: Option<&String>, name: &str) -> Result<T> {
+pub(crate) fn parse_field<T: FromStr>(value: Option<&str>, name: &str) -> Result<T> {
     let value = value.ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
     return value
         .parse()
@@ -21,80 +21,20 @@ pub(crate) fn parse_field<T: FromStr>(value: Option<&String>, name: &str) -> Res
 
 /// An empty optional field represents absence; malformed nonempty values are errors.
 pub(crate) fn parse_optional_field<T: FromStr>(
-    value: Option<&String>,
+    value: Option<&str>,
     name: &str,
 ) -> Result<Option<T>> {
-    if value.is_some_and(String::is_empty) {
+    if value.is_some_and(str::is_empty) {
         return Ok(None);
     }
     return parse_field(value, name).map(Some);
 }
 
-/// Parses a required typed field from raw bytes without substituting a default on malformed input.
-#[cfg(test)]
-pub(crate) fn parse_bytes_field<T: FromStr>(value: Option<&[u8]>, name: &str) -> Result<T> {
-    let bytes = value.ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
-    let text =
-        from_utf8(bytes).map_err(|_| return Error::Protocol(format!("invalid utf-8 in {name}")))?;
-    return text
-        .parse()
-        .map_err(|_| return Error::Protocol(format!("invalid {name}: {text:?}")));
-}
-
 /// Parses a path field from a string reference.
-pub(crate) fn parse_path_field(value: Option<&String>, name: &str) -> Result<PathBuf> {
+pub(crate) fn parse_path_field(value: Option<&str>, name: &str) -> Result<PathBuf> {
     let s = value.ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
     return Ok(PathBuf::from(s));
 }
-
-/// Parses a path field preserving arbitrary non-UTF-8 bytes losslessly on Unix.
-#[cfg(test)]
-pub(crate) fn parse_path_bytes_field(value: Option<&[u8]>, name: &str) -> Result<PathBuf> {
-    let bytes = value.ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
-    #[cfg(unix)]
-    {
-        use std::ffi::OsString;
-        use std::os::unix::ffi::OsStringExt;
-        return Ok(PathBuf::from(OsString::from_vec(bytes.to_vec())));
-    }
-    #[cfg(not(unix))]
-    {
-        return Ok(PathBuf::from(String::from_utf8_lossy(bytes).into_owned()));
-    }
-}
-
-/// An empty optional path field represents absence.
-#[cfg(test)]
-pub(crate) fn parse_optional_path_field(
-    value: Option<&String>,
-    name: &str,
-) -> Result<Option<PathBuf>> {
-    if value.is_some_and(String::is_empty) {
-        return Ok(None);
-    }
-    return parse_path_field(value, name).map(Some);
-}
-
-/// Decodes free-form text using lossy UTF-8 so arbitrary bytes never break record parsing.
-#[cfg(test)]
-pub(crate) fn parse_lossy_string_field<S: AsRef<[u8]> + ?Sized>(value: Option<&S>) -> String {
-    return value.map_or_else(String::new, |b| {
-        return String::from_utf8_lossy(b.as_ref()).into_owned();
-    });
-}
-
-/// Decodes an optional free-form text field, returning None if empty or absent.
-#[cfg(test)]
-pub(crate) fn parse_optional_lossy_string_field<S: AsRef<[u8]> + ?Sized>(
-    value: Option<&S>,
-) -> Option<String> {
-    let s = parse_lossy_string_field(value);
-    if s.is_empty() {
-        return None;
-    }
-    return Some(s);
-}
-
 /// Generates a tmux format string that formats requested field names into a length-prefixed netstring record.
 #[must_use]
 pub(crate) fn record_format(fields: &[&str]) -> String {
@@ -114,32 +54,6 @@ pub(crate) fn expressions_format(exprs: &[&str]) -> String {
         use std::fmt::Write as _;
         let _ = write!(out, "#{{n:#{{l:}}{expr}}}:{expr},");
     }
-    return out;
-}
-
-/// Generates a tmux format string that formats a single expression into a netstring record.
-#[cfg(test)]
-#[must_use]
-pub(crate) fn expression_format(expr: &str) -> String {
-    return expressions_format(&[expr]);
-}
-
-/// Encodes a list of string values into wire record bytes with terminating LF.
-#[cfg(test)]
-#[must_use]
-pub(crate) fn encode_record(values: &[&str]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let header = format!("{RECORD_PREFIX}{}:", values.len());
-    out.extend_from_slice(header.as_bytes());
-
-    for &v in values {
-        let field_hdr = format!("{}:", v.len());
-        out.extend_from_slice(field_hdr.as_bytes());
-        out.extend_from_slice(v.as_bytes());
-        out.push(b',');
-    }
-
-    out.push(b'\n');
     return out;
 }
 
@@ -283,22 +197,17 @@ pub(crate) fn read_record_bytes_fields<R: BufRead>(
 /// Parses all records from the provided raw byte output as raw bytes, verifying expected field count on each row.
 pub(crate) fn parse_records_bytes(data: &[u8], field_count: usize) -> Result<Vec<Vec<Vec<u8>>>> {
     let mut out = Vec::new();
-    let mut cursor = Cursor::new(data);
+    let mut rem = data;
 
-    while (cursor.position() as usize) < data.len() {
-        let remaining = data.len().saturating_sub(cursor.position() as usize);
-        if remaining == 0 {
-            break;
-        }
-
-        let fields = read_record_bytes_fields(&mut cursor, remaining)?;
+    while !rem.is_empty() {
+        let len = rem.len();
+        let fields = read_record_bytes_fields(&mut rem, len)?;
         if fields.len() != field_count {
             return Err(Error::Protocol(format!(
                 "record field count mismatch: expected {field_count}, got {}",
                 fields.len()
             )));
         }
-
         out.push(fields);
     }
 
@@ -375,6 +284,73 @@ pub(crate) fn decode_octal(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn parse_bytes_field<T: FromStr>(value: Option<&[u8]>, name: &str) -> Result<T> {
+        let bytes = value.ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
+        let text =
+            from_utf8(bytes).map_err(|_| return Error::Protocol(format!("invalid utf-8 in {name}")))?;
+        return text
+            .parse()
+            .map_err(|_| return Error::Protocol(format!("invalid {name}: {text:?}")));
+    }
+
+    fn parse_path_bytes_field(value: Option<&[u8]>, name: &str) -> Result<PathBuf> {
+        let bytes = value.ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
+        #[cfg(unix)]
+        {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt;
+            return Ok(PathBuf::from(OsString::from_vec(bytes.to_vec())));
+        }
+        #[cfg(not(unix))]
+        {
+            return Ok(PathBuf::from(String::from_utf8_lossy(bytes).into_owned()));
+        }
+    }
+
+    fn parse_optional_path_field(
+        value: Option<&str>,
+        name: &str,
+    ) -> Result<Option<PathBuf>> {
+        if value.is_some_and(str::is_empty) {
+            return Ok(None);
+        }
+        return parse_path_field(value, name).map(Some);
+    }
+
+    fn parse_lossy_string_field<S: AsRef<[u8]> + ?Sized>(value: Option<&S>) -> String {
+        return value.map_or_else(String::new, |b| {
+            return String::from_utf8_lossy(b.as_ref()).into_owned();
+        });
+    }
+    fn parse_optional_lossy_string_field<S: AsRef<[u8]> + ?Sized>(
+        value: Option<&S>,
+    ) -> Option<String> {
+        let s = parse_lossy_string_field(value);
+        if s.is_empty() {
+            return None;
+        }
+        return Some(s);
+    }
+
+    fn expression_format(expr: &str) -> String {
+        return expressions_format(&[expr]);
+    }
+
+    fn encode_record(values: &[&str]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let header = format!("{RECORD_PREFIX}{}:", values.len());
+        out.extend_from_slice(header.as_bytes());
+
+        for &v in values {
+            let field_hdr = format!("{}:", v.len());
+            out.extend_from_slice(field_hdr.as_bytes());
+            out.extend_from_slice(v.as_bytes());
+            out.push(b',');
+        }
+
+        out.push(b'\n');
+        return out;
+    }
     use std::io::Cursor;
 
     #[test]
@@ -619,7 +595,7 @@ mod tests {
 
         assert!(parse_bytes_field::<usize>(Some(&byte_rows[0][1]), "invalid_utf8").is_err());
 
-        let opt_path = parse_optional_path_field(Some(&"abc".to_string()), "opt_path").unwrap();
+        let opt_path = parse_optional_path_field(Some("abc"), "opt_path").unwrap();
         assert_eq!(opt_path, Some(PathBuf::from("abc")));
 
         let lossy = parse_lossy_string_field(Some(&b"\xe9"[..]));

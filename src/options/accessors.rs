@@ -1,13 +1,14 @@
 //! Strongly-typed option accessors across server, session, window, and pane scopes.
 
 use super::{PaneOptions, ServerOptions, SessionOptions, SetOptionOptions, WindowOptions};
-use crate::error::Result;
+use crate::error::{Error, Result};
 
-fn parse_bool(val: Option<String>) -> Option<bool> {
+fn parse_bool(val: Option<String>) -> Result<Option<bool>> {
     match val.as_deref() {
-        Some("on" | "yes" | "1") => return Some(true),
-        Some("off" | "no" | "0") => return Some(false),
-        _ => return None,
+        None | Some("") => return Ok(None),
+        Some("on" | "yes" | "1") => return Ok(Some(true)),
+        Some("off" | "no" | "0") => return Ok(Some(false)),
+        Some(s) => return Err(Error::Protocol(format!("invalid boolean option value: {s:?}"))),
     }
 }
 
@@ -15,14 +16,22 @@ fn bool_str(val: bool) -> &'static str {
     if val { return "on" } else { return "off" }
 }
 
-fn parse_usize(val: Option<String>) -> Option<usize> {
-    return val.and_then(|s| return s.parse::<usize>().ok());
+fn parse_usize(val: Option<String>) -> Result<Option<usize>> {
+    match val.as_deref() {
+        None | Some("") => return Ok(None),
+        Some(s) => {
+            return s
+                .parse::<usize>()
+                .map(Some)
+                .map_err(|_| return Error::Protocol(format!("invalid integer option value: {s:?}")));
+        }
+    }
 }
 
 impl ServerOptions {
     /// Gets the `escape-time` option in milliseconds.
     pub fn escape_time(&self) -> Result<Option<usize>> {
-        return self.get("escape-time").map(parse_usize);
+        return self.get("escape-time").and_then(parse_usize);
     }
 
     /// Sets the `escape-time` option in milliseconds.
@@ -38,7 +47,7 @@ impl ServerOptions {
 
     /// Gets the `buffer-limit` option.
     pub fn buffer_limit(&self) -> Result<Option<usize>> {
-        return self.get("buffer-limit").map(parse_usize);
+        return self.get("buffer-limit").and_then(parse_usize);
     }
 
     /// Sets the `buffer-limit` option.
@@ -54,7 +63,7 @@ impl ServerOptions {
 
     /// Gets the `exit-empty` option.
     pub fn exit_empty(&self) -> Result<Option<bool>> {
-        return self.get("exit-empty").map(parse_bool);
+        return self.get("exit-empty").and_then(parse_bool);
     }
 
     /// Sets the `exit-empty` option.
@@ -70,7 +79,7 @@ impl ServerOptions {
 
     /// Gets the `exit-unattached` option.
     pub fn exit_unattached(&self) -> Result<Option<bool>> {
-        return self.get("exit-unattached").map(parse_bool);
+        return self.get("exit-unattached").and_then(parse_bool);
     }
 
     /// Sets the `exit-unattached` option.
@@ -120,7 +129,7 @@ impl ServerOptions {
 impl SessionOptions {
     /// Gets the `history-limit` option in lines.
     pub fn history_limit(&self) -> Result<Option<usize>> {
-        return self.get("history-limit").map(parse_usize);
+        return self.get("history-limit").and_then(parse_usize);
     }
 
     /// Sets the `history-limit` option in lines.
@@ -136,7 +145,7 @@ impl SessionOptions {
 
     /// Gets the `base-index` option.
     pub fn base_index(&self) -> Result<Option<usize>> {
-        return self.get("base-index").map(parse_usize);
+        return self.get("base-index").and_then(parse_usize);
     }
 
     /// Sets the `base-index` option.
@@ -152,7 +161,7 @@ impl SessionOptions {
 
     /// Gets the `display-time` option in milliseconds.
     pub fn display_time(&self) -> Result<Option<usize>> {
-        return self.get("display-time").map(parse_usize);
+        return self.get("display-time").and_then(parse_usize);
     }
 
     /// Sets the `display-time` option in milliseconds.
@@ -168,7 +177,7 @@ impl SessionOptions {
 
     /// Gets the `repeat-time` option in milliseconds.
     pub fn repeat_time(&self) -> Result<Option<usize>> {
-        return self.get("repeat-time").map(parse_usize);
+        return self.get("repeat-time").and_then(parse_usize);
     }
 
     /// Sets the `repeat-time` option in milliseconds.
@@ -200,7 +209,7 @@ impl SessionOptions {
 
     /// Gets the `status-interval` option in seconds.
     pub fn status_interval(&self) -> Result<Option<usize>> {
-        return self.get("status-interval").map(parse_usize);
+        return self.get("status-interval").and_then(parse_usize);
     }
 
     /// Sets the `status-interval` option in seconds.
@@ -248,7 +257,7 @@ impl SessionOptions {
 
     /// Gets the `mouse` option.
     pub fn mouse(&self) -> Result<Option<bool>> {
-        return self.get("mouse").map(parse_bool);
+        return self.get("mouse").and_then(parse_bool);
     }
 
     /// Sets the `mouse` option.
@@ -280,7 +289,7 @@ impl SessionOptions {
 
     /// Gets the `set-titles` option.
     pub fn titles(&self) -> Result<Option<bool>> {
-        return self.get("set-titles").map(parse_bool);
+        return self.get("set-titles").and_then(parse_bool);
     }
 
     /// Sets the `set-titles` option.
@@ -330,7 +339,7 @@ impl SessionOptions {
 impl WindowOptions {
     /// Gets the `aggressive-resize` option.
     pub fn aggressive_resize(&self) -> Result<Option<bool>> {
-        return self.get("aggressive-resize").map(parse_bool);
+        return self.get("aggressive-resize").and_then(parse_bool);
     }
 
     /// Sets the `aggressive-resize` option.
@@ -346,7 +355,7 @@ impl WindowOptions {
 
     /// Gets the `automatic-rename` option.
     pub fn automatic_rename(&self) -> Result<Option<bool>> {
-        return self.get("automatic-rename").map(parse_bool);
+        return self.get("automatic-rename").and_then(parse_bool);
     }
 
     /// Sets the `automatic-rename` option.
@@ -362,7 +371,7 @@ impl WindowOptions {
 
     /// Gets the `main-pane-width` option in cells.
     pub fn main_pane_width(&self) -> Result<Option<usize>> {
-        return self.get("main-pane-width").map(parse_usize);
+        return self.get("main-pane-width").and_then(parse_usize);
     }
 
     /// Sets the `main-pane-width` option in cells.
@@ -378,7 +387,7 @@ impl WindowOptions {
 
     /// Gets the `main-pane-height` option in cells.
     pub fn main_pane_height(&self) -> Result<Option<usize>> {
-        return self.get("main-pane-height").map(parse_usize);
+        return self.get("main-pane-height").and_then(parse_usize);
     }
 
     /// Sets the `main-pane-height` option in cells.
@@ -410,7 +419,7 @@ impl WindowOptions {
 
     /// Gets the `monitor-activity` option.
     pub fn monitor_activity(&self) -> Result<Option<bool>> {
-        return self.get("monitor-activity").map(parse_bool);
+        return self.get("monitor-activity").and_then(parse_bool);
     }
 
     /// Sets the `monitor-activity` option.
@@ -426,7 +435,7 @@ impl WindowOptions {
 
     /// Gets the `monitor-bell` option.
     pub fn monitor_bell(&self) -> Result<Option<bool>> {
-        return self.get("monitor-bell").map(parse_bool);
+        return self.get("monitor-bell").and_then(parse_bool);
     }
 
     /// Sets the `monitor-bell` option.
@@ -442,7 +451,7 @@ impl WindowOptions {
 
     /// Gets the `pane-base-index` option.
     pub fn pane_base_index(&self) -> Result<Option<usize>> {
-        return self.get("pane-base-index").map(parse_usize);
+        return self.get("pane-base-index").and_then(parse_usize);
     }
 
     /// Sets the `pane-base-index` option.
@@ -458,7 +467,7 @@ impl WindowOptions {
 
     /// Gets the `synchronize-panes` option.
     pub fn synchronize_panes(&self) -> Result<Option<bool>> {
-        return self.get("synchronize-panes").map(parse_bool);
+        return self.get("synchronize-panes").and_then(parse_bool);
     }
 
     /// Sets the `synchronize-panes` option.
@@ -476,7 +485,7 @@ impl WindowOptions {
 impl PaneOptions {
     /// Gets the `allow-rename` option.
     pub fn allow_rename(&self) -> Result<Option<bool>> {
-        return self.get("allow-rename").map(parse_bool);
+        return self.get("allow-rename").and_then(parse_bool);
     }
 
     /// Sets the `allow-rename` option.
@@ -492,7 +501,7 @@ impl PaneOptions {
 
     /// Gets the `alternate-screen` option.
     pub fn alternate_screen(&self) -> Result<Option<bool>> {
-        return self.get("alternate-screen").map(parse_bool);
+        return self.get("alternate-screen").and_then(parse_bool);
     }
 
     /// Sets the `alternate-screen` option.
@@ -572,7 +581,7 @@ impl PaneOptions {
 
     /// Gets the `synchronize-panes` option for this pane.
     pub fn synchronize_panes(&self) -> Result<Option<bool>> {
-        return self.get("synchronize-panes").map(parse_bool);
+        return self.get("synchronize-panes").and_then(parse_bool);
     }
 
     /// Sets the `synchronize-panes` option for this pane.
