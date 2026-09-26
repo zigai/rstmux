@@ -628,6 +628,9 @@ fn test_event_stream_channel_operations() {
 
     let stream = conn.events(EventOptions::default()).unwrap();
 
+    // Drain any initial attachment events before testing timeout
+    while stream.recv_timeout(Duration::from_millis(20)).is_ok() {}
+
     // With no events pending, recv_timeout returns Err(RecvTimeoutError::Timeout) on timeout
     assert_eq!(
         stream.recv_timeout(Duration::from_millis(50)),
