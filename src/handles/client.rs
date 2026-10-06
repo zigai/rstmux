@@ -12,6 +12,7 @@ use crate::query::QueryOptions;
 use crate::records::ClientInfo;
 use crate::server::Server;
 use crate::wire::{literal_format, valid_string};
+use std::time::Instant;
 
 /// An opaque handle to an attached client terminal.
 #[derive(Debug, Clone)]
@@ -22,6 +23,11 @@ pub struct Client {
 
 impl Client {
     /// Constructs a client handle from a client terminal identifier and server.
+    ///
+    /// # Errors
+    ///
+    /// Fails if listing clients fails or yields malformed records, or if the named client is
+    /// absent or changes identity.
     pub fn from_name(server: Server, name: ClientName) -> Result<Self> {
         let clients = server.clients()?;
         let info = clients
@@ -49,21 +55,45 @@ impl Client {
     }
 
     /// Evaluates an explicit tmux format expression in this client's context.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a NUL-containing expression, a changed client or daemon, a failed tmux query,
+    /// or malformed format output.
     pub fn format(&self, expr: &str) -> Result<Vec<u8>> {
-        return self.handle.format(self.name.as_str(), ObjectKind::Client, expr);
+        return self
+            .handle
+            .format(self.name.as_str(), ObjectKind::Client, expr);
     }
 
     /// Evaluates multiple explicit tmux format expressions in this client's context.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a NUL-containing expression, a changed client or daemon, a failed tmux query,
+    /// or malformed format output.
     pub fn format_multi(&self, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
-        return self.handle.format_multi(self.name.as_str(), ObjectKind::Client, exprs);
+        return self
+            .handle
+            .format_multi(self.name.as_str(), ObjectKind::Client, exprs);
     }
 
     /// Queries the server for current point-in-time metadata of this client.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the client is absent, listing clients fails, or the returned client records are
+    /// malformed.
     pub fn info(&self) -> Result<ClientInfo> {
         return self.info_with(&QueryOptions::default());
     }
 
     /// Queries the server for metadata of this client with custom query options.
+    ///
+    /// # Errors
+    ///
+    /// Fails for invalid query options, a failed client query, malformed records, or an absent
+    /// client.
     pub fn info_with(&self, opts: &QueryOptions) -> Result<ClientInfo> {
         let mut opts = opts.clone();
         let filter = format!(
@@ -72,6 +102,7 @@ impl Client {
         );
         opts.filter = Some(filter);
         let clients = self.handle.server().clients_with(&opts)?;
+
         return clients
             .into_iter()
             .next()
@@ -79,6 +110,10 @@ impl Client {
     }
 
     /// Detaches this client from its active session via `detach-client`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the client or daemon changed, or tmux rejects `detach-client`.
     pub fn detach(&self) -> Result<()> {
         self.handle
             .act("detach-client", &["-t", self.name.as_str()])?;
@@ -86,6 +121,11 @@ impl Client {
     }
 
     /// Switches this client to display a different session via `switch-client`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the client or daemon changed, or tmux rejects the target session in
+    /// `switch-client`.
     pub fn switch(&self, target_session: &SessionId) -> Result<()> {
         self.handle.act(
             "switch-client",
@@ -95,6 +135,10 @@ impl Client {
     }
 
     /// Refreshes the client terminal via `refresh-client`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the client or daemon changed, or tmux rejects `refresh-client`.
     pub fn refresh(&self, opts: RefreshOptions) -> Result<()> {
         let mut args = vec!["-t".to_string(), self.name.as_str().to_string()];
         if opts.status {
@@ -122,6 +166,7 @@ impl Client {
             args.push("-R".to_string());
             args.push(r.to_string());
         }
+
         if let Some(size) = opts.size {
             args.push("-C".to_string());
             args.push(format!("{}x{}", size.width, size.height));
@@ -132,22 +177,43 @@ impl Client {
     }
 
     /// Displays an interactive menu on this client via `display-menu`.
-    pub fn menu(&self, menu: &Menu, opts: MenuOptions) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the menu is invalid, the bound client changed,
+    /// tmux rejects it, or the caller's deadline expires.
+    pub fn menu(&self, menu: &Menu, opts: MenuOptions, deadline: Instant) -> Result<()> {
         let mut args = vec!["-c".to_string(), self.name.as_str().to_string()];
         args.extend(menu_args(menu, &opts)?);
-        self.handle.act("display-menu", &args)?;
+        self.handle
+            .act_until("display-menu", &args, deadline, false)?;
         return Ok(());
     }
 
     /// Displays a popup window on this client via `display-popup`.
-    pub fn popup(&self, opts: PopupOptions) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the client is in control mode, the options are invalid, the bound
+    /// client changed, tmux rejects it, or the caller's deadline expires. An early dismissal succeeds.
+    pub fn popup(&self, opts: PopupOptions, deadline: Instant) -> Result<()> {
+        if self.info()?.control {
+            return Err(Error::TransportUnsupported(
+                "popups require an interactive client".to_string(),
+            ));
+        }
         let mut args = vec!["-c".to_string(), self.name.as_str().to_string()];
         args.extend(popup_args(&opts)?);
-        self.handle.act("display-popup", &args)?;
+        self.handle
+            .act_until("display-popup", &args, deadline, true)?;
         return Ok(());
     }
 
     /// Closes any currently active popup on this client.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the client or daemon changed, or tmux rejects `display-popup -C`.
     pub fn close_popup(&self) -> Result<()> {
         self.handle
             .act("display-popup", &["-C", "-c", self.name.as_str()])?;
@@ -157,6 +223,11 @@ impl Client {
     /// Shows a prompt on this client terminal via `command-prompt -b`.
     ///
     /// Returns once the prompt is displayed; the template runs when the user submits it.
+    ///
+    /// # Errors
+    ///
+    /// Fails for invalid prompt arguments, a changed client or daemon, or a rejected
+    /// `command-prompt`.
     pub fn prompt(&self, prompt_text: &str, opts: PromptOptions) -> Result<()> {
         let mut args = vec!["-t".to_string(), self.name.as_str().to_string()];
         args.extend(prompt_args(prompt_text, &opts)?);
@@ -165,11 +236,12 @@ impl Client {
     }
 
     /// Displays pane index indicators on this client via `display-panes`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the client or daemon changed, or tmux rejects `display-panes`.
     pub fn display_panes(&self, opts: DisplayPanesOptions) -> Result<()> {
         let mut args = vec!["-t".to_string(), self.name.as_str().to_string()];
-        if opts.background {
-            args.push("-b".to_string());
-        }
         if opts.ignore_keys {
             args.push("-N".to_string());
         }
@@ -186,6 +258,11 @@ impl Client {
     }
 
     /// Displays a message on this client's status line via `display-message`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the message contains NUL, the client or daemon changed, or tmux rejects
+    /// `display-message`.
     pub fn message(&self, text: &str) -> Result<()> {
         if !valid_string(text) {
             return Err(Error::InvalidArgument("message contains NUL".to_string()));

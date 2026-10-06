@@ -23,7 +23,7 @@ fn test_dispatcher_sequential_dispatch() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     // First command
@@ -54,7 +54,7 @@ fn test_dispatcher_multiline_response_matching() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     let cmd = Command::with_args("display-message", &["-p", "alpha\nbeta\ngamma\ndelta"]).unwrap();
@@ -77,7 +77,7 @@ fn test_dispatcher_command_failure_diagnostics() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     // Invalid flag to trigger %error from tmux
@@ -107,7 +107,7 @@ fn test_dispatcher_concurrent_command_conflict() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     let mut handles = Vec::new();
@@ -142,7 +142,7 @@ fn test_dispatcher_post_close_command_rejection() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     conn.close().unwrap();
@@ -164,7 +164,7 @@ fn test_dispatcher_connection_state_lifecycle() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     assert!(
@@ -190,14 +190,14 @@ fn test_dispatcher_concurrent_close_safe() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     let mut handles = Vec::new();
     for _ in 0..8 {
         let conn_clone = conn.clone();
         handles.push(thread::spawn(move || {
-            let _ = conn_clone.close();
+            conn_clone.close().unwrap();
         }));
     }
 
@@ -215,7 +215,7 @@ fn test_dispatcher_event_stream_while_dispatching() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     let stream = conn.events(EventOptions::default()).unwrap();
@@ -257,7 +257,7 @@ fn test_dispatcher_watch_format() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     let res = conn.watch_format("my_format_var", "#{session_name}");
@@ -272,7 +272,7 @@ fn test_dispatcher_watch_format_invalid_arguments() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     // Embedded NUL in format variable name
@@ -298,7 +298,7 @@ fn test_dispatcher_set_pane_output() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     let pane_id = PaneId::new("%0").unwrap();
@@ -326,7 +326,7 @@ fn test_dispatcher_client_lookup() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     let client = conn.client().unwrap();
@@ -358,6 +358,7 @@ fn test_dispatcher_no_echo_control_connection() {
     let binary = env::var("TMUX_TEST_BINARY").unwrap_or_else(|_| return "tmux".to_string());
     let mut cmd = CommandBuilder::new(binary);
     cmd.env("TERM", "xterm-256color");
+
     if let Ok(p) = env::var("PATH") {
         cmd.env("PATH", p);
     }
@@ -389,16 +390,23 @@ fn test_dispatcher_no_echo_control_connection() {
     });
 
     thread::sleep(Duration::from_millis(200));
+
     writer
         .write_all(b"display-message -p no-echo-verified\n")
         .unwrap();
     writer.flush().unwrap();
 
     thread::sleep(Duration::from_millis(200));
+
     let guard = output.lock();
     let out = String::from_utf8_lossy(&guard).to_string();
     assert!(out.contains("no-echo-verified"));
 
-    let _ = child.kill();
-    let _ = child.wait();
+    if let Err(error) = child.kill() {
+        assert!(
+            child.try_wait().unwrap().is_some(),
+            "failed to stop PTY child: {error}"
+        );
+    }
+    child.wait().unwrap();
 }

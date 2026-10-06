@@ -34,6 +34,7 @@ pub struct Size {
     /// Height in rows.
     pub height: usize,
 }
+
 impl Size {
     /// Constructs a [`Size`] with the given width and height dimensions.
     #[must_use]
@@ -41,7 +42,6 @@ impl Size {
         return Self { width, height };
     }
 }
-
 
 // tmux treats a single program operand as shell text; this fixed launcher forces an
 // execvp of a zero-argument executable instead.
@@ -86,6 +86,10 @@ impl Program {
     /// Adds a single argument to this program execution.
     ///
     /// Returns [`Error::InvalidArgument`] for [`Program::Shell`] or [`Program::Default`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] for a shell or default program, or an argument containing NUL.
     pub fn arg(mut self, arg: impl AsRef<str>) -> Result<Self> {
         let Self::Exec { args, .. } = &mut self else {
             return Err(Error::InvalidArgument(
@@ -99,6 +103,10 @@ impl Program {
     /// Adds multiple arguments to this program execution.
     ///
     /// Returns [`Error::InvalidArgument`] for [`Program::Shell`] or [`Program::Default`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] for a shell or default program, or an argument containing NUL.
     pub fn args(mut self, new_args: &[impl AsRef<str>]) -> Result<Self> {
         let Self::Exec { args, .. } = &mut self else {
             return Err(Error::InvalidArgument(
@@ -108,6 +116,7 @@ impl Program {
         for a in new_args {
             args.push(a.as_ref().to_string());
         }
+
         return Ok(self);
     }
 
@@ -118,6 +127,10 @@ impl Program {
     }
 
     /// Returns the argv tokens representing this program execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] if an executable name, argument, or shell command contains NUL.
     pub fn argv(&self) -> Result<Vec<String>> {
         match self {
             Self::Default => return Ok(Vec::new()),
@@ -144,21 +157,21 @@ impl Program {
                     out.push(command.clone());
                     out.extend(args.clone());
                     return Ok(out);
-                } else {
-                    if command.starts_with('-') && !command.contains('/') {
-                        return Err(Error::Unsupported(
-                            "zero-argument executable beginning with dash; use an explicit path"
-                                .to_string(),
-                        ));
-                    }
-                    return Ok(vec![
-                        "/bin/sh".to_string(),
-                        "-c".to_string(),
-                        EXEC_LAUNCHER.to_string(),
-                        "rstmux-exec".to_string(),
-                        command.clone(),
-                    ]);
                 }
+
+                if command.starts_with('-') && !command.contains('/') {
+                    return Err(Error::Unsupported(
+                        "zero-argument executable beginning with dash; use an explicit path"
+                            .to_string(),
+                    ));
+                }
+                return Ok(vec![
+                    "/bin/sh".to_string(),
+                    "-c".to_string(),
+                    EXEC_LAUNCHER.to_string(),
+                    "rstmux-exec".to_string(),
+                    command.clone(),
+                ]);
             }
             Self::Shell(script) => {
                 if !valid_string(script) {
@@ -479,6 +492,10 @@ fn wrap_program_env(
 }
 
 /// Formats program arguments, directory, and environment into tmux command tokens.
+///
+/// # Errors
+///
+/// Returns an error for invalid working directory or environment names and values, or invalid program arguments.
 pub fn build_program_args(
     dir: Option<&Path>,
     env: Option<&HashMap<String, String>>,
@@ -489,6 +506,7 @@ pub fn build_program_args(
 
     if let Some(d) = dir {
         let path_str = path_to_str(d, "directory")?;
+
         args.push("-c".to_string());
         args.push(literal_format(path_str));
     }

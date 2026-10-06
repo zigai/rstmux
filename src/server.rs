@@ -7,6 +7,7 @@ use std::fs::canonicalize;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::sync::Arc;
+use std::time::Instant;
 
 use rustix::process::{Pid, Signal, getuid, kill_process};
 
@@ -101,6 +102,10 @@ impl Server {
     /// Validates and freezes configuration into an immutable [`Server`] handle.
     ///
     /// This method does NOT spawn a process or contact a daemon.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] if the configured socket, path, or terminal features are invalid.
     pub fn new(config: Config) -> Result<Self> {
         config.validate()?;
 
@@ -239,6 +244,10 @@ impl Server {
     /// Executes a single raw tmux command with default run options.
     ///
     /// A nonzero exit status is returned in [`CommandResult::exit_code`], not as an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tmux process cannot start, times out, or exceeds the configured I/O limits.
     pub fn run(&self, cmd: &Command) -> Result<CommandResult> {
         return self.run_with(cmd, RunOptions::default());
     }
@@ -246,11 +255,29 @@ impl Server {
     /// Executes a single raw tmux command with explicit run options.
     ///
     /// A nonzero exit status is returned in [`CommandResult::exit_code`], not as an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid command input, process launch or I/O failure, timeout, or an exceeded byte limit.
     pub fn run_with(&self, cmd: &Command, opts: RunOptions) -> Result<CommandResult> {
         let mut full_args = self.base_args(opts.start);
         full_args.extend(cmd.wire_args());
 
         return self.inner.runner.execute(&full_args, opts.input.as_deref());
+    }
+
+    pub(crate) fn run_with_until(
+        &self,
+        cmd: &Command,
+        opts: RunOptions,
+        deadline: Instant,
+    ) -> Result<CommandResult> {
+        let mut full_args = self.base_args(opts.start);
+        full_args.extend(cmd.wire_args());
+        return self
+            .inner
+            .runner
+            .execute_until(&full_args, opts.input.as_deref(), deadline);
     }
 
     pub(crate) fn run_checked(&self, cmd: &Command, opts: RunOptions) -> Result<CommandResult> {
@@ -264,21 +291,59 @@ impl Server {
     /// On a bound server the command is guarded so it only runs on the bound daemon;
     /// raw [`Self::run_with`] stays endpoint-relative.
     pub(crate) fn run_typed(&self, cmd: &Command, opts: RunOptions) -> Result<CommandResult> {
-        let Some(bound) = &self.inner.bound else {
-            return self.run_with(cmd, opts);
+        return self.run_typed_with(cmd, opts, None);
+    }
+
+    pub(crate) fn run_typed_until(
+        &self,
+        cmd: &Command,
+        opts: RunOptions,
+        deadline: Instant,
+    ) -> Result<CommandResult> {
+        return self.run_typed_with(cmd, opts, Some(deadline));
+    }
+
+    fn run_typed_with(
+        &self,
+        cmd: &Command,
+        opts: RunOptions,
+        deadline: Option<Instant>,
+    ) -> Result<CommandResult> {
+        let guarded = match &self.inner.bound {
+            Some(bound) => Some(guard::wrap(
+                &CommandSequence::new(vec![cmd.clone()]),
+                bound,
+                None,
+                None,
+            )?),
+            None => None,
         };
-        let guarded = guard::wrap(&CommandSequence::new(vec![cmd.clone()]), bound, None, None)?;
-        let mut result = self.run_with(&guarded, opts)?;
-        guard::unwrap(&mut result, guard::GuardScope::Server)?;
+        let command = guarded.as_ref().unwrap_or(cmd);
+
+        let mut result = match deadline {
+            Some(deadline) => self.run_with_until(command, opts, deadline)?,
+            None => self.run_with(command, opts)?,
+        };
+        if guarded.is_some() {
+            guard::unwrap(&mut result, guard::GuardScope::Server)?;
+        }
         return Ok(result);
     }
 
     /// Executes a sequence of raw tmux commands with default run options.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if serialization fails, tmux cannot start, or the command exceeds the timeout or I/O limits.
     pub fn run_sequence(&self, seq: &CommandSequence) -> Result<CommandResult> {
         return self.run_sequence_with(seq, RunOptions::default());
     }
 
     /// Executes a sequence of raw tmux commands with explicit run options.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid sequence input, serialization failure, process failure, timeout, or exceeded I/O limits.
     pub fn run_sequence_with(
         &self,
         seq: &CommandSequence,
@@ -289,9 +354,14 @@ impl Server {
 
         return self.inner.runner.execute(&full_args, opts.input.as_deref());
     }
+
     /// Verifies communication with the daemon and returns its runtime identity.
     ///
     /// Requires an active running daemon and fails with [`Error::NoServer`] if none is listening.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NoServer`] if no daemon is listening, or an error for a failed query or malformed identity record.
     pub fn probe(&self) -> Result<ServerInfo> {
         let fmt = record_format(&IDENTITY_FIELDS);
         let cmd = Command::with_args("display-message", &["-p", &fmt])?;
@@ -343,15 +413,24 @@ impl Server {
     }
 
     /// Returns the installed tmux executable version without starting or contacting a daemon.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if tmux cannot start or exits unsuccessfully, or its version text is not valid UTF-8.
     pub fn version(&self) -> Result<String> {
         let output = self.execute_args(&["-V".to_string()], None)?;
         output.check_success("-V")?;
-        let s = String::from_utf8(output.stdout)
-            .map_err(|_| return Error::Protocol("version output is not utf-8".to_string()))?;
+        let s = String::from_utf8(output.stdout).map_err(|source| {
+            return Error::protocol_source("version output is not utf-8", source);
+        })?;
         return Ok(s.trim().to_string());
     }
 
     /// Returns the tmux command usage string without starting or contacting a daemon.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if tmux cannot start, output exceeds its byte limit, or the usage text is not valid UTF-8.
     pub fn usage(&self) -> Result<String> {
         let output = self.execute_args(&["-h".to_string()], None)?;
         let s = if !output.stdout.is_empty() {
@@ -359,17 +438,25 @@ impl Server {
         } else {
             String::from_utf8(output.stderr)
         }
-        .map_err(|_| return Error::Protocol("usage output is not utf-8".to_string()))?;
+        .map_err(|source| return Error::protocol_source("usage output is not utf-8", source))?;
         return Ok(s.trim().to_string());
     }
 
     /// Sends `SIGUSR1` to the active tmux daemon requesting that it recreate its listening socket file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the daemon cannot be probed or the signal cannot be delivered.
     pub fn recreate_socket(&self) -> Result<()> {
         let info = self.probe()?;
         return send_signal(info.identity.pid, Signal::USR1);
     }
 
     /// Sends `SIGUSR2` to the active tmux daemon toggling debug logging on or off.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the daemon cannot be probed or the signal cannot be delivered.
     pub fn toggle_logging(&self) -> Result<()> {
         let info = self.probe()?;
         return send_signal(info.identity.pid, Signal::USR2);

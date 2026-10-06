@@ -25,6 +25,11 @@ pub struct TmuxTestServer {
 
 impl TmuxTestServer {
     /// Starts an isolated tmux daemon on a private socket in a temporary directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the directory or configuration file cannot be created,
+    /// or a tmux error if the initial session cannot start.
     pub fn new() -> Result<Self> {
         let dir = TempDir::new()?;
         let socket_path = dir.path().join("s");
@@ -84,6 +89,7 @@ impl TmuxTestServer {
 
 impl Deref for TmuxTestServer {
     type Target = Server;
+
     fn deref(&self) -> &Self::Target {
         return &self.server;
     }
@@ -94,13 +100,14 @@ impl Drop for TmuxTestServer {
         // The socket lives in this fixture's private directory, so whatever daemon
         // answers on it belongs to the fixture; no PID can be reused onto it.
         if let Ok(command) = Command::new("kill-server") {
-            let _ = self.server.run_with(
+            // The daemon may already have exited; Drop has no error channel for cleanup.
+            drop(self.server.run_with(
                 &command,
                 RunOptions {
                     start: StartPolicy::ExistingOnly,
                     input: None,
                 },
-            );
+            ));
         }
     }
 }

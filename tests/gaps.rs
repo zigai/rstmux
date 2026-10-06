@@ -1,6 +1,6 @@
 //! Integration tests covering residual commands and gap audit scenarios.
 //!
-//! Inherited from gotmux/test/gaps_test.go: clock-mode, send-prefix, clear-history,
+//! Inherited from `gotmux/test/gaps_test.go`: clock-mode, send-prefix, clear-history,
 //! rotate-window, and lock commands.
 
 use rstmux::command::Command;

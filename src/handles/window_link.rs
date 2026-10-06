@@ -24,6 +24,10 @@ pub struct WindowLink {
 
 impl WindowLink {
     /// Constructs a new [`WindowLink`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if probing the daemon fails (including when no server is listening).
     pub fn new(
         server: Server,
         session_id: SessionId,
@@ -83,21 +87,45 @@ impl WindowLink {
     }
 
     /// Evaluates an explicit tmux format expression in this window link's context.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a NUL-containing expression, a changed window link or daemon, a failed tmux
+    /// query, or malformed format output.
     pub fn format(&self, expr: &str) -> Result<Vec<u8>> {
-        return self.handle.format(&self.target(), ObjectKind::WindowLink, expr);
+        return self
+            .handle
+            .format(&self.target(), ObjectKind::WindowLink, expr);
     }
 
     /// Evaluates multiple explicit tmux format expressions in this window link's context.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a NUL-containing expression, a changed window link or daemon, a failed tmux
+    /// query, or malformed format output.
     pub fn format_multi(&self, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
-        return self.handle.format_multi(&self.target(), ObjectKind::WindowLink, exprs);
+        return self
+            .handle
+            .format_multi(&self.target(), ObjectKind::WindowLink, exprs);
     }
 
     /// Queries the server for current point-in-time metadata of this window link slot.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the link is absent, the session or daemon changed, or listing its windows fails
+    /// or returns malformed records.
     pub fn info(&self) -> Result<WindowLinkInfo> {
         return self.info_with(&QueryOptions::default());
     }
 
     /// Queries the server for metadata of this window link slot with custom query options.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the link is absent, the session or daemon changed, or listing its windows fails
+    /// or returns malformed records.
     pub fn info_with(&self, _opts: &QueryOptions) -> Result<WindowLinkInfo> {
         let links = self.session()?.windows()?;
         return links
@@ -107,6 +135,10 @@ impl WindowLink {
     }
 
     /// Returns the underlying window handle.
+    ///
+    /// # Errors
+    ///
+    /// This method currently has no error paths; it only constructs a window handle.
     pub fn window(&self) -> Result<Window> {
         return Ok(Window::from_handle(
             self.handle.sibling(),
@@ -115,6 +147,10 @@ impl WindowLink {
     }
 
     /// Returns the parent session handle.
+    ///
+    /// # Errors
+    ///
+    /// This method currently has no error paths; it only constructs a session handle.
     pub fn session(&self) -> Result<Session> {
         return Ok(Session::from_handle(
             self.handle.sibling(),
@@ -123,6 +159,10 @@ impl WindowLink {
     }
 
     /// Focuses this window link in its session via `select-window`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the link or daemon changed, or tmux rejects `select-window`.
     pub fn select(&self) -> Result<()> {
         self.handle.act("select-window", &["-t", &self.target()])?;
         return Ok(());
@@ -131,6 +171,10 @@ impl WindowLink {
     /// Unlinks this window from the session via `unlink-window`.
     ///
     /// If `force` is true, passes `-k` to kill the window if this was its last link.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the link or daemon changed, or tmux rejects `unlink-window`.
     pub fn unlink(&self, force: bool) -> Result<()> {
         let mut args = vec!["-t".to_string(), self.target()];
         if force {
@@ -142,6 +186,11 @@ impl WindowLink {
     }
 
     /// Moves this window to another session slot via `move-window`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the link or daemon changed, tmux rejects the move, or the destination slot
+    /// query fails or is ambiguous.
     pub fn move_to(
         &self,
         dst_session: &SessionId,
@@ -180,6 +229,10 @@ impl WindowLink {
     }
 
     /// Swaps this window with another window slot via `swap-window`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if this link or its daemon changed, or tmux rejects `swap-window`.
     pub fn swap_with(&self, other: &Self) -> Result<()> {
         self.handle.act(
             "swap-window",

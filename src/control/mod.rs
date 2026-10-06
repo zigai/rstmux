@@ -20,9 +20,9 @@ pub use stream::{EventOptions, EventStream, RecvError, RecvTimeoutError};
 
 use self::dispatch::Dispatcher;
 use crate::error::{Error, Result};
-use crate::handles::{Client, PaneId, Session};
+use crate::handles::{Client, PaneId, SessionId};
 use crate::server::Server;
-use crate::wire::{literal_format, valid_string};
+use crate::wire::{literal_format, valid_string, valid_window_name};
 
 /// Options configuring an interactive tmux control mode connection (`-C` / `-CC`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -70,11 +70,20 @@ pub struct ControlConnection {
 
 impl ControlConnection {
     /// Subscribes to event notifications matching the given options.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Closed`] if the connection has closed.
     pub fn events(&self, opts: EventOptions) -> Result<EventStream> {
         return self.dispatcher.subscribe(&opts);
     }
 
     /// Dispatches a tmux command over the persistent control wire and waits for its response.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the connection closes, the command cannot be sent, or the
+    /// control response is malformed or exceeds the configured limits.
     pub fn send_command(&self, cmd: &Command) -> Result<CommandResult> {
         return self.dispatcher.send_command(cmd);
     }
@@ -85,6 +94,11 @@ impl ControlConnection {
     ///
     /// Event streams disconnect after any queued events have been consumed,
     /// even while this connection or its clones remain alive.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ShutdownIncomplete`] if worker shutdown exceeds three seconds,
+    /// or an I/O error if the worker panicked.
     pub fn close(&self) -> Result<()> {
         return self.dispatcher.close();
     }
@@ -96,6 +110,11 @@ impl ControlConnection {
     }
 
     /// Subscribes to a format evaluation variable via `refresh-client -B`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] for NUL in a format name or expression;
+    /// returns a command or connection error if tmux rejects the request.
     pub fn watch_format(&self, name: &str, format: &str) -> Result<()> {
         if !valid_string(name) || !valid_string(format) {
             return Err(Error::InvalidArgument(
@@ -109,6 +128,10 @@ impl ControlConnection {
     }
 
     /// Enables or disables pane output forwarding via `refresh-client -A`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if tmux rejects the pane or the control connection closes.
     pub fn set_pane_output(&self, pane_id: &PaneId, enabled: bool) -> Result<()> {
         let state = if enabled { "on" } else { "off" };
         let spec = format!("{}:{state}", pane_id.as_str());
@@ -118,6 +141,11 @@ impl ControlConnection {
     }
 
     /// Identifies the client terminal associated with this control connection by matching process ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns a query error if clients cannot be listed, or [`Error::NotFound`] if no
+    /// matching client appears during the lookup.
     pub fn client(&self) -> Result<Client> {
         let child_pid = self.dispatcher.child_pid();
         for _ in 0..30 {
@@ -127,6 +155,7 @@ impl ControlConnection {
                     return c.handle(self.server.clone());
                 }
             }
+
             thread::sleep(Duration::from_millis(15));
         }
         return Err(Error::NotFound(
@@ -137,9 +166,14 @@ impl ControlConnection {
 
 impl Server {
     /// Opens an interactive control mode connection attached to an existing session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the session cannot be attached, the control process
+    /// cannot start, or its initial response cannot be decoded.
     pub fn open_control(
         &self,
-        session: &Session,
+        session: &SessionId,
         opts: ControlOptions,
     ) -> Result<ControlConnection> {
         let mut args = self.base_args(StartPolicy::ExistingOnly);
@@ -151,7 +185,7 @@ impl Server {
 
         args.push("attach-session".to_string());
         args.push("-t".to_string());
-        args.push(session.id().as_str().to_string());
+        args.push(session.as_str().to_string());
 
         if !opts.client_flags.is_empty() {
             args.push("-f".to_string());
@@ -161,6 +195,11 @@ impl Server {
     }
 
     /// Launches a new session attached directly to an interactive control mode connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid session or window options, a failed control
+    /// process launch, or an invalid initial control response.
     pub fn open_control_new_session(
         &self,
         opts: ControlNewSessionOptions,
@@ -183,8 +222,9 @@ impl Server {
             args.push("-s".to_string());
             args.push(literal_format(name));
         }
+
         if let Some(win) = &opts.window {
-            if !valid_string(win) {
+            if !valid_window_name(win) {
                 return Err(Error::InvalidArgument("invalid window name".to_string()));
             }
             args.push("-n".to_string());
@@ -219,6 +259,7 @@ impl Server {
 
         return self.spawn_control_connection(&args);
     }
+
     fn spawn_control_connection(&self, args: &[String]) -> Result<ControlConnection> {
         let mut std_cmd = self.prepare_std_command(args);
         std_cmd.stdin(Stdio::piped());

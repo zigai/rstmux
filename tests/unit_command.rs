@@ -92,7 +92,7 @@ fn test_command_to_control_line_quoting() {
     assert_eq!(clean.to_control_line().unwrap(), "list-windows -a");
 }
 
-/// Tests constructing a CommandSequence, verifying length, immutability, and wire args flattening.
+/// Tests constructing a `CommandSequence`, verifying length, immutability, and wire args flattening.
 #[test]
 fn test_command_sequence_construction_and_flattening() {
     let cmd1 = Command::with_args("new-session", &["-d", "-s", "dev"]).unwrap();
@@ -125,7 +125,7 @@ fn test_command_sequence_construction_and_flattening() {
     );
 }
 
-/// Tests that an empty CommandSequence has zero length, is_empty true, and empty wire args.
+/// Tests that an empty `CommandSequence` has zero length, `is_empty` true, and empty wire args.
 #[test]
 fn test_command_sequence_empty() {
     let seq = CommandSequence::default();
@@ -186,6 +186,35 @@ fn test_parse_sequence_syntax_errors() {
     assert!(parse_sequence("{display}").is_err());
     assert!(parse_sequence("x\ny").is_err());
     assert!(parse_sequence("x ; ; y").is_err());
+}
+
+#[test]
+fn parsed_command_text_rejects_tmux_expansion() {
+    for text in [
+        "display-message $HOME",
+        "display-message a$HOME",
+        "display-message ${HOME}",
+        "display-message \"$HOME\"",
+        "display-message \"a $_x\"",
+        "display-message ~",
+        "display-message ~/x",
+        "display-message \"~/x\"",
+        "display-message a\"~\"",
+    ] {
+        assert!(parse_sequence(text).is_err(), "accepted {text:?}");
+    }
+
+    for (text, expected) in [
+        ("display-message '$HOME'", "$HOME"),
+        (r"display-message \$HOME", "$HOME"),
+        ("display-message '~/x'", "~/x"),
+        ("display-message a~", "a~"),
+        ("display-message \"a~\"", "a~"),
+        ("display-message $0", "$0"),
+    ] {
+        let parsed = parse_sequence(text).unwrap();
+        assert_eq!(parsed.commands()[0].args(), &[expected], "{text:?}");
+    }
 }
 
 /// Tests parsing a standard command line with socket path, config file, and subcommands.

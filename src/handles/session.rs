@@ -1,7 +1,6 @@
 //! Session handle operations and lifecycle management.
 use std::collections::HashMap;
 
-use crate::command::CommandSequence;
 use crate::create::{NewWindowOptions, Placement, build_program_args};
 use crate::environment::EnvironmentScope;
 use crate::error::{Error, ObjectKind, Result};
@@ -10,10 +9,11 @@ use crate::handles::{SessionId, WindowId, WindowLink};
 use crate::hooks::HookScope;
 use crate::options::SessionOptions;
 use crate::query::QueryOptions;
-use crate::query::list_panes;
 use crate::records::{PaneInfo, SessionInfo, WindowLinkInfo};
 use crate::server::Server;
-use crate::wire::{literal_format, parse_field, parse_records, record_format, valid_string};
+use crate::wire::{
+    literal_format, parse_field, parse_records, record_format, valid_string, valid_window_name,
+};
 
 /// An opaque handle to a tmux session bound to a verified daemon identity.
 #[derive(Debug, Clone)]
@@ -24,6 +24,10 @@ pub struct Session {
 
 impl Session {
     /// Constructs a session handle from a canonical session ID and server.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon probe fails (including when no server is listening).
     pub fn from_id(server: Server, id: SessionId) -> Result<Self> {
         return Ok(Self::from_handle(Handle::probe(server)?, id));
     }
@@ -46,6 +50,11 @@ impl Session {
     }
 
     /// Queries the current human-readable session name (`#{session_name}`).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon changed, tmux cannot display the session name, or its output is not
+    /// UTF-8.
     pub fn name(&self) -> Result<String> {
         let res = self.handle.act(
             "display-message",
@@ -55,25 +64,49 @@ impl Session {
     }
 
     /// Evaluates an explicit tmux format expression in this session's context.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a NUL-containing expression, a changed daemon, a failed tmux query, or
+    /// malformed format output.
     pub fn format(&self, expr: &str) -> Result<Vec<u8>> {
-        return self.handle.format(self.id.as_str(), ObjectKind::Session, expr);
+        return self
+            .handle
+            .format(self.id.as_str(), ObjectKind::Session, expr);
     }
 
     /// Evaluates multiple explicit tmux format expressions in this session's context.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a NUL-containing expression, a changed daemon, a failed tmux query, or
+    /// malformed format output.
     pub fn format_multi(&self, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
-        return self.handle.format_multi(self.id.as_str(), ObjectKind::Session, exprs);
+        return self
+            .handle
+            .format_multi(self.id.as_str(), ObjectKind::Session, exprs);
     }
 
     /// Queries the server for current point-in-time metadata of this session.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the session is absent, the bound daemon changed, or tmux returns malformed
+    /// session records.
     pub fn info(&self) -> Result<SessionInfo> {
         return self.info_with(&QueryOptions::default());
     }
 
     /// Queries the server for metadata of this session with custom query options.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the session is absent, the bound daemon changed,
+    /// the query options are invalid, or tmux returns malformed records.
     pub fn info_with(&self, opts: &QueryOptions) -> Result<SessionInfo> {
         let mut query_opts = opts.clone();
         query_opts.filter = Some(format!("#{{==:#{{session_id}},{}}}", self.id.as_str()));
-        let sessions = self.handle.server().sessions_with(&query_opts)?;
+        let sessions = self.handle.bound_server().sessions_with(&query_opts)?;
         return sessions
             .into_iter()
             .next()
@@ -81,6 +114,10 @@ impl Session {
     }
 
     /// Renames the session via `rename-session`.
+    ///
+    /// # Errors
+    ///
+    /// Fails for an invalid session name, a changed daemon, or a rejected `rename-session` command.
     pub fn rename(&self, new_name: &str) -> Result<()> {
         if !valid_string(new_name) || new_name.is_empty() || new_name.contains([':', '.', '\\']) {
             return Err(Error::InvalidArgument(format!(
@@ -96,24 +133,55 @@ impl Session {
     }
 
     /// Destroys this session and all its unshared windows via `kill-session`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon changed or tmux rejects `kill-session` (for example, if the session
+    /// is gone).
     pub fn kill(&self) -> Result<()> {
         self.handle.act("kill-session", &["-t", self.id.as_str()])?;
         return Ok(());
     }
 
+    /// Renumbers this session's windows according to its base-index option.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the bound daemon changed or tmux rejects the move.
+    pub fn renumber_windows(&self) -> Result<()> {
+        self.handle.act(
+            "move-window",
+            &["-r", "-t", &format!("{}:", self.id.as_str())],
+        )?;
+        return Ok(());
+    }
+
     /// Selects the previously active window in this session via `last-window`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon changed or tmux rejects `last-window` (for example, without a
+    /// previous window).
     pub fn last_window(&self) -> Result<()> {
         self.handle.act("last-window", &["-t", self.id.as_str()])?;
         return Ok(());
     }
 
     /// Moves focus to the next window in this session via `next-window`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon changed or tmux rejects `next-window`.
     pub fn next_window(&self) -> Result<()> {
         self.handle.act("next-window", &["-t", self.id.as_str()])?;
         return Ok(());
     }
 
     /// Moves focus to the previous window in this session via `previous-window`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon changed or tmux rejects `previous-window`.
     pub fn previous_window(&self) -> Result<()> {
         self.handle
             .act("previous-window", &["-t", self.id.as_str()])?;
@@ -121,6 +189,11 @@ impl Session {
     }
 
     /// Creates a new window in this session via `new-window`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid window options, a changed daemon or session,
+    /// a failed command, or a malformed new-window record.
     pub fn new_window(&self, opts: NewWindowOptions) -> Result<WindowLink> {
         let target = opts.index.map_or_else(
             || return format!("{}:", self.id.as_str()),
@@ -135,7 +208,7 @@ impl Session {
         ];
 
         if let Some(name) = &opts.name {
-            if !valid_string(name) {
+            if !valid_window_name(name) {
                 return Err(Error::InvalidArgument("invalid window name".to_string()));
             }
             args.push("-n".to_string());
@@ -172,10 +245,11 @@ impl Session {
         })?;
 
         let win_id = WindowId::new(w_id_str)?;
-        let win_idx = idx_str.parse::<usize>().map_err(|_| {
-            return Error::Protocol(format!(
-                "invalid window index in new-window output: {idx_str}"
-            ));
+        let win_idx = idx_str.parse::<usize>().map_err(|source| {
+            return Error::protocol_source(
+                format!("invalid window index in new-window output: {idx_str}"),
+                source,
+            );
         })?;
 
         return Ok(WindowLink::from_handle(
@@ -187,6 +261,11 @@ impl Session {
     }
 
     /// Lists all windows linked into this session via `list-windows`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon or session changed, `list-windows` fails, or its records contain
+    /// invalid fields.
     pub fn windows(&self) -> Result<Vec<WindowLinkInfo>> {
         let fields = [
             "session_id",
@@ -233,13 +312,26 @@ impl Session {
     }
 
     /// Lists all panes inside this session via `list-panes -s`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the daemon or session changed, the list command fails,
+    /// or the pane records are malformed.
     pub fn panes(&self) -> Result<Vec<PaneInfo>> {
-        let args = vec!["-s".to_string(), "-t".to_string(), self.id.to_string()];
-        return list_panes(args, &[], |cmd| {
-            return self
-                .handle
-                .act_sequence(&CommandSequence::new(vec![cmd.clone()]));
-        });
+        return self.panes_with(&QueryOptions::default());
+    }
+
+    /// Lists panes in this session matching the query options.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid fields or filters, a changed daemon,
+    /// a failed list command, or malformed records.
+    pub fn panes_with(&self, opts: &QueryOptions) -> Result<Vec<PaneInfo>> {
+        return self
+            .handle
+            .bound_server()
+            .panes_in_session_with(&self.id, opts);
     }
 
     /// Returns an accessor for session-scoped configuration options.

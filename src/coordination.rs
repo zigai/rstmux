@@ -1,6 +1,7 @@
 //! Synchronization channels (`wait-for`), source files, format conditions, and shell scripts.
 
 use std::path::Path;
+use std::time::Instant;
 
 use crate::command::{Command, CommandResult, RunOptions};
 use crate::config::StartPolicy;
@@ -18,6 +19,7 @@ pub struct SourceOptions {
     /// Enables verbose logging during evaluation (`-v` flag).
     pub verbose: bool,
 }
+
 /// Execution mode for [`Server::run_shell`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ShellMode {
@@ -28,7 +30,6 @@ pub enum ShellMode {
     Background,
 }
 
-
 fn valid_channel_name(s: &str) -> bool {
     return !s.is_empty()
         && s.chars()
@@ -37,7 +38,12 @@ fn valid_channel_name(s: &str) -> bool {
 
 impl Server {
     /// Blocks until a signal is received on the named channel via `wait-for`.
-    pub fn wait_for(&self, channel: &str) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid channel, a failed tmux command,
+    /// or expiration of the caller's deadline.
+    pub fn wait_for(&self, channel: &str, deadline: Instant) -> Result<()> {
         if !valid_channel_name(channel) {
             return Err(Error::InvalidName {
                 kind: "channel",
@@ -46,17 +52,24 @@ impl Server {
         }
 
         let cmd = Command::with_args("wait-for", &[channel])?;
-        self.run_checked(
+        let result = self.run_typed_until(
             &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
+            deadline,
         )?;
+        result.check_success(cmd.name())?;
         return Ok(());
     }
 
     /// Wakes all waiters on the named channel (`wait-for -S`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidName`] for an invalid channel, or a command error if tmux
+    /// rejects the signal.
     pub fn signal(&self, channel: &str) -> Result<()> {
         if !valid_channel_name(channel) {
             return Err(Error::InvalidName {
@@ -77,7 +90,12 @@ impl Server {
     }
 
     /// Acquires a named channel lock (`wait-for -L`), blocking until available.
-    pub fn lock(&self, channel: &str) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid channel, a failed tmux command,
+    /// or expiration of the caller's deadline.
+    pub fn lock(&self, channel: &str, deadline: Instant) -> Result<()> {
         if !valid_channel_name(channel) {
             return Err(Error::InvalidName {
                 kind: "channel",
@@ -86,17 +104,24 @@ impl Server {
         }
 
         let cmd = Command::with_args("wait-for", &["-L", channel])?;
-        self.run_checked(
+        let result = self.run_typed_until(
             &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
                 input: None,
             },
+            deadline,
         )?;
+        result.check_success(cmd.name())?;
         return Ok(());
     }
 
     /// Releases a previously locked channel (`wait-for -U`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidName`] for an invalid channel, or a command error if tmux
+    /// rejects the unlock request.
     pub fn unlock(&self, channel: &str) -> Result<()> {
         if !valid_channel_name(channel) {
             return Err(Error::InvalidName {
@@ -117,6 +142,11 @@ impl Server {
     }
 
     /// Sources and executes commands from a file on the filesystem via `source-file`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a path with NUL or invalid UTF-8, a missing file unless
+    /// `opts.quiet` is set, or a tmux parse or execution failure.
     pub fn source_file(&self, path: &Path, opts: SourceOptions) -> Result<()> {
         let path_str = path_to_str(path, "path")?;
 
@@ -146,6 +176,11 @@ impl Server {
     }
 
     /// Evaluates multiline tmux configuration text dynamically via `source-file -`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the text exceeds the input limit, tmux rejects a command,
+    /// or writing to the tmux process fails.
     pub fn source_text(&self, text: &str, opts: SourceOptions) -> Result<()> {
         let mut args = Vec::new();
         if opts.parse_only {
@@ -171,7 +206,12 @@ impl Server {
         return Ok(());
     }
 
-    /// Evaluates a format condition and executes then_cmd or else_cmd accordingly via `if-shell -F`.
+    /// Evaluates a format condition and executes `then_cmd` or `else_cmd` accordingly via `if-shell -F`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a command cannot be serialized or tmux rejects the condition
+    /// or the selected command.
     pub fn if_format(
         &self,
         condition: &str,
@@ -201,6 +241,10 @@ impl Server {
     }
 
     /// Executes a shell script via `run-shell`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the script contains NUL or tmux cannot execute the request.
     pub fn run_shell(&self, script: &str, mode: ShellMode) -> Result<CommandResult> {
         let mut args = Vec::new();
         if mode == ShellMode::Background {

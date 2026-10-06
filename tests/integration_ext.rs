@@ -393,7 +393,7 @@ fn test_pane_move_between_windows() {
     assert_eq!(w2.panes().unwrap().len(), 2);
 }
 
-/// Tests joining a pane into another window with full_span and before flags.
+/// Tests joining a pane into another window with `full_span` and before flags.
 #[test]
 fn test_pane_join_with_options() {
     let server = TmuxTestServer::new().unwrap();
@@ -609,7 +609,7 @@ fn test_pane_pipe_output_lifecycle() {
     pane.stop_pipe().unwrap();
 }
 
-/// Tests pane capture with various flags: join_wrapped, include_escapes, and preserve_spaces.
+/// Tests pane capture with various flags: `join_wrapped`, `include_escapes`, and `preserve_spaces`.
 #[test]
 fn test_pane_capture_with_various_flags() {
     let server = TmuxTestServer::new().unwrap();

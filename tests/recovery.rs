@@ -69,8 +69,9 @@ fn test_daemon_replacement_stale_handle_rejection() {
     // 2. Kill Server A process directly via SIGKILL
     let raw_pid = i32::try_from(pid_a).unwrap();
     if let Some(proc_pid) = Pid::from_raw(raw_pid) {
-        let _ = kill_process(proc_pid, Signal::KILL);
+        kill_process(proc_pid, Signal::KILL).unwrap();
     }
+
     thread::sleep(Duration::from_millis(100));
 
     // 3. Start Server B on the EXACT same socket path with a new session "replacement"
@@ -118,7 +119,8 @@ fn test_daemon_replacement_stale_handle_rejection() {
     // Cleanup Server B
     let pid_b = info_b.identity.pid;
     let raw_pid_b = i32::try_from(pid_b).unwrap();
+
     if let Some(proc_pid) = Pid::from_raw(raw_pid_b) {
-        let _ = kill_process(proc_pid, Signal::KILL);
+        kill_process(proc_pid, Signal::KILL).unwrap();
     }
 }

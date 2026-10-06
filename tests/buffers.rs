@@ -110,6 +110,7 @@ fn test_paste_buffer_into_pane() {
         "expected pasted-content in output: {output}"
     );
 }
+
 #[cfg(unix)]
 #[test]
 fn test_buffer_file_non_utf8_path_rejected() {

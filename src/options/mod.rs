@@ -205,6 +205,7 @@ impl OptionTarget {
 
         let mut args = self.scope_args();
         args.push("-u".to_string());
+
         if cascade {
             args.push("-U".to_string());
         }
@@ -240,6 +241,7 @@ impl OptionTarget {
         )?;
 
         let out = res.stdout_string()?;
+
         let mut entries = Vec::new();
         for line in out.lines().filter(|line| return !line.is_empty()) {
             let (key, value) = line
@@ -254,7 +256,9 @@ impl OptionTarget {
                     return Error::InvalidArgument(format!("not an array option: {name}"));
                 })?
                 .parse::<usize>()
-                .map_err(|_| return Error::Protocol(format!("invalid array index: {key:?}")))?;
+                .map_err(|source| {
+                    return Error::protocol_source(format!("invalid array index: {key:?}"), source);
+                })?;
             let mut words = parse_words(value)?;
             if words.len() != 1 {
                 return Err(Error::Protocol(format!("malformed array value: {value:?}")));
@@ -305,6 +309,7 @@ impl OptionTarget {
         )?;
 
         let out = res.stdout_string()?;
+
         let mut entries = Vec::new();
         for line in out.lines().filter(|line| return !line.is_empty()) {
             let (raw_name, value) = match line.split_once(' ') {
@@ -344,36 +349,63 @@ impl ServerOptions {
     }
 
     /// Gets a server option value by name.
+    ///
+    /// # Errors
+    /// Returns an error if the option name is empty or contains NUL, the tmux query fails,
+    /// or its output is not valid UTF-8.
     pub fn get(&self, name: &str) -> Result<Option<String>> {
         return self.target.get(name);
     }
 
     /// Sets a server option.
+    ///
+    /// # Errors
+    /// Returns an error if the option name is empty or contains NUL, the value contains
+    /// NUL, or tmux rejects the setting.
     pub fn set(&self, name: &str, opts: SetOptionOptions) -> Result<()> {
         return self.target.set(name, opts);
     }
 
     /// Unsets a server option.
+    ///
+    /// # Errors
+    /// Returns an error if the option name is empty or contains NUL, or tmux rejects the
+    /// unset command.
     pub fn unset(&self, name: &str) -> Result<()> {
         return self.target.unset(name, false);
     }
 
     /// Reads an array option.
+    ///
+    /// # Errors
+    /// Returns an error if the name is empty, starts with `-`, or contains NUL; if tmux
+    /// rejects the query; or if its output has invalid UTF-8 or malformed array entries.
     pub fn array(&self, name: &str) -> Result<Vec<ArrayEntry>> {
         return self.target.array(name);
     }
 
     /// Updates slots in an array option.
+    ///
+    /// # Errors
+    /// Returns an error if setting or unsetting any indexed slot fails (for example, for a
+    /// name or value containing NUL or a tmux command failure).
     pub fn update_array(&self, name: &str, updates: &[ArrayUpdate]) -> Result<()> {
         return self.target.update_array(name, updates);
     }
 
     /// Lists all server options.
+    ///
+    /// # Errors
+    /// Returns an error if tmux rejects the query or its output is not valid UTF-8.
     pub fn list(&self, opts: ListOptionOptions) -> Result<Vec<OptionEntry>> {
         return self.target.list(opts);
     }
 
     /// Gets a custom `@user` option.
+    ///
+    /// # Errors
+    /// Returns an error if the derived `@` option name contains NUL, the tmux query fails,
+    /// or its output is not valid UTF-8.
     pub fn user(&self, name: &str) -> Result<Option<String>> {
         let opt_name = if name.starts_with('@') {
             name.to_string()
@@ -384,6 +416,10 @@ impl ServerOptions {
     }
 
     /// Sets a custom `@user` option.
+    ///
+    /// # Errors
+    /// Returns an error if the derived `@` option name or value contains NUL, or tmux
+    /// rejects the setting.
     pub fn set_user(&self, name: &str, value: &str) -> Result<()> {
         let opt_name = if name.starts_with('@') {
             name.to_string()
@@ -430,36 +466,63 @@ impl SessionOptions {
     }
 
     /// Gets a session option value by name.
+    ///
+    /// # Errors
+    /// Returns an error if the option name is empty or contains NUL, the tmux query fails,
+    /// or its output is not valid UTF-8.
     pub fn get(&self, name: &str) -> Result<Option<String>> {
         return self.target.get(name);
     }
 
     /// Sets a session option.
+    ///
+    /// # Errors
+    /// Returns an error if the option name is empty or contains NUL, the value contains
+    /// NUL, or tmux rejects the setting.
     pub fn set(&self, name: &str, opts: SetOptionOptions) -> Result<()> {
         return self.target.set(name, opts);
     }
 
     /// Unsets a session option.
+    ///
+    /// # Errors
+    /// Returns an error if the option name is empty or contains NUL, or tmux rejects the
+    /// unset command.
     pub fn unset(&self, name: &str) -> Result<()> {
         return self.target.unset(name, false);
     }
 
     /// Reads an array option.
+    ///
+    /// # Errors
+    /// Returns an error if the name is empty, starts with `-`, or contains NUL; if tmux
+    /// rejects the query; or if its output has invalid UTF-8 or malformed array entries.
     pub fn array(&self, name: &str) -> Result<Vec<ArrayEntry>> {
         return self.target.array(name);
     }
 
     /// Updates slots in an array option.
+    ///
+    /// # Errors
+    /// Returns an error if setting or unsetting any indexed slot fails (for example, for a
+    /// name or value containing NUL or a tmux command failure).
     pub fn update_array(&self, name: &str, updates: &[ArrayUpdate]) -> Result<()> {
         return self.target.update_array(name, updates);
     }
 
     /// Lists session options.
+    ///
+    /// # Errors
+    /// Returns an error if tmux rejects the query or its output is not valid UTF-8.
     pub fn list(&self, opts: ListOptionOptions) -> Result<Vec<OptionEntry>> {
         return self.target.list(opts);
     }
 
     /// Gets a custom `@user` option.
+    ///
+    /// # Errors
+    /// Returns an error if the derived `@` option name contains NUL, the tmux query fails,
+    /// or its output is not valid UTF-8.
     pub fn user(&self, name: &str) -> Result<Option<String>> {
         let opt_name = if name.starts_with('@') {
             name.to_string()
@@ -470,6 +533,10 @@ impl SessionOptions {
     }
 
     /// Sets a custom `@user` option.
+    ///
+    /// # Errors
+    /// Returns an error if the derived `@` option name or value contains NUL, or tmux
+    /// rejects the setting.
     pub fn set_user(&self, name: &str, value: &str) -> Result<()> {
         let opt_name = if name.starts_with('@') {
             name.to_string()
@@ -516,36 +583,63 @@ impl WindowOptions {
     }
 
     /// Gets a window option value by name.
+    ///
+    /// # Errors
+    /// Returns an error if the option name is empty or contains NUL, the tmux query fails,
+    /// or its output is not valid UTF-8.
     pub fn get(&self, name: &str) -> Result<Option<String>> {
         return self.target.get(name);
     }
 
     /// Sets a window option.
+    ///
+    /// # Errors
+    /// Returns an error if the option name is empty or contains NUL, the value contains
+    /// NUL, or tmux rejects the setting.
     pub fn set(&self, name: &str, opts: SetOptionOptions) -> Result<()> {
         return self.target.set(name, opts);
     }
 
     /// Unsets a window option.
+    ///
+    /// # Errors
+    /// Returns an error if the option name is empty or contains NUL, or tmux rejects the
+    /// unset command.
     pub fn unset(&self, name: &str, cascade: bool) -> Result<()> {
         return self.target.unset(name, cascade);
     }
 
     /// Reads an array option.
+    ///
+    /// # Errors
+    /// Returns an error if the name is empty, starts with `-`, or contains NUL; if tmux
+    /// rejects the query; or if its output has invalid UTF-8 or malformed array entries.
     pub fn array(&self, name: &str) -> Result<Vec<ArrayEntry>> {
         return self.target.array(name);
     }
 
     /// Updates slots in an array option.
+    ///
+    /// # Errors
+    /// Returns an error if setting or unsetting any indexed slot fails (for example, for a
+    /// name or value containing NUL or a tmux command failure).
     pub fn update_array(&self, name: &str, updates: &[ArrayUpdate]) -> Result<()> {
         return self.target.update_array(name, updates);
     }
 
     /// Lists window options.
+    ///
+    /// # Errors
+    /// Returns an error if tmux rejects the query or its output is not valid UTF-8.
     pub fn list(&self, opts: ListOptionOptions) -> Result<Vec<OptionEntry>> {
         return self.target.list(opts);
     }
 
     /// Gets a custom `@user` option.
+    ///
+    /// # Errors
+    /// Returns an error if the derived `@` option name contains NUL, the tmux query fails,
+    /// or its output is not valid UTF-8.
     pub fn user(&self, name: &str) -> Result<Option<String>> {
         let opt_name = if name.starts_with('@') {
             name.to_string()
@@ -556,6 +650,10 @@ impl WindowOptions {
     }
 
     /// Sets a custom `@user` option.
+    ///
+    /// # Errors
+    /// Returns an error if the derived `@` option name or value contains NUL, or tmux
+    /// rejects the setting.
     pub fn set_user(&self, name: &str, value: &str) -> Result<()> {
         let opt_name = if name.starts_with('@') {
             name.to_string()
@@ -591,36 +689,63 @@ impl PaneOptions {
     }
 
     /// Gets a pane option value by name.
+    ///
+    /// # Errors
+    /// Returns an error if the option name is empty or contains NUL, the tmux query fails,
+    /// or its output is not valid UTF-8.
     pub fn get(&self, name: &str) -> Result<Option<String>> {
         return self.target.get(name);
     }
 
     /// Sets a pane option.
+    ///
+    /// # Errors
+    /// Returns an error if the option name is empty or contains NUL, the value contains
+    /// NUL, or tmux rejects the setting.
     pub fn set(&self, name: &str, opts: SetOptionOptions) -> Result<()> {
         return self.target.set(name, opts);
     }
 
     /// Unsets a pane option.
+    ///
+    /// # Errors
+    /// Returns an error if the option name is empty or contains NUL, or tmux rejects the
+    /// unset command.
     pub fn unset(&self, name: &str) -> Result<()> {
         return self.target.unset(name, false);
     }
 
     /// Reads an array option.
+    ///
+    /// # Errors
+    /// Returns an error if the name is empty, starts with `-`, or contains NUL; if tmux
+    /// rejects the query; or if its output has invalid UTF-8 or malformed array entries.
     pub fn array(&self, name: &str) -> Result<Vec<ArrayEntry>> {
         return self.target.array(name);
     }
 
     /// Updates slots in an array option.
+    ///
+    /// # Errors
+    /// Returns an error if setting or unsetting any indexed slot fails (for example, for a
+    /// name or value containing NUL or a tmux command failure).
     pub fn update_array(&self, name: &str, updates: &[ArrayUpdate]) -> Result<()> {
         return self.target.update_array(name, updates);
     }
 
     /// Lists pane options.
+    ///
+    /// # Errors
+    /// Returns an error if tmux rejects the query or its output is not valid UTF-8.
     pub fn list(&self, opts: ListOptionOptions) -> Result<Vec<OptionEntry>> {
         return self.target.list(opts);
     }
 
     /// Gets a custom `@user` option.
+    ///
+    /// # Errors
+    /// Returns an error if the derived `@` option name contains NUL, the tmux query fails,
+    /// or its output is not valid UTF-8.
     pub fn user(&self, name: &str) -> Result<Option<String>> {
         let opt_name = if name.starts_with('@') {
             name.to_string()
@@ -631,6 +756,10 @@ impl PaneOptions {
     }
 
     /// Sets a custom `@user` option.
+    ///
+    /// # Errors
+    /// Returns an error if the derived `@` option name or value contains NUL, or tmux
+    /// rejects the setting.
     pub fn set_user(&self, name: &str, value: &str) -> Result<()> {
         let opt_name = if name.starts_with('@') {
             name.to_string()

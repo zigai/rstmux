@@ -1,7 +1,7 @@
 //! Subprocess execution runner with concurrency throttling, timeouts, and byte limits.
 
 use std::collections::HashMap;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Error as IoError, ErrorKind, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::PathBuf;
 use std::process::{Child, Command as StdCommand, Stdio};
@@ -32,15 +32,22 @@ impl Semaphore {
         };
     }
 
-    fn acquire(&self, start: Instant, timeout: Duration) -> Result<SemaphoreGuard<'_>> {
+    fn acquire(&self, deadline: Instant) -> Result<SemaphoreGuard<'_>> {
         let mut count = self.permits.lock();
         while *count == 0 {
-            let remaining = timeout.checked_sub(start.elapsed()).ok_or_else(timed_out)?;
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or_else(timed_out)?;
             if self.cond.wait_for(&mut count, remaining).timed_out() {
                 return Err(timed_out());
             }
         }
+
+        if Instant::now() >= deadline {
+            return Err(timed_out());
+        }
         *count = count.saturating_sub(1);
+
         return Ok(SemaphoreGuard { sem: self });
     }
 
@@ -97,6 +104,7 @@ impl Runner {
     pub(crate) fn prepare(&self, args: &[String]) -> StdCommand {
         let mut cmd = StdCommand::new(&self.binary);
         cmd.args(args);
+
         if let Some(dir) = &self.dir {
             cmd.current_dir(dir);
         }
@@ -116,14 +124,25 @@ impl Runner {
 
     /// Executes a tmux command with bounded, concurrent pipe I/O.
     pub(crate) fn execute(&self, args: &[String], input: Option<&[u8]>) -> Result<CommandResult> {
-        let start = Instant::now();
-        let timeout = self.limits.command_timeout;
-        let _guard = self.sem.acquire(start, timeout)?;
+        let deadline = Instant::now()
+            .checked_add(self.limits.command_timeout)
+            .ok_or_else(timed_out)?;
+        return self.execute_until(args, input, deadline);
+    }
+
+    pub(crate) fn execute_until(
+        &self,
+        args: &[String],
+        input: Option<&[u8]>,
+        deadline: Instant,
+    ) -> Result<CommandResult> {
+        let _guard = self.sem.acquire(deadline)?;
         let arg_bytes = args
             .iter()
             .map(String::len)
             .fold(0_usize, usize::saturating_add);
         let input_bytes = input.map_or(0, <[u8]>::len);
+
         if arg_bytes.saturating_add(input_bytes) > self.limits.input_bytes {
             return Err(Error::InputLimit);
         }
@@ -136,7 +155,8 @@ impl Runner {
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
         let mut child = cmd.spawn()?;
-        let result = self.collect_output(&mut child, input.unwrap_or(&[]), start);
+        let result = self.collect_output(&mut child, input.unwrap_or(&[]), deadline);
+
         // All pipes are closed before terminating/reaping the child on failure.
         if result.is_err() {
             terminate(&mut child)?;
@@ -148,11 +168,12 @@ impl Runner {
         &self,
         child: &mut Child,
         input: &[u8],
-        start: Instant,
+        deadline: Instant,
     ) -> Result<CommandResult> {
         let mut stdin = child.stdin.take();
         let mut stdout_pipe = child.stdout.take();
         let mut stderr_pipe = child.stderr.take();
+
         if let Some(pipe) = &stdin {
             set_nonblocking(pipe)?;
         }
@@ -165,15 +186,15 @@ impl Runner {
         let mut written = 0;
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
+
         loop {
-            let remaining = self
-                .limits
-                .command_timeout
-                .checked_sub(start.elapsed())
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
                 .ok_or_else(timed_out)?;
             let mut progress = read_pipe(&mut stdout_pipe, &mut stdout, self.limits.output_bytes)?;
             progress |= read_pipe(&mut stderr_pipe, &mut stderr, self.limits.output_bytes)?;
             progress |= write_pipe(&mut stdin, input, &mut written)?;
+
             if stdout_pipe.is_none()
                 && stderr_pipe.is_none()
                 && stdin.is_none()
@@ -258,15 +279,16 @@ pub(crate) fn read_pipe(
             if output.len().saturating_add(count) > limit {
                 return Err(Error::OutputLimit);
             }
-            output.extend_from_slice(&buffer[..count]);
+            let bytes = buffer.get(..count).ok_or_else(|| {
+                return Error::Io(IoError::new(
+                    ErrorKind::InvalidData,
+                    "reader reported more bytes than buffer capacity",
+                ));
+            })?;
+            output.extend_from_slice(bytes);
             return Ok(true);
         }
-        Err(error)
-            if matches!(
-                error.kind(),
-                ErrorKind::WouldBlock | ErrorKind::Interrupted
-            ) =>
-        {
+        Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
             return Ok(false);
         }
         Err(error) => return Err(Error::Io(error)),
@@ -284,10 +306,15 @@ pub(crate) fn write_pipe(
     let Some(writer) = pipe else {
         return Ok(false);
     };
-    let remaining = &input[*written..];
+    let remaining = input.get(*written..).ok_or_else(|| {
+        return Error::Io(IoError::new(
+            ErrorKind::InvalidInput,
+            "written byte count exceeds input length",
+        ));
+    })?;
     match writer.write(remaining) {
         Ok(0) => {
-            return Err(Error::Io(std::io::Error::new(
+            return Err(Error::Io(IoError::new(
                 ErrorKind::WriteZero,
                 "tmux stdin closed",
             )));
@@ -296,12 +323,7 @@ pub(crate) fn write_pipe(
             *written = written.saturating_add(count);
             return Ok(true);
         }
-        Err(error)
-            if matches!(
-                error.kind(),
-                ErrorKind::WouldBlock | ErrorKind::Interrupted
-            ) =>
-        {
+        Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
             return Ok(false);
         }
         Err(error) => return Err(Error::Io(error)),
@@ -393,6 +415,22 @@ mod tests {
     }
 
     #[test]
+    fn test_expired_deadline_does_not_start_a_process() {
+        let runner = Runner::new(
+            PathBuf::from("/nonexistent/rstmux-expired-deadline"),
+            None,
+            None,
+            Limits::default(),
+        );
+        let result = runner.execute_until(
+            &[],
+            None,
+            Instant::now().checked_sub(Duration::from_secs(1)).unwrap(),
+        );
+        assert!(matches!(result, Err(Error::Timeout)));
+    }
+
+    #[test]
     fn test_runner_timeout() {
         let limits = Limits {
             command_timeout: Duration::from_millis(50),
@@ -429,7 +467,7 @@ mod tests {
         };
         let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, limits);
         let start = Instant::now();
-        let _permit = runner.sem.acquire(start, limits.command_timeout).unwrap();
+        let _permit = runner.sem.acquire(start + limits.command_timeout).unwrap();
         let result = runner.execute(&["-c".to_string(), "printf unexpected".to_string()], None);
         assert!(matches!(result, Err(Error::Timeout)));
         assert!(start.elapsed() < Duration::from_secs(1));

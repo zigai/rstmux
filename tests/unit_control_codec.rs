@@ -1,6 +1,7 @@
 //! Unit tests for tmux control mode protocol framing, partial line reads,
 //! chunked stream buffering, and command delimiter parsing.
 
+use std::num::ParseIntError;
 use std::time::SystemTime;
 
 use rstmux::control::codec::{ControlFrame, parse_control_line};
@@ -273,7 +274,7 @@ fn test_codec_chunked_stream_line_accumulator() {
     );
 }
 
-/// Helper extension method to extract an Event from a ControlFrame for assertions.
+/// Helper extension method to extract an Event from a `ControlFrame` for assertions.
 trait ControlFrameExt {
     fn into_event(self) -> Option<Event>;
 }
@@ -396,12 +397,20 @@ fn test_codec_malformed_headers_and_invalid_utf8() {
         "%begin -1 1 0",
         "%begin +1 1 0",
         "%begin 1 1 0 extra",
+    ] {
+        assert!(
+            matches!(parse_line(header.as_bytes()), Err(Error::Protocol(_))),
+            "accepted {header:?}"
+        );
+    }
+
+    for header in [
         "%begin 18446744073709551616 1 0",
         "%begin 1 18446744073709551616 0",
         "%end 1 1 4294967296",
     ] {
         assert!(
-            matches!(parse_line(header.as_bytes()), Err(Error::Protocol(_))),
+            matches!(parse_line(header.as_bytes()), Err(Error::ProtocolSource { source, .. }) if source.downcast_ref::<ParseIntError>().is_some()),
             "accepted {header:?}"
         );
     }
@@ -409,11 +418,17 @@ fn test_codec_malformed_headers_and_invalid_utf8() {
 
 #[test]
 fn test_codec_rejects_invalid_extended_output_age() {
-    for age in ["bad", "-1", "+1", "18446744073709551616"] {
+    for age in ["bad", "-1", "+1"] {
         let line = format!("%extended-output %0 {age} : data");
         assert!(matches!(
             parse_line(line.as_bytes()),
             Err(Error::Protocol(_))
         ));
     }
+
+    let overflow = b"%extended-output %0 18446744073709551616 : data";
+    assert!(matches!(
+        parse_line(overflow),
+        Err(Error::ProtocolSource { source, .. }) if source.downcast_ref::<ParseIntError>().is_some()
+    ));
 }

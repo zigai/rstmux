@@ -1,6 +1,7 @@
 //! Unit tests for tmux control mode event decoding, raw notification framing,
 //! property accessors, and event stream subscription primitives.
 
+use std::str::Utf8Error;
 use std::time::{Duration, SystemTime};
 
 use rstmux::control::codec::{ControlFrame, parse_control_line};
@@ -21,6 +22,7 @@ fn decode_event(line: &[u8]) -> Result<Event, Error> {
     if let Some(stripped) = trimmed.strip_suffix(b"\r") {
         trimmed = stripped;
     }
+
     match parse_control_line(trimmed, SystemTime::now())? {
         ControlFrame::Notification(ev) => return Ok(ev),
         other => {
@@ -51,6 +53,7 @@ fn test_decode_client_events() {
     let line2 = b"%client-session-changed /dev/pts/2 $1 my-session\n";
     let ev2 = decode_event(line2).unwrap();
     assert_eq!(ev2.raw_name(), "client-session-changed");
+
     match ev2 {
         Event::ClientSessionChanged {
             client,
@@ -85,6 +88,7 @@ fn test_decode_config_error_and_message_events() {
     let line2 = b"%message server reloaded successfully\n";
     let ev2 = decode_event(line2).unwrap();
     assert_eq!(ev2.raw_name(), "message");
+
     match ev2 {
         Event::Message { message, .. } => {
             assert_eq!(message, "server reloaded successfully");
@@ -112,6 +116,7 @@ fn test_decode_pause_and_continue_events() {
     let line2 = b"%continue %7\n";
     let ev2 = decode_event(line2).unwrap();
     assert_eq!(ev2.raw_name(), "continue");
+
     match ev2 {
         Event::Continue { pane_id, .. } => {
             assert_eq!(pane_id, PaneId::new("%7").unwrap());
@@ -139,6 +144,7 @@ fn test_decode_exit_events() {
     let line2 = b"%exit\n";
     let ev2 = decode_event(line2).unwrap();
     assert_eq!(ev2.raw_name(), "exit");
+
     match ev2 {
         Event::Exit { reason, .. } => {
             assert_eq!(reason, None);
@@ -174,6 +180,7 @@ fn test_decode_extended_output_events() {
 
     // Leading spaces in the value are output data, not padding.
     let ev2 = decode_event(b"%extended-output %2 7 :  indented\n").unwrap();
+
     match ev2 {
         Event::ExtendedOutput { data, .. } => assert_eq!(data, b" indented"),
         other => panic!("expected ExtendedOutput, got {other:?}"),
@@ -210,6 +217,7 @@ fn test_decode_layout_change_events() {
     let line2 = format!("%layout-change @2 {LAYOUT_STR}\n");
     let ev2 = decode_event(line2.as_bytes()).unwrap();
     assert_eq!(ev2.raw_name(), "layout-change");
+
     match ev2 {
         Event::LayoutChange {
             window_id,
@@ -257,6 +265,7 @@ fn test_decode_output_event_variants() {
     // Empty output notification
     let line3 = b"%output %1\n";
     let ev3 = decode_event(line3).unwrap();
+
     match ev3 {
         Event::Output { pane_id, data, .. } => {
             assert_eq!(pane_id, PaneId::new("%1").unwrap());
@@ -298,6 +307,7 @@ fn test_decode_paste_buffer_events() {
     let line2 = b"%paste-buffer-deleted buffer1\n";
     let ev2 = decode_event(line2).unwrap();
     assert_eq!(ev2.raw_name(), "paste-buffer-deleted");
+
     match ev2 {
         Event::PasteBufferDeleted { name, .. } => {
             assert_eq!(name, "buffer1");
@@ -344,6 +354,7 @@ fn test_decode_session_changed_and_window_changed_events() {
     let line3 = b"%sessions-changed\n";
     let ev3 = decode_event(line3).unwrap();
     assert_eq!(ev3.raw_name(), "sessions-changed");
+
     match ev3 {
         Event::SessionsChanged { .. } => {}
         other => panic!("expected SessionsChanged, got {other:?}"),
@@ -399,6 +410,7 @@ fn test_decode_subscription_changed_events() {
     let line2 = b"%subscription-changed sess_sub $1 - - - : sess_val\n";
     let ev2 = decode_event(line2).unwrap();
     assert_eq!(ev2.raw_name(), "subscription-changed");
+
     match ev2 {
         Event::SubscriptionChanged {
             name,
@@ -448,6 +460,7 @@ fn test_decode_unlinked_window_events() {
     let line3 = b"%unlinked-window-renamed @7\n";
     let ev3 = decode_event(line3).unwrap();
     assert_eq!(ev3.raw_name(), "unlinked-window-renamed");
+
     match ev3 {
         Event::UnlinkedWindowRenamed { window_id, .. } => {
             assert_eq!(window_id, WindowId::new("@7").unwrap());
@@ -500,6 +513,7 @@ fn test_decode_window_lifecycle_events() {
     let line4 = b"%window-renamed @2 new-name\n";
     let ev4 = decode_event(line4).unwrap();
     assert_eq!(ev4.raw_name(), "window-renamed");
+
     match ev4 {
         Event::WindowRenamed {
             window_id, name, ..
@@ -519,6 +533,7 @@ fn test_decode_unknown_notification_event() {
     let ev = decode_event(line).unwrap();
     assert_eq!(ev.raw_name(), "future-event");
     assert_eq!(format!("{ev}"), "%future-event");
+
     match ev {
         Event::Unknown { name, payload, .. } => {
             assert_eq!(name, "future-event");
@@ -612,7 +627,7 @@ fn test_decode_event_error_cases() {
     let invalid_utf8 = b"%\xff\xfe invalid utf8\n";
     assert!(matches!(
         decode_event(invalid_utf8),
-        Err(Error::Protocol(_))
+        Err(Error::ProtocolSource { source, .. }) if source.downcast_ref::<Utf8Error>().is_some()
     ));
 }
 
@@ -623,7 +638,7 @@ fn test_event_stream_channel_operations() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     let stream = conn.events(EventOptions::default()).unwrap();

@@ -13,7 +13,7 @@ fn test_control_mode_send_command() {
     let sess = server.require_session("fixture").unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     assert!(!conn.is_closed());
 
@@ -33,7 +33,7 @@ fn test_control_mode_event_streaming() {
     let sess = server.require_session("fixture").unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 

@@ -55,12 +55,20 @@ impl Layout {
     pub const TILED: Self = Self(Cow::Borrowed("tiled"));
 
     /// Creates a new [`Layout`] description.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] if the layout name or geometry is not accepted by tmux.
     pub fn new(layout: impl Into<String>) -> Result<Self> {
         let s = layout.into();
         return Self::try_from(s);
     }
 
     /// Creates a new layout referencing a static string slice without allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] if the layout name or geometry is not accepted by tmux.
     pub fn from_static(layout: &'static str) -> Result<Self> {
         return Self::try_from(Cow::Borrowed(layout));
     }

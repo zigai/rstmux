@@ -6,6 +6,7 @@ use crate::error::{Effect, Error, ObjectKind, Outcome, Result};
 use crate::guard::{self, ClientCheck, LinkCheck, format_bytes};
 use crate::server::{Server, ServerIdentity};
 use crate::wire::{expressions_format, parse_records, valid_string};
+use std::time::Instant;
 
 /// An internal handle bound to the daemon instance that created or resolved its object.
 #[derive(Debug, Clone)]
@@ -86,6 +87,26 @@ impl Handle {
     /// The identity check and the commands run in one command queue step, so neither a
     /// replacement daemon nor another client can interleave between them.
     pub(crate) fn act_sequence(&self, seq: &CommandSequence) -> Result<CommandResult> {
+        return self.act_sequence_with(seq, None, false);
+    }
+
+    pub(crate) fn act_until(
+        &self,
+        cmd_name: &str,
+        args: &[impl AsRef<str>],
+        deadline: Instant,
+        popup: bool,
+    ) -> Result<CommandResult> {
+        let cmd = Command::with_args(cmd_name, args)?;
+        return self.act_sequence_with(&CommandSequence::new(vec![cmd]), Some(deadline), popup);
+    }
+
+    fn act_sequence_with(
+        &self,
+        seq: &CommandSequence,
+        deadline: Option<Instant>,
+        popup: bool,
+    ) -> Result<CommandResult> {
         let name = match seq.commands() {
             [only] => only.name().to_string(),
             _ => "sequence".to_string(),
@@ -100,13 +121,15 @@ impl Handle {
         }
 
         let guarded = guard::wrap(seq, &self.origin, self.link.as_ref(), self.client.as_ref())?;
-        let mut res = match self.server.run_with(
-            &guarded,
-            RunOptions {
-                start: StartPolicy::ExistingOnly,
-                input: None,
-            },
-        ) {
+        let opts = RunOptions {
+            start: StartPolicy::ExistingOnly,
+            input: None,
+        };
+        let execution = match deadline {
+            Some(deadline) => self.server.run_with_until(&guarded, opts, deadline),
+            None => self.server.run_with(&guarded, opts),
+        };
+        let mut res = match execution {
             Ok(res) => res,
             Err(err) => {
                 let outcome = match &err {
@@ -130,6 +153,10 @@ impl Handle {
             return Err(err.into_operation(&name, Outcome::new(Effect::NotSent)));
         }
 
+        if popup && res.exit_code == Some(129) && res.stderr.is_empty() {
+            return Ok(res);
+        }
+
         if let Err(err) = res.check_success(&name) {
             let effect = match &err {
                 Error::NotFound(_) | Error::AlreadyExists(_) | Error::AmbiguousTarget(_) => {
@@ -137,10 +164,7 @@ impl Handle {
                 }
                 _ => Effect::Unknown,
             };
-            return Err(err.into_operation(
-                &name,
-                Outcome::new(effect),
-            ));
+            return Err(err.into_operation(&name, Outcome::new(effect)));
         }
 
         return Ok(res);
@@ -175,6 +199,7 @@ impl Handle {
 
         let res = self.act_sequence(&CommandSequence::new(vec![cmd]))?;
         let rows = parse_records(&res.stdout, exprs.len())?;
+
         if is_client && rows.is_empty() {
             return Err(Error::NotFound(target.to_string()));
         }
@@ -186,6 +211,7 @@ impl Handle {
             .into_iter()
             .next()
             .ok_or_else(|| return Error::Protocol("missing format record row".to_string()))?;
+
         return Ok(row.into_iter().map(|s| return s.into_bytes()).collect());
     }
 

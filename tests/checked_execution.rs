@@ -1,5 +1,7 @@
 //! High-level operations must report tmux failures while raw commands retain status.
 
+use std::time::{Duration, Instant};
+
 use rstmux::clients::{Menu, MenuItem, MenuOptions};
 use rstmux::command::{Command, CommandSequence};
 use rstmux::config::Config;
@@ -122,6 +124,7 @@ fn find_session_distinguishes_presence_absence_and_invalid_input() {
         fixture.require_session("absent"),
         Err(Error::NotFound(_))
     ));
+
     for invalid in ["", "bad\0name"] {
         assert!(matches!(
             fixture.find_session(invalid),
@@ -199,7 +202,11 @@ fn empty_menu_entry_is_not_encoded_as_a_separator() {
     assert!(!entry.is_separator());
     let menu = Menu::new("Actions", vec![entry]);
     assert!(matches!(
-        pane.menu(&menu, MenuOptions::default()),
+        pane.menu(
+            &menu,
+            MenuOptions::default(),
+            Instant::now() + Duration::from_secs(5)
+        ),
         Err(Error::InvalidArgument(_))
     ));
 }

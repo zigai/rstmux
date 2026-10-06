@@ -67,6 +67,10 @@ impl HookScope {
     }
 
     /// Sets or replaces a hook with the given command sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty or NUL-containing hook name, invalid command text, or a failed tmux update.
     pub fn set(&self, hook: &str, command: &CommandSequence) -> Result<()> {
         if !valid_string(hook) || hook.is_empty() {
             return Err(Error::InvalidArgument("invalid hook name".to_string()));
@@ -95,6 +99,10 @@ impl HookScope {
     }
 
     /// Appends a command to an existing hook (`set-hook -a`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty or NUL-containing hook name, invalid command text, or a failed tmux update.
     pub fn append(&self, hook: &str, command: &CommandSequence) -> Result<()> {
         if !valid_string(hook) || hook.is_empty() {
             return Err(Error::InvalidArgument("invalid hook name".to_string()));
@@ -123,6 +131,10 @@ impl HookScope {
     }
 
     /// Unsets/removes a hook definition (`set-hook -u`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty or NUL-containing hook name or a failed tmux update.
     pub fn unset(&self, hook: &str) -> Result<()> {
         if !valid_string(hook) || hook.is_empty() {
             return Err(Error::InvalidArgument("invalid hook name".to_string()));
@@ -150,6 +162,10 @@ impl HookScope {
     }
 
     /// Executes the hook command immediately (`set-hook -R`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty or NUL-containing hook name or if tmux refuses to run the hook.
     pub fn run(&self, hook: &str) -> Result<()> {
         if !valid_string(hook) || hook.is_empty() {
             return Err(Error::InvalidArgument("invalid hook name".to_string()));
@@ -177,6 +193,10 @@ impl HookScope {
     }
 
     /// Lists all hooks defined in this scope.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if tmux cannot list the hooks or a returned hook record is malformed.
     pub fn list(&self) -> Result<Vec<HookEntry>> {
         let mut args = Vec::new();
         if let Some(f) = self.flag {
@@ -218,6 +238,10 @@ impl HookScope {
 
 impl Server {
     /// Binds a key sequence to run one or more commands via `bind-key`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid key, table, or command sequence, or if tmux rejects the binding.
     pub fn bind(
         &self,
         key: &Key,
@@ -266,6 +290,10 @@ impl Server {
     }
 
     /// Unbinds a key via `unbind-key`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid key or table, or if tmux refuses to unbind the key.
     pub fn unbind(&self, key: &Key, table: Option<&str>) -> Result<()> {
         if !key.is_valid() {
             return Err(Error::InvalidArgument("invalid key name".to_string()));

@@ -31,16 +31,21 @@ macro_rules! impl_id_type {
 
         impl $name {
             /// Validates and constructs an instance.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::InvalidArgument`] for an invalid identifier. Numeric IDs require
+            /// their type prefix and a decimal value that fits in `u32`; client names cannot be
+            /// empty or contain NUL, CR, or LF.
             pub fn new(id: impl Into<String>) -> Result<Self> {
                 let s = id.into();
                 if Self::is_valid(&s) {
                     return Ok(Self(s));
-                } else {
-                    return Err(Error::InvalidArgument(format!(
-                        concat!("invalid ", $err_desc, ": {:?}"),
-                        s
-                    )));
                 }
+                return Err(Error::InvalidArgument(format!(
+                    concat!("invalid ", $err_desc, ": {:?}"),
+                    s
+                )));
             }
 
             /// Checks if a string represents a syntactically valid identifier.

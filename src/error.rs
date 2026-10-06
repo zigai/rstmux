@@ -1,6 +1,10 @@
 //! Error types for tmux operations.
 
+use std::error::Error as StdError;
 use std::fmt;
+use std::io;
+use std::result::Result as StdResult;
+use std::string::FromUtf8Error;
 
 /// The primary error enum returned by tmux operations.
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +45,16 @@ pub enum Error {
         kind: &'static str,
         /// The invalid string value.
         value: String,
+    },
+
+    /// Indicates an invalid parameter whose underlying conversion failed.
+    #[error("invalid argument: {message}")]
+    InvalidArgumentSource {
+        /// Why the parameter is invalid.
+        message: String,
+        /// The failed conversion.
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
     },
 
     /// Indicates a parameter contains an illegal embedded NUL byte.
@@ -86,6 +100,20 @@ pub enum Error {
     #[error("invalid control protocol: {0}")]
     Protocol(String),
 
+    /// Indicates malformed protocol data whose underlying conversion or read failed.
+    #[error("invalid control protocol: {message}")]
+    ProtocolSource {
+        /// The protocol field or read that failed.
+        message: String,
+        /// The original conversion or I/O error.
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+
+    /// Indicates an invalid UTF-8 field in a framed tmux record.
+    #[error("invalid UTF-8 in tmux record")]
+    RecordEncoding(#[source] FromUtf8Error),
+
     /// Indicates an event subscription overflowed its buffer capacity and events were lost.
     #[error("subscription events lost")]
     EventsLost,
@@ -112,7 +140,7 @@ pub enum Error {
 
     /// Indicates an underlying I/O error occurred while interacting with the tmux process or socket.
     #[error("io error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
 
     /// Indicates a tmux command process exited with an error status.
     #[error("command '{command}' failed (exit code {exit_code:?})")]
@@ -139,7 +167,7 @@ pub enum Error {
 }
 
 /// Specialized [`Result`] type alias for tmux operations.
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = StdResult<T, E>;
 
 /// Classifies a tmux object type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -253,6 +281,26 @@ impl Outcome {
 }
 
 impl Error {
+    pub(crate) fn protocol_source(
+        message: impl Into<String>,
+        source: impl StdError + Send + Sync + 'static,
+    ) -> Self {
+        return Self::ProtocolSource {
+            message: message.into(),
+            source: Box::new(source),
+        };
+    }
+
+    pub(crate) fn invalid_argument_source(
+        message: impl Into<String>,
+        source: impl StdError + Send + Sync + 'static,
+    ) -> Self {
+        return Self::InvalidArgumentSource {
+            message: message.into(),
+            source: Box::new(source),
+        };
+    }
+
     /// Returns the underlying root error, unwrapping any operation envelopes.
     #[must_use]
     pub fn root_cause(&self) -> &Error {

@@ -6,7 +6,7 @@
 //! `if-shell` emits one per nested command), so counting blocks cannot match responses.
 
 use std::collections::VecDeque;
-use std::io::{ErrorKind, Write};
+use std::io::{Error as IoError, ErrorKind, Write};
 use std::mem::take;
 use std::os::fd::{AsFd, OwnedFd};
 use std::process::{self, Child, ChildStderr, ChildStdin, ChildStdout};
@@ -104,6 +104,7 @@ impl Dispatcher {
             set_nonblocking(&stdin)?;
             set_nonblocking(&stdout)?;
             set_nonblocking(&stderr)?;
+
             return Ok((stdin, stdout, stderr));
         })();
         let pipes = pipes.and_then(|pipes| {
@@ -138,8 +139,10 @@ impl Dispatcher {
             worker: Mutex::new(Some(worker)),
         });
         let start = Instant::now();
+
         let startup = {
             let (lock, cvar) = &dispatcher.state.ready;
+
             let mut ready = lock.lock();
             loop {
                 if let Some(result) = ready.take() {
@@ -163,18 +166,22 @@ impl Dispatcher {
     pub(crate) fn child_pid(&self) -> u32 {
         return self.state.child_pid;
     }
+
     pub(crate) fn is_closed(&self) -> bool {
         return self.state.is_closed();
     }
+
     pub(crate) fn subscribe(&self, opts: &EventOptions) -> Result<EventStream> {
         return self.state.subscribe(opts);
     }
+
     pub(crate) fn send_command(&self, cmd: &Command) -> Result<CommandResult> {
         return self.state.send_command(cmd);
     }
 
     pub(crate) fn close(&self) -> Result<()> {
         self.state.request_close();
+
         let start = Instant::now();
         let timeout = Duration::from_secs(3);
         let mut worker = self
@@ -190,10 +197,15 @@ impl Dispatcher {
             }
             thread::sleep(Duration::from_millis(2));
         }
+
         if let Some(handle) = worker.take() {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the control worker panic payload can contain private command input and must not cross the connection boundary"
+            )]
             return handle
                 .join()
-                .map_err(|_| return Error::Io(std::io::Error::other("control worker panicked")))?;
+                .map_err(|_| return Error::Io(IoError::other("control worker panicked")))?;
         }
         return Ok(());
     }
@@ -227,6 +239,7 @@ impl State {
         let (sender, receiver) = bounded(capacity);
         let lost = Arc::new(AtomicBool::new(false));
         let mut subscribers = self.subscribers.lock();
+
         if self.is_closed() {
             return Err(Error::Closed);
         }
@@ -235,6 +248,7 @@ impl State {
             pane_id: opts.pane_id.clone(),
             lost: Arc::clone(&lost),
         });
+
         return Ok(EventStream::new(receiver, lost));
     }
 
@@ -249,6 +263,7 @@ impl State {
         wire.extend_from_slice(b"\ndisplay-message -p ");
         wire.extend_from_slice(&nonce);
         wire.push(b'\n');
+
         if wire.len() > self.limits.input_bytes {
             return Err(Error::InputLimit);
         }
@@ -270,12 +285,14 @@ impl State {
                     overflow: false,
                 });
             }
+
             if let Err(error) = self.write_command(stdin.as_mut(), &wire, start) {
                 // A partial line leaves the wire unusable for later commands.
                 self.request_close();
                 return Err(error);
             }
         }
+
         match receiver.recv_timeout(self.limits.command_timeout.saturating_sub(start.elapsed())) {
             Ok(result) => return result,
             Err(RecvTimeoutError::Disconnected) => return Err(Error::Closed),
@@ -292,6 +309,7 @@ impl State {
         start: Instant,
     ) -> Result<()> {
         let writer = stdin.ok_or(Error::Closed)?;
+
         let mut remaining = command;
         while !remaining.is_empty() {
             if self.is_closed() {
@@ -302,13 +320,18 @@ impl State {
             }
             match writer.write(remaining) {
                 Ok(0) => {
-                    return Err(Error::Io(std::io::Error::new(
+                    return Err(Error::Io(IoError::new(
                         ErrorKind::WriteZero,
                         "control stdin closed",
                     )));
                 }
                 Ok(count) => {
-                    remaining = &remaining[count..];
+                    remaining = remaining.get(count..).ok_or_else(|| {
+                        return Error::Io(IoError::new(
+                            ErrorKind::InvalidData,
+                            "control writer reported an invalid byte count",
+                        ));
+                    })?;
                 }
                 Err(error)
                     if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
@@ -344,7 +367,8 @@ impl State {
 
     fn fail_pending(&self, error: &Error) {
         for request in self.pending.lock().drain(..) {
-            let _ = request.response_sender.send(Err(clone_error(error)));
+            // A disconnected receiver means the waiting caller has already gone away.
+            drop(request.response_sender.send(Err(clone_error(error))));
         }
     }
 
@@ -370,8 +394,10 @@ impl State {
             self.ready.1.notify_all();
             return cleanup;
         }
+
         let had_pending = !self.pending.lock().is_empty();
         self.fail_pending(&error);
+
         if !had_pending {
             result?;
         }
@@ -392,6 +418,7 @@ impl State {
             self.ready.1.notify_all();
             return Ok(());
         }
+
         // Blocks without the client flag belong to commands this client did not send.
         if block.id.flags == 0 {
             return Ok(());
@@ -400,6 +427,7 @@ impl State {
         let Some(request) = pending.front_mut() else {
             return Ok(());
         };
+
         if !failed
             && block.data.len() == request.nonce.len().saturating_add(1)
             && block.data.starts_with(&request.nonce)
@@ -408,12 +436,16 @@ impl State {
                 return Ok(());
             };
             drop(pending);
+
             let sender = request.response_sender.clone();
-            let _ = sender.send(complete(request));
+            // The waiting caller may have disconnected after this response was queued.
+            drop(sender.send(complete(request)));
             return Ok(());
         }
+
         request.overflow |= block.overflow;
         let used = request.stdout.len().saturating_add(request.stderr.len());
+
         if used.saturating_add(block.data.len()) > self.limits.output_bytes {
             request.overflow = true;
         } else if failed {
@@ -478,6 +510,7 @@ impl State {
                 }
             }
         }
+
         match parse_control_line(line, now)? {
             ControlFrame::Begin {
                 timestamp,
@@ -502,6 +535,7 @@ impl State {
             ControlFrame::Notification(event) => {
                 let exiting = matches!(event, Event::Exit { .. });
                 self.publish(event);
+
                 if exiting {
                     self.request_close();
                 }
@@ -528,25 +562,33 @@ impl State {
         let mut stderr = Some(stderr);
         let mut lines = Vec::new();
         let mut diagnostics = Vec::new();
+
         let mut block = None;
         while !self.is_closed() {
             let mut progress = read_pipe(&mut stdout, &mut lines, self.limits.output_bytes)?;
             progress |= read_pipe(&mut stderr, &mut diagnostics, self.limits.output_bytes)?;
+
             if *ready {
                 // Diagnostics only explain startup failures; do not accumulate them forever.
                 diagnostics.clear();
             }
+
             let mut consumed = 0;
             while consumed < lines.len() {
-                let remainder = &lines[consumed..];
+                let remainder = lines.get(consumed..).ok_or_else(|| {
+                    return Error::Protocol("invalid control frame offset".to_string());
+                })?;
                 let Some(end) = remainder.iter().position(|byte| return *byte == b'\n') else {
                     break;
                 };
-                let line = &remainder[..end];
+                let line = remainder.get(..end).ok_or_else(|| {
+                    return Error::Protocol("invalid control frame length".to_string());
+                })?;
                 let line = line.strip_suffix(b"\r").unwrap_or(line);
                 let line = line.strip_prefix(b"\x1bP1000p").unwrap_or(line);
                 consumed = consumed.saturating_add(end).saturating_add(1);
                 self.handle_line(line, &mut block, ready)?;
+
                 if self.is_closed() {
                     return Ok(());
                 }
@@ -565,6 +607,7 @@ impl State {
                 }
                 return Ok(());
             }
+
             if !progress {
                 // Blocks until tmux writes or close() drops the wake pipe's write end.
                 wait_for_io(
@@ -607,7 +650,7 @@ fn complete(request: Request) -> Result<CommandResult> {
 // because it can own an `io::Error`, so I/O causes are reproduced by kind.
 fn clone_error(error: &Error) -> Error {
     return match error {
-        Error::Io(io) => Error::Io(std::io::Error::new(io.kind(), io.to_string())),
+        Error::Io(io) => Error::Io(IoError::new(io.kind(), io.to_string())),
         Error::Protocol(message) => Error::Protocol(message.clone()),
         Error::OutputLimit => Error::OutputLimit,
         Error::Timeout => Error::Timeout,
@@ -662,6 +705,7 @@ mod tests {
         .unwrap();
         let pid = Pid::from_raw(i32::try_from(dispatcher.child_pid()).unwrap()).unwrap();
         let start = Instant::now();
+
         dispatcher.close().unwrap();
         assert!(start.elapsed() < Duration::from_secs(1));
         assert!(matches!(
@@ -739,7 +783,10 @@ mod tests {
         .unwrap();
         let command = Command::with_args("display-message", &["x".repeat(256 * 1024)]).unwrap();
         let start = Instant::now();
-        assert!(matches!(dispatcher.send_command(&command), Err(Error::Timeout)));
+        assert!(matches!(
+            dispatcher.send_command(&command),
+            Err(Error::Timeout)
+        ));
         assert!(start.elapsed() < Duration::from_secs(1));
         assert!(dispatcher.is_closed());
         dispatcher.close().unwrap();
@@ -750,7 +797,7 @@ mod tests {
         let server = TmuxTestServer::new().unwrap();
         let session = server.require_session("fixture").unwrap();
         let conn = server
-            .open_control(&session, ControlOptions::default())
+            .open_control(session.id(), ControlOptions::default())
             .unwrap();
         let filtered = conn
             .events(EventOptions {
@@ -783,6 +830,7 @@ mod tests {
             "%exit test-finished",
         ];
         let mut expected_filtered = Vec::new();
+
         let mut expected_all = Vec::new();
         for notification in notifications {
             let ControlFrame::Notification(event) =
@@ -796,6 +844,7 @@ mod tests {
             expected_all.push(event.clone());
             conn.dispatcher.state.broadcast_event(&event);
         }
+
         conn.close().unwrap();
         let actual_filtered: Vec<_> = filtered
             .into_iter()
@@ -814,7 +863,7 @@ mod tests {
         let server = TmuxTestServer::new().unwrap();
         let session = server.require_session("fixture").unwrap();
         let conn = server
-            .open_control(&session, ControlOptions::default())
+            .open_control(session.id(), ControlOptions::default())
             .unwrap();
         let slow = conn
             .events(EventOptions {

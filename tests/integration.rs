@@ -81,6 +81,7 @@ fn test_window_lifecycle() {
 
     // Kill window
     win.kill().unwrap();
+
     let windows_after = sess.windows().unwrap();
     assert!(
         !windows_after
@@ -144,6 +145,7 @@ fn test_pane_lifecycle_and_splits() {
 
     // Kill panes
     bottom_pane.kill().unwrap();
+
     right_pane.kill().unwrap();
 
     let final_panes = win.panes().unwrap();
@@ -225,7 +227,9 @@ fn test_send_keys_and_capture() {
 
     // Submit convenience helper
     pane.submit("echo 'submitted command'").unwrap();
+
     thread::sleep(Duration::from_millis(150));
+
     let captured2 = pane.capture_string(CaptureOptions::default()).unwrap();
     assert!(captured2.contains("submitted command"));
 }

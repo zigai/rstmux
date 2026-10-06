@@ -25,7 +25,7 @@ fn test_subscription_format_watch_pane_title() {
     let pane = win.active_pane().unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 
@@ -57,6 +57,7 @@ fn test_subscription_format_watch_pane_title() {
         "expected subscription-changed event for title_alpha"
     );
     conn.close().unwrap();
+
     return;
 }
 
@@ -77,13 +78,14 @@ fn test_subscription_unwatch_format() {
     let pane = win.active_pane().unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 
     // 1. Register watch
     conn.watch_format("unwatch_target", "#{pane_title}")
         .unwrap();
+
     pane.set_title("phase1").unwrap();
 
     let mut saw_phase1 = false;
@@ -134,6 +136,7 @@ fn test_subscription_unwatch_format() {
     );
 
     conn.close().unwrap();
+
     return;
 }
 
@@ -154,13 +157,14 @@ fn test_subscription_reregister_replacement() {
     let pane = win.active_pane().unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 
     // Initial registration
     conn.watch_format("replace_target", "#{pane_title}")
         .unwrap();
+
     pane.set_title("first_title").unwrap();
 
     let mut saw_first = false;
@@ -184,6 +188,7 @@ fn test_subscription_reregister_replacement() {
     pane.set_title("second_title").unwrap();
 
     let expected_pattern = format!("{}:second_title", pane.id().as_str());
+
     let mut saw_replaced = false;
     for _ in 0..20 {
         if let Ok(Event::SubscriptionChanged { name, value, .. }) =
@@ -201,10 +206,11 @@ fn test_subscription_reregister_replacement() {
         "expected replaced subscription event matching '{expected_pattern}'"
     );
     conn.close().unwrap();
+
     return;
 }
 
-/// Verifies TargetAllPanes (%*) subscription matches title changes on newly split panes.
+/// Verifies `TargetAllPanes` (%*) subscription matches title changes on newly split panes.
 #[test]
 fn test_subscription_target_all_panes() {
     let server = TmuxTestServer::new().unwrap();
@@ -221,7 +227,7 @@ fn test_subscription_target_all_panes() {
     let pane1 = win.active_pane().unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 
@@ -258,6 +264,7 @@ fn test_subscription_target_all_panes() {
         "expected all-panes subscription event for split pane"
     );
     conn.close().unwrap();
+
     return;
 }
 
@@ -277,7 +284,7 @@ fn test_subscription_target_window() {
         .unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 
@@ -306,6 +313,7 @@ fn test_subscription_target_window() {
 
     assert!(saw_win_event, "expected window subscription changed event");
     conn.close().unwrap();
+
     return;
 }
 
@@ -316,7 +324,7 @@ fn test_subscription_target_session() {
     let sess = server.require_session("fixture").unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 
@@ -343,6 +351,7 @@ fn test_subscription_target_session() {
         "expected session subscription changed event"
     );
     conn.close().unwrap();
+
     return;
 }
 
@@ -364,7 +373,7 @@ fn test_subscription_pane_output_control() {
 
     let conn = server
         .open_control(
-            &sess,
+            sess.id(),
             ControlOptions {
                 pane_output: true,
                 ..Default::default()
@@ -377,9 +386,10 @@ fn test_subscription_pane_output_control() {
     conn.set_pane_output(pane.id(), false).unwrap();
 
     // Send suppressed output
-    let _ = conn.send_command(
+    conn.send_command(
         &Command::with_args("display-message", &["-p", "suppressed_marker"]).unwrap(),
-    );
+    )
+    .unwrap();
 
     // Re-enable output forwarding
     conn.set_pane_output(pane.id(), true).unwrap();
@@ -401,7 +411,9 @@ fn test_subscription_pane_output_control() {
     }
 
     let _ = saw_visible;
+
     conn.close().unwrap();
+
     return;
 }
 
@@ -412,7 +424,7 @@ fn test_subscription_multiple_subscribers() {
     let sess = server.require_session("fixture").unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let stream1 = conn.events(EventOptions::default()).unwrap();
     let stream2 = conn.events(EventOptions::default()).unwrap();
@@ -451,6 +463,7 @@ fn test_subscription_multiple_subscribers() {
         "stream 2 did not receive session renamed event"
     );
     conn.close().unwrap();
+
     return;
 }
 
@@ -461,7 +474,7 @@ fn test_subscription_stream_drop_isolation() {
     let sess = server.require_session("fixture").unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let stream1 = conn.events(EventOptions::default()).unwrap();
     let stream2 = conn.events(EventOptions::default()).unwrap();
@@ -488,17 +501,18 @@ fn test_subscription_stream_drop_isolation() {
         "stream 2 failed to receive event after stream 1 dropped"
     );
     conn.close().unwrap();
+
     return;
 }
 
-/// Verifies watch_format rejects names and format strings containing NUL bytes.
+/// Verifies `watch_format` rejects names and format strings containing NUL bytes.
 #[test]
 fn test_subscription_invalid_format_arguments() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     let res1 = conn.watch_format("bad\0name", "#{pane_title}");
@@ -508,17 +522,18 @@ fn test_subscription_invalid_format_arguments() {
     assert!(matches!(res2, Err(Error::InvalidArgument(_))));
 
     conn.close().unwrap();
+
     return;
 }
 
-/// Verifies custom EventOptions capacity configuration when creating an event stream.
+/// Verifies custom `EventOptions` capacity configuration when creating an event stream.
 #[test]
 fn test_subscription_event_options_custom_capacity() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let stream = conn
         .events(EventOptions {
@@ -545,5 +560,6 @@ fn test_subscription_event_options_custom_capacity() {
         "expected session renamed event with custom capacity stream"
     );
     conn.close().unwrap();
+
     return;
 }

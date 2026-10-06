@@ -25,6 +25,7 @@ fn test_global_hooks() {
 
     // Run hook immediately
     hooks.run("session-created").unwrap();
+
     let opt_val = server.global_session_options().user("hook_fired").unwrap();
     assert_eq!(opt_val.as_deref(), Some("1"));
 

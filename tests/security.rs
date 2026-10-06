@@ -47,6 +47,52 @@ fn test_security_format_injection_in_names() {
 }
 
 #[test]
+fn window_names_that_tmux_normalizes_are_rejected() {
+    let server = TmuxTestServer::new().unwrap();
+    let session = server.require_session("fixture").unwrap();
+    let window = session
+        .new_window(NewWindowOptions::default().name("valid"))
+        .unwrap()
+        .window()
+        .unwrap();
+    let pane = window.active_pane().unwrap();
+
+    for name in ["back\\slash", "with\ttab", "with\nnewline", "with\u{7f}del"] {
+        assert!(
+            server
+                .new_session(NewSessionOptions::default().window(name))
+                .is_err(),
+            "new session accepted {name:?}"
+        );
+        assert!(
+            session
+                .new_window(NewWindowOptions::default().name(name))
+                .is_err(),
+            "new window accepted {name:?}"
+        );
+        assert!(
+            server
+                .server()
+                .open_control_new_session(rstmux::ControlNewSessionOptions {
+                    window: Some(name.to_string()),
+                    ..Default::default()
+                })
+                .is_err(),
+            "control session accepted {name:?}"
+        );
+        assert!(window.rename(name).is_err(), "rename accepted {name:?}");
+        assert!(
+            pane.break_out(rstmux::BreakPaneOptions {
+                name: Some(name.to_string()),
+                ..Default::default()
+            })
+            .is_err(),
+            "break pane accepted {name:?}"
+        );
+    }
+}
+
+#[test]
 fn test_security_user_option_command_injection() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();

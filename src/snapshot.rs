@@ -3,12 +3,14 @@
 use std::collections::{HashMap, HashSet};
 use std::time::SystemTime;
 
-use crate::error::{ObjectKind, Result};
+use crate::error::{Error, ObjectKind, Result};
 use crate::guard::ClientCheck;
 use crate::handles::inner::Handle;
 use crate::handles::{
     Client, ClientName, Pane, PaneId, Session, SessionId, Window, WindowId, WindowLink,
 };
+use crate::query::QueryOptions;
+use crate::read::ReadRequest;
 use crate::records::{ClientInfo, PaneInfo, SessionInfo, WindowInfo, WindowLinkInfo};
 use crate::server::{Server, ServerIdentity};
 
@@ -264,6 +266,7 @@ impl Snapshot {
                     });
                 }
             }
+
             if !window_ids.contains(&l.window_id) {
                 self.consistency = Consistency::Incomplete;
                 self.missing_count = self.missing_count.saturating_add(1);
@@ -284,6 +287,7 @@ impl Snapshot {
             if !window_ids.contains(&p.window_id) {
                 self.consistency = Consistency::Incomplete;
                 self.missing_count = self.missing_count.saturating_add(1);
+
                 if self.missing.len() < MAX_MISSING_REFERENCES {
                     self.missing.push(MissingReference {
                         kind: ObjectKind::Pane,
@@ -301,6 +305,7 @@ impl Snapshot {
             if observed != s.window_count {
                 self.consistency = Consistency::Incomplete;
                 self.missing_count = self.missing_count.saturating_add(1);
+
                 if self.missing.len() < MAX_MISSING_REFERENCES {
                     self.missing.push(MissingReference {
                         kind: ObjectKind::Session,
@@ -318,6 +323,7 @@ impl Snapshot {
             if observed != w.pane_count {
                 self.consistency = Consistency::Incomplete;
                 self.missing_count = self.missing_count.saturating_add(1);
+
                 if self.missing.len() < MAX_MISSING_REFERENCES {
                     self.missing.push(MissingReference {
                         kind: ObjectKind::Window,
@@ -336,6 +342,7 @@ impl Snapshot {
             {
                 self.consistency = Consistency::Incomplete;
                 self.missing_count = self.missing_count.saturating_add(1);
+
                 if self.missing.len() < MAX_MISSING_REFERENCES {
                     self.missing.push(MissingReference {
                         kind: ObjectKind::Client,
@@ -353,26 +360,41 @@ impl Snapshot {
 impl Server {
     /// Collects a point-in-time observation of all sessions, windows, links, panes, and clients
     /// on the server, validating cross-entity references for consistency.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if tmux cannot read the lists from the verified daemon
+    /// or the response contains malformed records. Missing references are reported
+    /// in the returned snapshot's consistency state.
     pub fn snapshot(&self) -> Result<Snapshot> {
         let started = SystemTime::now();
-        let probe = self.probe()?;
-        let bound = self.with_bound_identity(probe.identity.clone());
-
-        let sessions = bound.sessions()?;
-        let (windows, links) = bound.windows_and_links()?;
-        let panes = bound.panes()?;
-        let clients = bound.clients()?;
+        let result = self.read(ReadRequest {
+            sessions: Some(QueryOptions::default()),
+            windows: Some(QueryOptions::default()),
+            panes: Some(QueryOptions::default()),
+            clients: Some(QueryOptions::default()),
+        })?;
         let finished = SystemTime::now();
 
         return Ok(Snapshot::new(
             started,
             finished,
-            probe.identity,
-            sessions,
-            windows,
-            links,
-            panes,
-            clients,
+            result.server.identity,
+            result
+                .sessions
+                .ok_or_else(|| return Error::Protocol("missing sessions".to_string()))?,
+            result
+                .windows
+                .ok_or_else(|| return Error::Protocol("missing windows".to_string()))?,
+            result
+                .links
+                .ok_or_else(|| return Error::Protocol("missing links".to_string()))?,
+            result
+                .panes
+                .ok_or_else(|| return Error::Protocol("missing panes".to_string()))?,
+            result
+                .clients
+                .ok_or_else(|| return Error::Protocol("missing clients".to_string()))?,
         ));
     }
 }

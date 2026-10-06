@@ -36,6 +36,42 @@ fn test_graph_shared_window_link_and_unlink() {
     assert_eq!(link_b.session_id(), sess_b.id());
     assert_eq!(link_b.window_id(), shared_win.id());
 
+    let links = shared_win.links().unwrap();
+    let panes = server.server().panes_in_window(shared_win.id()).unwrap();
+    assert!(!panes.is_empty());
+    assert!(
+        panes
+            .iter()
+            .all(|pane| return pane.window_id == *shared_win.id())
+    );
+    assert!(
+        links
+            .iter()
+            .any(|link| return link.session_id == *sess_a.id())
+    );
+    assert!(
+        links
+            .iter()
+            .any(|link| return link.session_id == *sess_b.id())
+    );
+    let scoped = sess_a
+        .panes_with(&rstmux::QueryOptions {
+            filter: Some("#{==:#{window_name},shared-win}".to_string()),
+            extra_fields: vec!["session_windows".to_string()],
+        })
+        .unwrap();
+    assert!(!scoped.is_empty());
+    assert!(
+        scoped
+            .iter()
+            .all(|pane| return pane.session_id.as_ref() == Some(sess_a.id()))
+    );
+    assert!(
+        scoped
+            .iter()
+            .all(|pane| return pane.raw.contains_key("session_windows"))
+    );
+
     // Both sessions now link to the same window
     let windows_b = sess_b.windows().unwrap();
     assert!(
@@ -53,6 +89,13 @@ fn test_graph_shared_window_link_and_unlink() {
 
     // 3. Unlink from Session B only
     link_b.unlink(false).unwrap();
+    assert!(
+        shared_win
+            .links()
+            .unwrap()
+            .iter()
+            .all(|link| return link.session_id != *sess_b.id())
+    );
 
     // Session B no longer has slot 5
     let windows_b_after = sess_b.windows().unwrap();

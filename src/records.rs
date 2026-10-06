@@ -54,6 +54,10 @@ pub struct SessionInfo {
 
 impl SessionInfo {
     /// Returns a [`Session`] handle bound to this session's ID on the given server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server identity cannot be probed.
     pub fn handle(&self, server: Server) -> Result<Session> {
         return Session::from_id(server, self.id.clone());
     }
@@ -82,6 +86,10 @@ pub struct WindowInfo {
 
 impl WindowInfo {
     /// Returns a [`Window`] handle bound to this window's ID on the given server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server identity cannot be probed.
     pub fn handle(&self, server: Server) -> Result<Window> {
         return Window::from_id(server, self.id.clone());
     }
@@ -108,6 +116,11 @@ pub struct WindowLinkInfo {
 
 impl WindowLinkInfo {
     /// Returns a [`WindowLink`] handle for this slot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server identity cannot be probed or the slot cannot be
+    /// bound to its expected window.
     pub fn handle(&self, server: Server) -> Result<WindowLink> {
         return WindowLink::new(
             server,
@@ -177,6 +190,10 @@ pub struct PaneInfo {
 
 impl PaneInfo {
     /// Returns a [`Pane`] handle bound to this pane's ID on the given server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server identity cannot be probed.
     pub fn handle(&self, server: Server) -> Result<Pane> {
         return Pane::from_id(server, self.id.clone());
     }
@@ -213,6 +230,10 @@ pub struct ClientInfo {
 
 impl ClientInfo {
     /// Returns a [`Client`] handle bound to this client's name on the given server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server identity cannot be probed.
     pub fn handle(&self, server: Server) -> Result<Client> {
         let origin = match server.bound_identity() {
             Some(id) => id.clone(),
@@ -230,6 +251,7 @@ impl ClientInfo {
         return Ok(Client::from_handle(handle, self.name.clone()));
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

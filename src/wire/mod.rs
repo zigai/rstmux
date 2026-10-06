@@ -6,7 +6,7 @@ pub(crate) mod words;
 
 pub(crate) use argv::{
     escape_argv, literal_format, path_contains_nul, path_to_str, quote_command_text,
-    valid_command_name, valid_string,
+    valid_command_name, valid_string, valid_window_name,
 };
 pub(crate) use records::{
     decode_octal, expressions_format, parse_field, parse_optional_field, parse_path_field,

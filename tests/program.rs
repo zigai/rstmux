@@ -173,6 +173,7 @@ fn test_build_program_args_tmux_env_invalid_key() {
 fn test_build_program_args_env_wrapper() {
     let mut env = HashMap::new();
     env.insert("FOO".to_string(), "bar".to_string());
+
     let prog = Program::exec_with_args("/bin/echo", &["hi"]);
 
     let args = build_program_args(None, Some(&env), None, Some(&prog)).unwrap();
@@ -199,6 +200,7 @@ fn test_env_wrapper_names_do_not_collide_with_launcher() {
     ] {
         env.insert(key.to_string(), value.to_string());
     }
+
     let cases = [
         (
             Program::exec_with_args(
@@ -226,6 +228,7 @@ fn test_env_wrapper_names_do_not_collide_with_launcher() {
             .unwrap();
         assert!(output.status.success(), "{argv:?}");
         let stdout = String::from_utf8(output.stdout).unwrap();
+
         if expected.is_empty() {
             assert!(stdout.lines().any(|line| return line == "n=5"), "{stdout}");
             assert!(
@@ -239,6 +242,7 @@ fn test_env_wrapper_names_do_not_collide_with_launcher() {
 
     let mut invalid = HashMap::new();
     invalid.insert("1BAD".to_string(), "x".to_string());
+
     let program = Program::exec("/bin/true");
     assert!(matches!(
         build_program_args(None, Some(&invalid), None, Some(&program)),
@@ -384,7 +388,8 @@ fn wait_until_executable(path: &Path) -> io::Result<()> {
             .spawn()
         {
             Ok(mut child) => {
-                let _ = child.kill();
+                // The child may have exited before the kill; wait still reaps it.
+                drop(child.kill());
                 child.wait()?;
                 return Ok(());
             }

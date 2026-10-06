@@ -5,6 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use crate::error::{Error, Result};
+
 /// Escapes only the special trailing-semicolon rule in tmux command arguments.
 ///
 /// It is NOT shell quoting. Already-present backslashes are preserved.
@@ -15,9 +16,8 @@ pub(crate) fn escape_argv(s: &str) -> String {
         out.push_str(prefix);
         out.push_str(r"\;");
         return out;
-    } else {
-        return s.to_string();
     }
+    return s.to_string();
 }
 
 /// Checks whether a string is valid for tmux arguments (contains no embedded NUL bytes).
@@ -25,6 +25,13 @@ pub(crate) fn escape_argv(s: &str) -> String {
 pub(crate) fn valid_string(s: &str) -> bool {
     return !s.contains('\0');
 }
+
+pub(crate) fn valid_window_name(s: &str) -> bool {
+    return !s
+        .chars()
+        .any(|c| return c == '\\' || c < ' ' || c == '\u{7f}');
+}
+
 /// Checks whether a path contains embedded NUL bytes.
 #[must_use]
 pub(crate) fn path_contains_nul(path: &Path) -> bool {
@@ -90,8 +97,10 @@ pub(crate) fn quote_command_text(s: &str) -> Result<String> {
         if is_safe_quote_byte(b) {
             out.push(b as char);
         } else {
-            use std::fmt::Write as _;
-            let _ = write!(out, "\\{b:03o}");
+            out.push('\\');
+            for shift in [6, 3, 0] {
+                out.push(char::from(b'0' + ((b >> shift) & 7)));
+            }
         }
     }
 

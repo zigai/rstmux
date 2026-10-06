@@ -97,6 +97,7 @@ impl Socket {
         return Self::Path(path.into());
     }
 }
+
 impl From<PathBuf> for Socket {
     fn from(path: PathBuf) -> Self {
         return Self::Path(path);
@@ -114,7 +115,6 @@ impl From<&PathBuf> for Socket {
         return Self::Path(path.clone());
     }
 }
-
 
 /// Records the exact socket selection parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,6 +262,7 @@ impl Config {
         self.terminal_features = features;
         return self;
     }
+
     /// Sets the executable binary path.
     #[must_use]
     pub fn binary(mut self, binary: impl Into<PathBuf>) -> Self {
@@ -284,6 +285,10 @@ impl Config {
     }
 
     /// Validates the configuration values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] for invalid socket names, non-UTF-8 or NUL-containing paths, or invalid terminal features.
     pub fn validate(&self) -> Result<()> {
         match &self.socket {
             Some(Socket::Name(name)) => {

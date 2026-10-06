@@ -33,6 +33,7 @@ fn test_environment_global_set_get_list() {
     // Remove
     env.remove("RSTMUX_GLOBAL_VAR").unwrap();
     assert_eq!(env.get("RSTMUX_GLOBAL_VAR").unwrap(), None);
+
     return;
 }
 
@@ -52,6 +53,7 @@ fn test_environment_session_isolation() {
         .environment()
         .set("SHARED_ENV_VAR", "sess1_override")
         .unwrap();
+
     sess2
         .environment()
         .set("SHARED_ENV_VAR", "sess2_override")
@@ -69,6 +71,7 @@ fn test_environment_session_isolation() {
         global.get("SHARED_ENV_VAR").unwrap(),
         Some("global_base".to_string())
     );
+
     return;
 }
 
@@ -96,10 +99,11 @@ fn test_environment_special_characters() {
             "mismatch for value {val:?}"
         );
     }
+
     return;
 }
 
-/// Verifies set_hidden sets a hidden environment variable (-h flag).
+/// Verifies `set_hidden` sets a hidden environment variable (-h flag).
 #[test]
 fn test_environment_hidden() {
     let server = TmuxTestServer::new().unwrap();
@@ -115,6 +119,7 @@ fn test_environment_hidden() {
     if let Some(v) = val {
         assert_eq!(v, "super_secret_value");
     }
+
     return;
 }
 
@@ -142,6 +147,7 @@ fn test_environment_remove_vs_unset() {
     local.unset("CASCADE_VAR").unwrap();
     let list_after_unset = local.list().unwrap();
     assert!(!list_after_unset.contains_key("CASCADE_VAR"));
+
     return;
 }
 
@@ -157,6 +163,7 @@ fn test_environment_child_inheritance() {
     global
         .set("RSTMUX_CHILD_INHERITED", "inherited_ok")
         .unwrap();
+
     local.set("RSTMUX_CHILD_SESSION", "session_ok").unwrap();
     local.unset("RSTMUX_CHILD_SUPPRESSED").unwrap();
 
@@ -178,6 +185,7 @@ fn test_environment_child_inheritance() {
     // Await output file written by child process
     let mut content = String::new();
     let deadline = Instant::now() + Duration::from_secs(5);
+
     while Instant::now() < deadline {
         if let Ok(c) = fs::read_to_string(&out_file)
             && !c.is_empty()
@@ -192,10 +200,11 @@ fn test_environment_child_inheritance() {
         content, "inherited_ok|session_ok|absent",
         "unexpected child environment output"
     );
+
     return;
 }
 
-/// Verifies invalid environment variable names are rejected with InvalidArgument.
+/// Verifies invalid environment variable names are rejected with `InvalidArgument`.
 #[test]
 fn test_environment_invalid_names() {
     let server = TmuxTestServer::new().unwrap();
@@ -233,6 +242,7 @@ fn test_environment_invalid_names() {
             "expected InvalidArgument for remove({bad:?})"
         );
     }
+
     return;
 }
 
@@ -276,6 +286,7 @@ fn test_array_options_batch_updates() {
     let arr_after = opts.array("command-alias").unwrap();
     assert!(arr_after.iter().any(|e| return e.index == 10));
     assert!(!arr_after.iter().any(|e| return e.index == 20));
+
     return;
 }
 
@@ -305,6 +316,7 @@ fn test_concurrent_server_queries() {
                 let env_map = sess.environment().list().unwrap();
                 let _ = env_map;
             }
+
             return i;
         });
         handles.push(h);
@@ -314,6 +326,7 @@ fn test_concurrent_server_queries() {
         let res = h.join().unwrap();
         let _ = res;
     }
+
     return;
 }
 
@@ -337,10 +350,9 @@ fn test_concurrent_window_lifecycle() {
                 .unwrap();
             let win = link.window().unwrap();
 
-            let active_pane = win.active_pane().unwrap();
-            let _ = active_pane.id();
-
+            assert!(win.active_pane().is_ok());
             win.kill().unwrap();
+
             return;
         });
         handles.push(h);
@@ -349,5 +361,6 @@ fn test_concurrent_window_lifecycle() {
     for h in handles {
         h.join().unwrap();
     }
+
     return;
 }

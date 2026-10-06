@@ -8,14 +8,18 @@ use crate::error::{CreatedObject, Effect, Error, ObjectKind, Outcome, Result};
 use crate::handles::inner::Handle;
 use crate::handles::{PaneId, SessionId, WindowId, WindowLink};
 use crate::hooks::HookScope;
-use crate::input::{CaptureOptions, CopyAction, CopyModeOptions, Key, SendKeysOptions};
+use crate::input::{
+    CaptureOptions, CaptureResult, CopyAction, CopyModeOptions, Key, SendKeysOptions,
+};
 use crate::layout::ResizeDirection;
 use crate::operations::{BreakPaneOptions, JoinOptions, PipeOptions};
 use crate::options::PaneOptions;
 use crate::query::QueryOptions;
 use crate::records::PaneInfo;
 use crate::server::Server;
-use crate::wire::{literal_format, valid_string};
+use crate::wire::records::read_record_bytes_fields;
+use crate::wire::{literal_format, record_format, valid_string, valid_window_name};
+use std::time::Instant;
 
 /// An opaque handle to a tmux pane inside a window.
 #[derive(Debug, Clone)]
@@ -26,6 +30,10 @@ pub struct Pane {
 
 impl Pane {
     /// Constructs a pane handle from a canonical pane ID and server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server identity cannot be probed or its response is malformed.
     pub fn from_id(server: Server, id: PaneId) -> Result<Self> {
         return Ok(Self::from_handle(Handle::probe(server)?, id));
     }
@@ -42,21 +50,39 @@ impl Pane {
     }
 
     /// Evaluates an explicit tmux format expression in this pane's context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the expression contains NUL, the pane is unavailable, or tmux cannot evaluate it.
     pub fn format(&self, expr: &str) -> Result<Vec<u8>> {
         return self.handle.format(self.id.as_str(), ObjectKind::Pane, expr);
     }
 
     /// Evaluates multiple explicit tmux format expressions in this pane's context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an expression contains NUL, tmux fails, or the returned field count is inconsistent.
     pub fn format_multi(&self, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
-        return self.handle.format_multi(self.id.as_str(), ObjectKind::Pane, exprs);
+        return self
+            .handle
+            .format_multi(self.id.as_str(), ObjectKind::Pane, exprs);
     }
 
     /// Queries the server for current point-in-time metadata of this pane.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the pane is missing, the server query fails, or the response is malformed.
     pub fn info(&self) -> Result<PaneInfo> {
         return self.info_with(&QueryOptions::default());
     }
 
     /// Queries the server for metadata of this pane with custom query options.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the pane is missing, the filtered server query fails, or its response is malformed.
     pub fn info_with(&self, opts: &QueryOptions) -> Result<PaneInfo> {
         let mut opts = opts.clone();
         opts.filter = Some(format!("#{{==:#{{pane_id}},{}}}", self.id.as_str()));
@@ -66,6 +92,7 @@ impl Pane {
             .next()
             .ok_or_else(|| return Error::NotFound(self.id.as_str().to_string()));
     }
+
     /// Returns the underlying server handle.
     #[must_use]
     pub fn server(&self) -> &Server {
@@ -73,6 +100,10 @@ impl Pane {
     }
 
     /// Splits this pane into two panes via `split-window`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid split options, a stale pane, or a failed tmux split or pane ID response.
     pub fn split(&self, opts: SplitOptions) -> Result<Self> {
         let mut args = vec![
             "-t".to_string(),
@@ -148,12 +179,21 @@ impl Pane {
     }
 
     /// Destroys this pane via `kill-pane`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the pane is stale or tmux refuses to destroy it.
     pub fn kill(&self) -> Result<()> {
         self.handle.act("kill-pane", &["-t", self.id.as_str()])?;
         return Ok(());
     }
 
     /// Breaks this pane out of its window into a new window via `break-pane`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid window name, a changed daemon or pane,
+    /// a failed command, or a malformed link record.
     pub fn break_out(&self, opts: BreakPaneOptions) -> Result<WindowLink> {
         let mut args = vec![
             "-s".to_string(),
@@ -168,7 +208,7 @@ impl Pane {
             args.push(dst.clone());
         }
         if let Some(name) = &opts.name {
-            if !valid_string(name) {
+            if !valid_window_name(name) {
                 return Err(Error::InvalidArgument("invalid window name".to_string()));
             }
             // Unlike new-window, break-pane does not expand formats in -n.
@@ -201,9 +241,9 @@ impl Pane {
 
         let sess_id = SessionId::new(*s_id_str)?;
         let win_id = WindowId::new(*w_id_str)?;
-        let idx = idx_str
-            .parse::<usize>()
-            .map_err(|_| return Error::Protocol(format!("invalid index: {idx_str}")))?;
+        let idx = idx_str.parse::<usize>().map_err(|source| {
+            return Error::protocol_source(format!("invalid index: {idx_str}"), source);
+        })?;
 
         return Ok(WindowLink::from_handle(
             self.handle.sibling(),
@@ -214,6 +254,10 @@ impl Pane {
     }
 
     /// Joins this pane into another target pane's window via `join-pane`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either pane is stale, join options are invalid, or tmux refuses the move.
     pub fn join(&self, target: &Self, opts: JoinOptions) -> Result<()> {
         let mut args = vec![
             "-s".to_string(),
@@ -255,6 +299,10 @@ impl Pane {
     }
 
     /// Moves this pane into another target pane's window via `move-pane`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either pane is stale, move options are invalid, or tmux refuses the move.
     pub fn move_to(&self, target: &Self, opts: JoinOptions) -> Result<()> {
         let mut args = vec![
             "-s".to_string(),
@@ -296,6 +344,10 @@ impl Pane {
     }
 
     /// Swaps this pane with another pane via `swap-pane`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either pane is stale or tmux refuses the swap.
     pub fn swap_with(&self, other: &Self) -> Result<()> {
         self.handle.act(
             "swap-pane",
@@ -305,6 +357,10 @@ impl Pane {
     }
 
     /// Swaps this pane with the previous pane in its window (`swap-pane -U`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the pane is stale or tmux cannot swap it upward.
     pub fn swap_up(&self) -> Result<()> {
         self.handle
             .act("swap-pane", &["-U", "-t", self.id.as_str()])?;
@@ -312,6 +368,10 @@ impl Pane {
     }
 
     /// Swaps this pane with the next pane in its window (`swap-pane -D`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the pane is stale or tmux cannot swap it downward.
     pub fn swap_down(&self) -> Result<()> {
         self.handle
             .act("swap-pane", &["-D", "-t", self.id.as_str()])?;
@@ -319,12 +379,20 @@ impl Pane {
     }
 
     /// Moves focus to this pane via `select-pane`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the pane is stale or tmux refuses to select it.
     pub fn select(&self) -> Result<()> {
         self.handle.act("select-pane", &["-t", self.id.as_str()])?;
         return Ok(());
     }
 
     /// Moves focus to an adjacent pane via `select-pane -U/-D/-L/-R`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the pane is stale or tmux cannot select a pane in that direction.
     pub fn select_adjacent(&self, dir: ResizeDirection) -> Result<()> {
         self.handle
             .act("select-pane", &["-t", self.id.as_str(), dir.flag()])?;
@@ -332,6 +400,10 @@ impl Pane {
     }
 
     /// Sets the pane title string (`select-pane -T`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] for a title containing NUL, or a tmux error if the pane cannot be updated.
     pub fn set_title(&self, title: &str) -> Result<()> {
         if !valid_string(title) {
             return Err(Error::InvalidArgument("title contains NUL".to_string()));
@@ -344,6 +416,10 @@ impl Pane {
     }
 
     /// Toggles zoom state for this pane via `resize-pane -Z`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the pane is stale or tmux refuses to change its zoom state.
     pub fn toggle_zoom(&self) -> Result<()> {
         self.handle
             .act("resize-pane", &["-Z", "-t", self.id.as_str()])?;
@@ -351,6 +427,10 @@ impl Pane {
     }
 
     /// Resizes this pane to explicit cell dimensions via `resize-pane -x/-y`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the pane is stale or tmux rejects the requested dimensions.
     pub fn resize(&self, width: Option<usize>, height: Option<usize>) -> Result<()> {
         let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
         if let Some(w) = width {
@@ -367,6 +447,10 @@ impl Pane {
     }
 
     /// Adjusts pane dimensions relative to its current size via `resize-pane -U/-D/-L/-R`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] for a zero adjustment, or a tmux error if resizing fails.
     pub fn resize_relative(&self, dir: ResizeDirection, adjustment: usize) -> Result<()> {
         if adjustment == 0 {
             return Err(Error::InvalidArgument(
@@ -382,6 +466,10 @@ impl Pane {
     }
 
     /// Respawns the process in this pane via `respawn-pane`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid program settings, a stale pane, or a failed tmux respawn.
     pub fn respawn(&self, opts: RespawnOptions) -> Result<()> {
         let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
         if opts.kill {
@@ -401,6 +489,10 @@ impl Pane {
     }
 
     /// Pipes pane input/output to or from an external shell command via `pipe-pane`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] for an empty or NUL-containing command, or a tmux error if piping fails.
     pub fn pipe(&self, command: &str, opts: PipeOptions) -> Result<()> {
         if !valid_string(command) || command.is_empty() {
             return Err(Error::InvalidArgument("invalid pipe command".to_string()));
@@ -423,12 +515,20 @@ impl Pane {
     }
 
     /// Stops any active pipe on this pane via `pipe-pane`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the pane is stale or tmux refuses to stop piping.
     pub fn stop_pipe(&self) -> Result<()> {
         self.handle.act("pipe-pane", &["-t", self.id.as_str()])?;
         return Ok(());
     }
 
     /// Captures terminal output and scrollback history from this pane via `capture-pane`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid capture options, a byte limit violation, a stale pane, or a failed tmux capture.
     pub fn capture(&self, opts: CaptureOptions) -> Result<Vec<u8>> {
         if opts
             .max_bytes
@@ -449,14 +549,70 @@ impl Pane {
         return Ok(res.stdout);
     }
 
+    /// Captures terminal output and its title in one tmux command list.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid capture options, a changed daemon,
+    /// a failed capture, or an invalid title record.
+    pub fn capture_with_title(&self, opts: CaptureOptions) -> Result<CaptureResult> {
+        if opts
+            .max_bytes
+            .is_some_and(|max| return max > self.server().limits().output_bytes)
+        {
+            return Err(Error::InvalidArgument(
+                "max_bytes may only tighten the configured output limit".to_string(),
+            ));
+        }
+        let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
+        args.extend(opts.to_args()?);
+
+        let title = Command::with_args(
+            "display-message",
+            &[
+                "-p",
+                "-t",
+                self.id.as_str(),
+                &record_format(&["pane_title"]),
+            ],
+        )?;
+        let capture = Command::with_args("capture-pane", &args)?;
+        let res = self
+            .handle
+            .act_sequence(&CommandSequence::new(vec![title, capture]))?;
+        let mut output = res.stdout.as_slice();
+        let fields = read_record_bytes_fields(&mut output, res.stdout.len())?;
+
+        if fields.len() != 1 {
+            return Err(Error::Protocol("invalid capture title record".to_string()));
+        }
+        let title = String::from_utf8(fields.into_iter().next().unwrap_or_default())
+            .map_err(Error::RecordEncoding)?;
+
+        let mut output = output.to_vec();
+        if let Some(max) = opts.max_bytes {
+            output.truncate(max);
+        }
+        return Ok(CaptureResult { output, title });
+    }
+
     /// Captures terminal output from this pane as a UTF-8 string.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if capture fails or the captured bytes are not valid UTF-8.
     pub fn capture_string(&self, opts: CaptureOptions) -> Result<String> {
         let bytes = self.capture(opts)?;
-        return String::from_utf8(bytes)
-            .map_err(|_| return Error::Protocol("captured output is not valid utf-8".to_string()));
+        return String::from_utf8(bytes).map_err(|source| {
+            return Error::protocol_source("captured output is not valid utf-8", source);
+        });
     }
 
     /// Sends literal text into this pane without translating key names or pressing Enter (`send-keys -l`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] if text contains NUL, or a tmux error if sending fails.
     pub fn send_text(&self, text: &str) -> Result<()> {
         if !valid_string(text) {
             return Err(Error::InvalidArgument(
@@ -473,6 +629,10 @@ impl Pane {
     }
 
     /// Transmits one or more key symbols into this pane via `send-keys`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if tmux refuses the key sequence or the pane is stale.
     pub fn send_keys(&self, keys: &[Key]) -> Result<()> {
         if keys.is_empty() {
             return Ok(());
@@ -495,6 +655,10 @@ impl Pane {
     }
 
     /// Transmits key symbols with explicit options via `send-keys`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if key options or names are invalid, the pane is stale, or tmux rejects the sequence.
     pub fn send_keys_with(&self, opts: SendKeysOptions, keys: &[Key]) -> Result<()> {
         let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
 
@@ -530,6 +694,10 @@ impl Pane {
     }
 
     /// Transmits text with options via `send-keys`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] if text contains NUL, or a tmux error if sending fails.
     pub fn send_text_with(&self, opts: SendKeysOptions, text: &str) -> Result<()> {
         if !valid_string(text) {
             return Err(Error::InvalidArgument("text contains NUL".to_string()));
@@ -561,6 +729,10 @@ impl Pane {
     }
 
     /// Sends literal text followed immediately by Enter in one ordered command queue.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] if text contains NUL, or a tmux error if the ordered send fails.
     pub fn submit(&self, text: &str) -> Result<()> {
         if !valid_string(text) {
             return Err(Error::InvalidArgument("text contains NUL".to_string()));
@@ -583,6 +755,10 @@ impl Pane {
     }
 
     /// Enters or exits pane copy mode via `copy-mode`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the pane is stale or tmux refuses to enter or exit copy mode.
     pub fn copy_mode(&self, opts: CopyModeOptions) -> Result<()> {
         let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
         if opts.page_up {
@@ -600,6 +776,10 @@ impl Pane {
     }
 
     /// Executes an explicit copy-mode subaction via `send-keys -X`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid extra arguments or if tmux rejects the copy mode action.
     pub fn copy_action(&self, action: CopyAction, extra_args: &[&str]) -> Result<()> {
         let mut args = vec![
             "-t".to_string(),
@@ -621,6 +801,10 @@ impl Pane {
     }
 
     /// Pastes a buffer into this pane via `paste-buffer`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid buffer name, a stale pane, or a failed tmux paste.
     pub fn paste_buffer(&self, opts: PasteOptions) -> Result<()> {
         let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
         if let Some(buf) = &opts.buffer {
@@ -649,22 +833,38 @@ impl Pane {
     }
 
     /// Displays an interactive popup terminal window centered on this pane via `display-popup`.
-    pub fn popup(&self, opts: PopupOptions) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the options are invalid, the daemon or pane changed,
+    /// tmux rejects the popup, or the caller's deadline expires. An early dismissal succeeds.
+    pub fn popup(&self, opts: PopupOptions, deadline: Instant) -> Result<()> {
         let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
         args.extend(popup_args(&opts)?);
-        self.handle.act("display-popup", &args)?;
+        self.handle
+            .act_until("display-popup", &args, deadline, true)?;
         return Ok(());
     }
 
     /// Displays an interactive menu over this pane via `display-menu`.
-    pub fn menu(&self, menu: &Menu, opts: MenuOptions) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the menu is invalid, the daemon or pane changed,
+    /// tmux rejects the menu, or the caller's deadline expires.
+    pub fn menu(&self, menu: &Menu, opts: MenuOptions, deadline: Instant) -> Result<()> {
         let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
         args.extend(menu_args(menu, &opts)?);
-        self.handle.act("display-menu", &args)?;
+        self.handle
+            .act_until("display-menu", &args, deadline, false)?;
         return Ok(());
     }
 
     /// Displays a status message in the pane via `display-message`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] if the message contains NUL, or a tmux error if display fails.
     pub fn message(&self, text: &str) -> Result<()> {
         if !valid_string(text) {
             return Err(Error::InvalidArgument("message contains NUL".to_string()));
@@ -677,6 +877,10 @@ impl Pane {
     }
 
     /// Marks this pane via `select-pane -m`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the pane is stale or tmux refuses to mark it.
     pub fn mark(&self) -> Result<()> {
         self.handle
             .act("select-pane", &["-m", "-t", self.id.as_str()])?;
@@ -684,6 +888,10 @@ impl Pane {
     }
 
     /// Clears the marked pane flag via `select-pane -M`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the pane is stale or tmux refuses to clear its mark.
     pub fn unmark(&self) -> Result<()> {
         self.handle
             .act("select-pane", &["-M", "-t", self.id.as_str()])?;

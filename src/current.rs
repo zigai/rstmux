@@ -38,6 +38,10 @@ pub struct CurrentSession {
 /// Parses ambient environment variables (`$TMUX`, `$TMUX_PANE`) into an [`EnvironmentDiscovery`].
 ///
 /// Returns [`Error::NotInsideTmux`] if `$TMUX` is not set in the current process environment.
+///
+/// # Errors
+///
+/// Returns [`Error::NotInsideTmux`] if `$TMUX` is absent, or an error if its socket and process fields are malformed.
 pub fn discover_environment() -> Result<EnvironmentDiscovery> {
     let tmux_var = env::var("TMUX").unwrap_or_default();
     let tmux_pane = env::var("TMUX_PANE").ok();
@@ -48,6 +52,10 @@ pub fn discover_environment() -> Result<EnvironmentDiscovery> {
 ///
 /// `$TMUX` is `socket,pid,session`; fields are split from the end so socket paths may
 /// contain commas. An empty `tmux` value returns [`Error::NotInsideTmux`].
+///
+/// # Errors
+///
+/// Returns [`Error::NotInsideTmux`] for an empty `$TMUX` value, or a protocol error for malformed socket, PID, or pane ID fields.
 pub fn parse_environment(tmux: &str, tmux_pane: Option<&str>) -> Result<EnvironmentDiscovery> {
     if tmux.is_empty() {
         return Err(Error::NotInsideTmux);
@@ -59,12 +67,13 @@ pub fn parse_environment(tmux: &str, tmux_pane: Option<&str>) -> Result<Environm
     else {
         return Err(malformed());
     };
+
     if socket_str.is_empty() || socket_str.contains('\0') {
         return Err(malformed());
     }
-    let pid = pid_str
-        .parse::<u32>()
-        .map_err(|_| return Error::Protocol(format!("invalid pid in $TMUX: {pid_str}")))?;
+    let pid = pid_str.parse::<u32>().map_err(|source| {
+        return Error::protocol_source(format!("invalid pid in $TMUX: {pid_str}"), source);
+    })?;
     let session_id = SessionId::new(format!("${session_str}"))?;
     let pane_id = match tmux_pane {
         None | Some("") => None,
@@ -84,11 +93,16 @@ pub fn parse_environment(tmux: &str, tmux_pane: Option<&str>) -> Result<Environm
 /// Returns [`Error::NotInsideTmux`] if this process is not running inside a tmux session,
 /// and [`Error::ServerChanged`] if the daemon on the ambient socket is not the one that
 /// set `$TMUX`.
+///
+/// # Errors
+///
+/// Returns an error if `$TMUX` is absent or malformed, the daemon cannot be probed, or the current session is missing.
 pub fn current() -> Result<CurrentSession> {
     let disc = discover_environment()?;
     let config = Config::new().socket_path(disc.socket_path);
     let server = Server::new(config)?;
     let handle = Handle::probe(server.clone())?;
+
     if handle.origin().pid != disc.pid {
         return Err(Error::ServerChanged);
     }

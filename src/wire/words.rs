@@ -24,18 +24,15 @@ const fn toggle_quote(c: u8, quote: u8) -> (u8, bool) {
     if c == b'\'' && quote != b'"' {
         if quote == b'\'' {
             return (0, true);
-        } else {
-            return (b'\'', true);
         }
+        return (b'\'', true);
     } else if c == b'"' && quote != b'\'' {
         if quote == b'"' {
             return (0, true);
-        } else {
-            return (b'"', true);
         }
-    } else {
-        return (quote, false);
+        return (b'"', true);
     }
+    return (quote, false);
 }
 
 const fn map_escape_char(c: u8) -> Option<u8> {
@@ -68,13 +65,18 @@ fn parse_octal_escape(bytes: &[u8], next: usize) -> Result<(u8, usize)> {
                 && c2.is_ascii_digit()
                 && c2 <= b'7' =>
         {
-            let val = (c0 - b'0') as u16 * 64 + (c1 - b'0') as u16 * 8 + (c2 - b'0') as u16;
-            if val == 0 || val > 255 {
+            if c0 > b'3' {
                 return Err(Error::InvalidArgument(
                     "unsupported or malformed tmux command text".to_string(),
                 ));
             }
-            return Ok((val as u8, next.saturating_add(2)));
+            let val = (c0 - b'0') * 64 + (c1 - b'0') * 8 + (c2 - b'0');
+            if val == 0 {
+                return Err(Error::InvalidArgument(
+                    "unsupported or malformed tmux command text".to_string(),
+                ));
+            }
+            return Ok((val, next.saturating_add(2)));
         }
         _ => {
             return Err(Error::InvalidArgument(
@@ -95,9 +97,8 @@ fn parse_escape(bytes: &[u8], i: usize) -> Result<(Option<u8>, usize)> {
     if c.is_ascii_digit() && c <= b'7' {
         let (val, next_pos) = parse_octal_escape(bytes, next)?;
         return Ok((Some(val), next_pos));
-    } else {
-        return Ok((map_escape_char(c), next));
     }
+    return Ok((map_escape_char(c), next));
 }
 
 /// Decodes tmux's serialized argument form without evaluating any variable, format, or command.
@@ -109,6 +110,7 @@ pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
     let mut current = Vec::new();
     let mut quote = 0u8;
     let mut started = false;
+    let mut fresh = true;
 
     let mut i = 0;
     while i < bytes.len() {
@@ -118,12 +120,15 @@ pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
 
         if quote == 0 && is_space(c) {
             if started {
-                let s = String::from_utf8(current)
-                    .map_err(|_| return Error::InvalidArgument("invalid utf-8 word".to_string()))?;
+                let s = String::from_utf8(current).map_err(|source| {
+                    return Error::invalid_argument_source("invalid utf-8 word", source);
+                })?;
                 words.push(s);
                 current = Vec::new();
                 started = false;
             }
+
+            fresh = true;
             i = i.saturating_add(1);
             continue;
         }
@@ -142,6 +147,7 @@ pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
         if changed {
             quote = next_quote;
             started = true;
+            fresh = true;
             i = i.saturating_add(1);
             continue;
         }
@@ -152,11 +158,20 @@ pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
                 current.push(b);
                 started = true;
             }
+
+            fresh = false;
             i = next.saturating_add(1);
             continue;
         }
 
-        if c == 0 {
+        if c == 0
+            || (quote != b'\''
+                && ((c == b'$'
+                    && bytes.get(i.saturating_add(1)).is_some_and(|next| {
+                        return *next == b'{' || *next == b'_' || next.is_ascii_alphabetic();
+                    }))
+                    || (c == b'~' && fresh)))
+        {
             return Err(Error::InvalidArgument(
                 "unsupported or malformed tmux command text".to_string(),
             ));
@@ -164,6 +179,7 @@ pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
 
         current.push(c);
         started = true;
+        fresh = false;
         i = i.saturating_add(1);
     }
 
@@ -174,8 +190,9 @@ pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
     }
 
     if started {
-        let s = String::from_utf8(current)
-            .map_err(|_| return Error::InvalidArgument("invalid utf-8 word".to_string()))?;
+        let s = String::from_utf8(current).map_err(|source| {
+            return Error::invalid_argument_source("invalid utf-8 word", source);
+        })?;
         words.push(s);
     }
 
@@ -185,7 +202,7 @@ pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
 fn sequence_part(bytes: &[u8], start: usize, end: usize) -> Result<&str> {
     let part = bytes.get(start..end).ok_or_else(malformed)?;
     return Ok(from_utf8(part)
-        .map_err(|_| return Error::InvalidArgument("invalid utf-8 sequence".to_string()))?
+        .map_err(|source| return Error::invalid_argument_source("invalid utf-8 sequence", source))?
         .trim());
 }
 

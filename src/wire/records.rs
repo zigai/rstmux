@@ -1,6 +1,7 @@
 //! Netstring record encoding, decoding, and tmux format string generators.
 
 use crate::error::{Error, Result};
+use std::error::Error as StdError;
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::str::{FromStr, from_utf8};
@@ -12,18 +13,21 @@ const MAX_HEADER_FIELDS: usize = 1024;
 const MIN_RECORD_OVERHEAD: usize = 3;
 
 /// Parses a required typed field from a string reference.
-pub(crate) fn parse_field<T: FromStr>(value: Option<&str>, name: &str) -> Result<T> {
+pub(crate) fn parse_field<T: FromStr>(value: Option<&str>, name: &str) -> Result<T>
+where
+    T::Err: StdError + Send + Sync + 'static,
+{
     let value = value.ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
-    return value
-        .parse()
-        .map_err(|_| return Error::Protocol(format!("invalid {name}: {value:?}")));
+    return value.parse().map_err(|source| {
+        return Error::protocol_source(format!("invalid {name}: {value:?}"), source);
+    });
 }
 
 /// An empty optional field represents absence; malformed nonempty values are errors.
-pub(crate) fn parse_optional_field<T: FromStr>(
-    value: Option<&str>,
-    name: &str,
-) -> Result<Option<T>> {
+pub(crate) fn parse_optional_field<T: FromStr>(value: Option<&str>, name: &str) -> Result<Option<T>>
+where
+    T::Err: StdError + Send + Sync + 'static,
+{
     if value.is_some_and(str::is_empty) {
         return Ok(None);
     }
@@ -35,13 +39,17 @@ pub(crate) fn parse_path_field(value: Option<&str>, name: &str) -> Result<PathBu
     let s = value.ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
     return Ok(PathBuf::from(s));
 }
+
 /// Generates a tmux format string that formats requested field names into a length-prefixed netstring record.
 #[must_use]
 pub(crate) fn record_format(fields: &[&str]) -> String {
     let mut out = format!("{RECORD_PREFIX}{}:", fields.len());
     for &f in fields {
-        use std::fmt::Write as _;
-        let _ = write!(out, "#{{n:{f}}}:#{{{f}}},");
+        out.push_str("#{n:");
+        out.push_str(f);
+        out.push_str("}:#{");
+        out.push_str(f);
+        out.push_str("},");
     }
     return out;
 }
@@ -51,8 +59,11 @@ pub(crate) fn record_format(fields: &[&str]) -> String {
 pub(crate) fn expressions_format(exprs: &[&str]) -> String {
     let mut out = format!("{RECORD_PREFIX}{}:", exprs.len());
     for &expr in exprs {
-        use std::fmt::Write as _;
-        let _ = write!(out, "#{{n:#{{l:}}{expr}}}:{expr},");
+        out.push_str("#{n:#{l:}");
+        out.push_str(expr);
+        out.push_str("}:");
+        out.push_str(expr);
+        out.push(',');
     }
     return out;
 }
@@ -63,8 +74,9 @@ fn read_decimal<R: BufRead>(r: &mut R, limit: usize) -> Result<(usize, usize)> {
 
     loop {
         let mut b = [0u8; 1];
-        r.read_exact(&mut b)
-            .map_err(|_| return Error::Protocol("unexpected EOF in record decimal".to_string()))?;
+        r.read_exact(&mut b).map_err(|source| {
+            return Error::protocol_source("unexpected EOF in record decimal", source);
+        })?;
         bytes_read = bytes_read.saturating_add(1);
 
         let Some(&c) = b.first() else {
@@ -97,9 +109,10 @@ fn read_decimal<R: BufRead>(r: &mut R, limit: usize) -> Result<(usize, usize)> {
             ));
         }
     }
-    let val = num_str
-        .parse::<usize>()
-        .map_err(|_| return Error::Protocol("failed to parse record decimal length".to_string()))?;
+
+    let val = num_str.parse::<usize>().map_err(|source| {
+        return Error::protocol_source("failed to parse record decimal length", source);
+    })?;
 
     if val > limit {
         return Err(Error::Protocol(
@@ -119,7 +132,7 @@ fn scan_record_header<R: BufRead>(r: &mut R, max_bytes: usize) -> Result<(usize,
 
     let mut prefix = [0u8; RECORD_PREFIX.len()];
     r.read_exact(&mut prefix)
-        .map_err(|_| return Error::Protocol("failed to read record prefix".to_string()))?;
+        .map_err(|source| return Error::protocol_source("failed to read record prefix", source))?;
     if prefix != *RECORD_PREFIX.as_bytes() {
         return Err(Error::Protocol(format!(
             "invalid record prefix: {:?}",
@@ -144,14 +157,14 @@ fn scan_field<R: BufRead>(r: &mut R, max_remaining: usize) -> Result<(Vec<u8>, u
     }
 
     let mut content = vec![0u8; field_len];
-    r.read_exact(&mut content).map_err(|_| {
-        return Error::Protocol("unexpected EOF while reading field content".to_string());
+    r.read_exact(&mut content).map_err(|source| {
+        return Error::protocol_source("unexpected EOF while reading field content", source);
     })?;
     used = used.saturating_add(field_len);
 
     let mut comma = [0u8; 1];
-    r.read_exact(&mut comma).map_err(|_| {
-        return Error::Protocol("unexpected EOF reading field delimiter".to_string());
+    r.read_exact(&mut comma).map_err(|source| {
+        return Error::protocol_source("unexpected EOF reading field delimiter", source);
     })?;
     used = used.saturating_add(1);
 
@@ -182,8 +195,8 @@ pub(crate) fn read_record_bytes_fields<R: BufRead>(
     }
 
     let mut term = [0u8; 1];
-    r.read_exact(&mut term).map_err(|_| {
-        return Error::Protocol("unexpected EOF reading record terminator".to_string());
+    r.read_exact(&mut term).map_err(|source| {
+        return Error::protocol_source("unexpected EOF reading record terminator", source);
     })?;
     if term.first() != Some(&b'\n') {
         return Err(Error::Protocol(
@@ -252,14 +265,15 @@ pub(crate) fn decode_octal(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
                         && c3.is_ascii_digit()
                         && c3 <= b'7' =>
                 {
-                    let val = (c1 - b'0') as u16 * 64 + (c2 - b'0') as u16 * 8 + (c3 - b'0') as u16;
-                    if val > 255 {
+                    if c1 > b'3' {
                         return Err(Error::Protocol("octal escape overflow".to_string()));
                     }
+                    let val = (c1 - b'0') * 64 + (c2 - b'0') * 8 + (c3 - b'0');
+
                     if out.len() >= max_bytes {
                         return Err(Error::OutputLimit);
                     }
-                    out.push(val as u8);
+                    out.push(val);
                     i = i.saturating_add(4);
                     continue;
                 }
@@ -284,13 +298,18 @@ pub(crate) fn decode_octal(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn parse_bytes_field<T: FromStr>(value: Option<&[u8]>, name: &str) -> Result<T> {
+
+    fn parse_bytes_field<T: FromStr>(value: Option<&[u8]>, name: &str) -> Result<T>
+    where
+        T::Err: StdError + Send + Sync + 'static,
+    {
         let bytes = value.ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
-        let text =
-            from_utf8(bytes).map_err(|_| return Error::Protocol(format!("invalid utf-8 in {name}")))?;
-        return text
-            .parse()
-            .map_err(|_| return Error::Protocol(format!("invalid {name}: {text:?}")));
+        let text = from_utf8(bytes).map_err(|source| {
+            return Error::protocol_source(format!("invalid utf-8 in {name}"), source);
+        })?;
+        return text.parse().map_err(|source| {
+            return Error::protocol_source(format!("invalid {name}: {text:?}"), source);
+        });
     }
 
     fn parse_path_bytes_field(value: Option<&[u8]>, name: &str) -> Result<PathBuf> {
@@ -307,10 +326,7 @@ mod tests {
         }
     }
 
-    fn parse_optional_path_field(
-        value: Option<&str>,
-        name: &str,
-    ) -> Result<Option<PathBuf>> {
+    fn parse_optional_path_field(value: Option<&str>, name: &str) -> Result<Option<PathBuf>> {
         if value.is_some_and(str::is_empty) {
             return Ok(None);
         }
@@ -322,6 +338,7 @@ mod tests {
             return String::from_utf8_lossy(b.as_ref()).into_owned();
         });
     }
+
     fn parse_optional_lossy_string_field<S: AsRef<[u8]> + ?Sized>(
         value: Option<&S>,
     ) -> Option<String> {
@@ -351,6 +368,7 @@ mod tests {
         out.push(b'\n');
         return out;
     }
+
     use std::io::Cursor;
 
     #[test]

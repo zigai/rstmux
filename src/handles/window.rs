@@ -11,9 +11,9 @@ use crate::layout::Layout;
 use crate::options::WindowOptions;
 use crate::query::QueryOptions;
 use crate::query::list_panes;
-use crate::records::{PaneInfo, WindowInfo};
+use crate::records::{PaneInfo, WindowInfo, WindowLinkInfo};
 use crate::server::Server;
-use crate::wire::{literal_format, valid_string};
+use crate::wire::{literal_format, valid_string, valid_window_name};
 
 /// An opaque handle to a shared tmux window object.
 ///
@@ -26,6 +26,10 @@ pub struct Window {
 
 impl Window {
     /// Constructs a window handle from a canonical window ID and server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server identity cannot be probed or its response is malformed.
     pub fn from_id(server: Server, id: WindowId) -> Result<Self> {
         return Ok(Self::from_handle(Handle::probe(server)?, id));
     }
@@ -42,29 +46,68 @@ impl Window {
     }
 
     /// Evaluates an explicit tmux format expression in this window's context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the expression contains NUL, the window is unavailable, or tmux cannot evaluate it.
     pub fn format(&self, expr: &str) -> Result<Vec<u8>> {
-        return self.handle.format(self.id.as_str(), ObjectKind::Window, expr);
+        return self
+            .handle
+            .format(self.id.as_str(), ObjectKind::Window, expr);
     }
 
     /// Evaluates multiple explicit tmux format expressions in this window's context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an expression contains NUL, tmux fails, or the returned field count is inconsistent.
     pub fn format_multi(&self, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
-        return self.handle.format_multi(self.id.as_str(), ObjectKind::Window, exprs);
+        return self
+            .handle
+            .format_multi(self.id.as_str(), ObjectKind::Window, exprs);
     }
 
     /// Queries the server for current point-in-time metadata of this window.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the window is missing, the server query fails, or the response is malformed.
     pub fn info(&self) -> Result<WindowInfo> {
         return self.info_with(&QueryOptions::default());
     }
 
     /// Queries the server for metadata of this window with custom query options.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the window is absent, the bound daemon changed,
+    /// the query options are invalid, or tmux returns malformed records.
     pub fn info_with(&self, opts: &QueryOptions) -> Result<WindowInfo> {
         let mut query_opts = opts.clone();
         query_opts.filter = Some(format!("#{{==:#{{window_id}},{}}}", self.id.as_str()));
-        let windows = self.handle.server().windows_with(&query_opts)?;
+        let windows = self.handle.bound_server().windows_with(&query_opts)?;
         return windows
             .into_iter()
             .next()
             .ok_or_else(|| return Error::NotFound(self.id.as_str().to_string()));
+    }
+
+    /// Lists the session slots that refer to this window.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the daemon changed, the list command fails,
+    /// or the response is malformed.
+    pub fn links(&self) -> Result<Vec<WindowLinkInfo>> {
+        let options = QueryOptions {
+            filter: Some(format!("#{{==:#{{window_id}},{}}}", self.id.as_str())),
+            extra_fields: Vec::new(),
+        };
+        return self
+            .handle
+            .bound_server()
+            .windows_and_links_with(&options)
+            .map(|(_, links)| return links);
     }
 
     /// Returns the underlying server handle.
@@ -74,6 +117,10 @@ impl Window {
     }
 
     /// Queries the current human-readable window name (`#{window_name}`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the window is missing, tmux fails, or the name is not valid UTF-8.
     pub fn name(&self) -> Result<String> {
         let res = self.handle.act(
             "display-message",
@@ -83,8 +130,13 @@ impl Window {
     }
 
     /// Renames the window via `rename-window`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the name would be normalized by tmux,
+    /// the bound window changed, or tmux rejects the rename.
     pub fn rename(&self, new_name: &str) -> Result<()> {
-        if !valid_string(new_name) || new_name.is_empty() {
+        if !valid_window_name(new_name) || new_name.is_empty() {
             return Err(Error::InvalidArgument(format!(
                 "invalid window name: {new_name:?}"
             )));
@@ -96,25 +148,42 @@ impl Window {
         )?;
         return Ok(());
     }
+
     /// Destroys this window across all sessions where it is linked via `kill-window`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the window is stale or tmux refuses to destroy it.
     pub fn kill(&self) -> Result<()> {
         self.handle.act("kill-window", &["-t", self.id.as_str()])?;
         return Ok(());
     }
 
     /// Selects the previously active pane in this window via `last-pane`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the window is stale or tmux cannot select its previous pane.
     pub fn last_pane(&self) -> Result<()> {
         self.handle.act("last-pane", &["-t", self.id.as_str()])?;
         return Ok(());
     }
 
     /// Cycles to the next layout algorithm via `next-layout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the window is stale or tmux refuses the layout change.
     pub fn next_layout(&self) -> Result<()> {
         self.handle.act("next-layout", &["-t", self.id.as_str()])?;
         return Ok(());
     }
 
     /// Cycles to the previous layout algorithm via `previous-layout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the window is stale or tmux refuses the layout change.
     pub fn previous_layout(&self) -> Result<()> {
         self.handle
             .act("previous-layout", &["-t", self.id.as_str()])?;
@@ -122,6 +191,10 @@ impl Window {
     }
 
     /// Applies a specific layout algorithm or geometry via `select-layout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] for an empty or NUL-containing layout, or a tmux error if applying it fails.
     pub fn select_layout(&self, layout: &Layout) -> Result<()> {
         let s = layout.as_str();
         if !valid_string(s) || s.is_empty() {
@@ -134,6 +207,10 @@ impl Window {
     }
 
     /// Resizes the window to explicit cell dimensions via `resize-window`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the window is stale or tmux rejects the requested dimensions.
     pub fn resize(&self, width: Option<usize>, height: Option<usize>) -> Result<()> {
         let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
         if let Some(w) = width {
@@ -150,6 +227,10 @@ impl Window {
     }
 
     /// Respawns the window process via `respawn-window`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid program settings, a stale window, or a failed tmux respawn.
     pub fn respawn(&self, opts: RespawnOptions) -> Result<()> {
         let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
         if opts.kill {
@@ -169,6 +250,10 @@ impl Window {
     }
 
     /// Links this window into an additional session slot via `link-window`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the target session is missing, the destination slot is occupied, or tmux rejects the link.
     pub fn link(
         &self,
         target_session: &SessionId,
@@ -207,6 +292,10 @@ impl Window {
     }
 
     /// Lists all panes inside this window via `list-panes`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the window is unavailable, tmux fails, or pane records are malformed.
     pub fn panes(&self) -> Result<Vec<PaneInfo>> {
         let args = vec!["-t".to_string(), self.id.to_string()];
         return list_panes(args, &[], |cmd| {
@@ -217,6 +306,10 @@ impl Window {
     }
 
     /// Queries the currently focused pane in this window.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the window is unavailable, tmux fails, or its active pane ID is invalid.
     pub fn active_pane(&self) -> Result<Pane> {
         let res = self.handle.act(
             "display-message",
@@ -228,6 +321,10 @@ impl Window {
     }
 
     /// Splits the currently active pane in this window.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the active pane cannot be found or the requested split fails.
     pub fn split(&self, opts: SplitOptions) -> Result<Pane> {
         let pane = self.active_pane()?;
         return pane.split(opts);

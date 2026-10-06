@@ -32,6 +32,7 @@ pub mod layout;
 pub mod operations;
 pub mod options;
 pub mod query;
+pub mod read;
 pub mod records;
 pub mod server;
 pub mod snapshot;
@@ -72,7 +73,9 @@ pub use handles::{
     Client, ClientName, Pane, PaneId, Session, SessionId, Window, WindowId, WindowLink,
 };
 pub use hooks::{HookEntry, HookScope};
-pub use input::{CaptureOptions, CaptureScreen, CopyAction, CopyModeOptions, Key, SendKeysOptions};
+pub use input::{
+    CaptureOptions, CaptureResult, CaptureScreen, CopyAction, CopyModeOptions, Key, SendKeysOptions,
+};
 pub use layout::{Layout, ResizeDirection};
 pub use operations::{BreakPaneOptions, JoinOptions, PipeOptions};
 pub use options::{
@@ -80,6 +83,7 @@ pub use options::{
     SessionOptions, SetOptionOptions, WindowOptions,
 };
 pub use query::QueryOptions;
+pub use read::{ReadRequest, ReadResult, RecordQuery, RecordSet};
 pub use records::{ClientInfo, PaneInfo, SelectionInfo, SessionInfo, WindowInfo, WindowLinkInfo};
 pub use server::{Server, ServerIdentity, ServerInfo, Transport, TransportSupport};
 pub use snapshot::{Consistency, MissingReference, Snapshot};

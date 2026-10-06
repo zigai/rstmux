@@ -204,8 +204,6 @@ pub struct RefreshOptions {
 pub struct DisplayPanesOptions {
     /// Display duration in milliseconds (`-d` flag).
     pub duration_ms: Option<usize>,
-    /// Do not block input during display (`-b` flag).
-    pub background: bool,
     /// Ignore key presses during display (`-N` flag).
     pub ignore_keys: bool,
     /// Command template executed with selected pane ID.
@@ -242,6 +240,7 @@ pub(crate) fn menu_args(menu: &Menu, opts: &MenuOptions) -> Result<Vec<String>> 
     push_text_option(&mut args, "-s", opts.style.as_ref())?;
     push_text_option(&mut args, "-S", opts.border_style.as_ref())?;
     push_text_option(&mut args, "-b", opts.border_lines.as_ref())?;
+
     for item in &menu.items {
         item.append_args(&mut args)?;
     }
@@ -277,6 +276,7 @@ pub(crate) fn popup_args(opts: &PopupOptions) -> Result<Vec<String>> {
     push_text_option(&mut args, "-s", opts.style.as_ref())?;
     push_text_option(&mut args, "-S", opts.border_style.as_ref())?;
     push_text_option(&mut args, "-b", opts.border_lines.as_ref())?;
+
     if let Some(title) = &opts.title {
         if !valid_string(title) {
             return Err(Error::InvalidArgument(
@@ -288,6 +288,7 @@ pub(crate) fn popup_args(opts: &PopupOptions) -> Result<Vec<String>> {
     }
     if let Some(dir) = &opts.dir {
         let dir_str = path_to_str(dir, "directory")?;
+
         args.push("-d".to_string());
         args.push(literal_format(dir_str));
     }

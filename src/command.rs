@@ -48,6 +48,10 @@ impl CommandBuilder {
     }
 
     /// Validates and constructs the immutable [`Command`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid command name or an argument containing NUL.
     pub fn build(self) -> Result<Command> {
         if !valid_command_name(&self.name) {
             return Err(Error::InvalidName {
@@ -89,6 +93,10 @@ impl Command {
     /// Validates and constructs an immutable [`Command`] without arguments.
     ///
     /// Rejects empty names and invalid command names.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] if the command name is empty or contains invalid characters.
     pub fn new(name: impl Into<String>) -> Result<Self> {
         let name = name.into();
         if !valid_command_name(&name) {
@@ -104,6 +112,10 @@ impl Command {
     }
 
     /// Constructs an immutable [`Command`] with initial arguments.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid command name or an argument containing NUL.
     pub fn with_args(name: impl Into<String>, args: &[impl AsRef<str>]) -> Result<Self> {
         let mut cmd = Self::new(name)?;
         cmd.add_args(args)?;
@@ -111,6 +123,10 @@ impl Command {
     }
 
     /// Appends a single argument to the command in place.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] if the argument contains NUL.
     pub fn arg(&mut self, arg: impl AsRef<str>) -> Result<&mut Self> {
         let s = arg.as_ref();
         if !valid_string(s) {
@@ -164,6 +180,7 @@ impl Command {
     pub fn wire_args(&self) -> Vec<String> {
         let mut out = Vec::with_capacity(self.args.len().saturating_add(1));
         out.push(self.name.clone());
+
         for a in &self.args {
             out.push(escape_argv(a));
         }
@@ -171,9 +188,14 @@ impl Command {
     }
 
     /// Formats the command for the line-oriented control wire, quoting arguments with special characters.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an argument cannot be represented safely in tmux command text.
     pub fn to_control_line(&self) -> Result<String> {
         let mut tokens = Vec::with_capacity(self.args.len().saturating_add(1));
         tokens.push(self.name.clone());
+
         for a in &self.args {
             if !a.is_empty()
                 && a.bytes()
@@ -184,6 +206,7 @@ impl Command {
                 tokens.push(quote_command_text(a)?);
             }
         }
+
         return Ok(tokens.join(" "));
     }
 }
@@ -202,6 +225,7 @@ impl CommandSequence {
             commands: commands.into(),
         };
     }
+
     /// Returns the slice of validated commands in this sequence.
     #[must_use]
     pub fn commands(&self) -> &[Command] {
@@ -257,6 +281,7 @@ impl FromIterator<Command> for CommandSequence {
 impl IntoIterator for CommandSequence {
     type Item = Command;
     type IntoIter = VecIntoIter<Command>;
+
     fn into_iter(self) -> Self::IntoIter {
         return self.commands.into_iter();
     }
@@ -265,6 +290,7 @@ impl IntoIterator for CommandSequence {
 impl<'sequence> IntoIterator for &'sequence CommandSequence {
     type Item = &'sequence Command;
     type IntoIter = SliceIter<'sequence, Command>;
+
     fn into_iter(self) -> Self::IntoIter {
         return self.commands.iter();
     }
@@ -296,6 +322,7 @@ impl CommandResult {
         }
         let stderr = String::from_utf8_lossy(&self.stderr);
         let message = stderr.trim();
+
         // Permission failures mean a daemon may exist but is not reachable by this user.
         if message.contains("Permission denied") || message.contains("Operation not permitted") {
             return false;
@@ -345,35 +372,63 @@ impl CommandResult {
     }
 
     /// Returns a borrowed reference to stdout as a UTF-8 string slice without allocating.
+    ///
+    /// # Errors
+    ///
+    /// Returns a protocol error if stdout contains invalid UTF-8.
     pub fn stdout_str(&self) -> Result<&str> {
-        return from_utf8(&self.stdout)
-            .map_err(|_| return Error::Protocol("command stdout is not valid utf-8".to_string()));
+        return from_utf8(&self.stdout).map_err(|source| {
+            return Error::protocol_source("command stdout is not valid utf-8", source);
+        });
     }
 
     /// Returns a borrowed reference to stderr as a UTF-8 string slice without allocating.
+    ///
+    /// # Errors
+    ///
+    /// Returns a protocol error if stderr contains invalid UTF-8.
     pub fn stderr_str(&self) -> Result<&str> {
-        return from_utf8(&self.stderr)
-            .map_err(|_| return Error::Protocol("command stderr is not valid utf-8".to_string()));
+        return from_utf8(&self.stderr).map_err(|source| {
+            return Error::protocol_source("command stderr is not valid utf-8", source);
+        });
     }
 
     /// Converts stdout bytes to a UTF-8 string by consuming the result without copying.
+    ///
+    /// # Errors
+    ///
+    /// Returns a protocol error if stdout contains invalid UTF-8.
     pub fn into_stdout_string(self) -> Result<String> {
-        return String::from_utf8(self.stdout)
-            .map_err(|_| return Error::Protocol("command stdout is not valid utf-8".to_string()));
+        return String::from_utf8(self.stdout).map_err(|source| {
+            return Error::protocol_source("command stdout is not valid utf-8", source);
+        });
     }
 
     /// Converts stderr bytes to a UTF-8 string by consuming the result without copying.
+    ///
+    /// # Errors
+    ///
+    /// Returns a protocol error if stderr contains invalid UTF-8.
     pub fn into_stderr_string(self) -> Result<String> {
-        return String::from_utf8(self.stderr)
-            .map_err(|_| return Error::Protocol("command stderr is not valid utf-8".to_string()));
+        return String::from_utf8(self.stderr).map_err(|source| {
+            return Error::protocol_source("command stderr is not valid utf-8", source);
+        });
     }
 
     /// Converts stdout bytes to a UTF-8 string.
+    ///
+    /// # Errors
+    ///
+    /// Returns a protocol error if stdout contains invalid UTF-8.
     pub fn stdout_string(&self) -> Result<String> {
         return self.stdout_str().map(ToString::to_string);
     }
 
     /// Converts stderr bytes to a UTF-8 string.
+    ///
+    /// # Errors
+    ///
+    /// Returns a protocol error if stderr contains invalid UTF-8.
     pub fn stderr_string(&self) -> Result<String> {
         return self.stderr_str().map(ToString::to_string);
     }
@@ -431,13 +486,16 @@ impl ParsedCommandLine {
     pub fn single_command(&self) -> Option<&Command> {
         if self.action == RootActionKind::Command && self.commands.len() == 1 {
             return self.commands.commands().first();
-        } else {
-            return None;
         }
+        return None;
     }
 }
 
 /// Parses a semicolon-delimited compound tmux command string into a [`CommandSequence`].
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidArgument`] for command text that tmux would expand, malformed quoting, or invalid command names.
 pub fn parse_sequence(text: &str) -> Result<CommandSequence> {
     let parts = split_sequence(text)?;
     let mut cmds = Vec::with_capacity(parts.len());
@@ -459,6 +517,10 @@ pub fn parse_sequence(text: &str) -> Result<CommandSequence> {
 }
 
 /// Extracts native root flags, action kind, and command sequence from a tmux argv slice.
+///
+/// # Errors
+///
+/// Returns an error if root flags, command syntax, or shell command arguments are invalid.
 pub fn parse_command_line(args: &[String]) -> Result<ParsedCommandLine> {
     let mut config = Config::default();
     let mut action = RootActionKind::Default;
@@ -485,7 +547,9 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommandLine> {
             break;
         }
 
-        let flag_body = &arg[1..];
+        let flag_body = arg.strip_prefix('-').ok_or_else(|| {
+            return Error::InvalidArgument("invalid root flag".to_string());
+        })?;
         let mut chars = flag_body.chars().peekable();
 
         while let Some(c) = chars.next() {
@@ -554,8 +618,11 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommandLine> {
                 "command arguments not permitted with -D or -c".to_string(),
             ));
         }
-        let remaining = &args[cmd_start_idx..];
+        let remaining = args.get(cmd_start_idx..).ok_or_else(|| {
+            return Error::InvalidArgument("invalid command start index".to_string());
+        })?;
         commands = parse_command_tokens(remaining)?;
+
         if commands.is_empty() {
             return Err(Error::InvalidArgument(
                 "empty command in sequence".to_string(),
@@ -678,7 +745,12 @@ mod tests {
         assert!(Command::new("bad name").is_err());
         let mut bad_cmd = Command::new("new-session").unwrap();
         assert!(bad_cmd.arg("bad\0arg").is_err());
-        assert!(Command::builder("new-session").arg("bad\0arg").build().is_err());
+        assert!(
+            Command::builder("new-session")
+                .arg("bad\0arg")
+                .build()
+                .is_err()
+        );
         assert!(Command::with_args("new-session", &["bad\0arg"]).is_err());
     }
 

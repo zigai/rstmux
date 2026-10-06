@@ -10,7 +10,7 @@ use rstmux::create::{NewSessionOptions, NewWindowOptions, Program};
 use rstmux::input::Key;
 use rstmux::testing::TmuxTestServer;
 
-/// Tests hook execution order by appending commands to a hook with append() and running it.
+/// Tests hook execution order by appending commands to a hook with `append()` and running it.
 #[test]
 fn test_hook_execution_order_append() {
     let server = TmuxTestServer::new().unwrap();
@@ -42,7 +42,7 @@ fn test_hook_execution_order_append() {
     );
 }
 
-/// Tests that calling set() replaces any previously appended commands for a hook.
+/// Tests that calling `set()` replaces any previously appended commands for a hook.
 #[test]
 fn test_hook_set_replaces_appended_commands() {
     let server = TmuxTestServer::new().unwrap();
@@ -129,10 +129,11 @@ fn test_hook_execution_session_created() {
     assert_eq!(val.as_deref(), Some("done"));
 
     sess2.kill().unwrap();
+
     server.global_hooks().unset("session-created").unwrap();
 }
 
-/// Tests immediate hook execution via run() without waiting for an event.
+/// Tests immediate hook execution via `run()` without waiting for an event.
 #[test]
 fn test_hook_run_immediate() {
     let server = TmuxTestServer::new().unwrap();
@@ -448,6 +449,7 @@ fn test_global_hooks_lifecycle() {
 
     // Run global hook
     hooks.run("client-attached").unwrap();
+
     let val = server
         .global_session_options()
         .user("g_probe_hook")

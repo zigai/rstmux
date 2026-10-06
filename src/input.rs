@@ -33,12 +33,20 @@ impl Key {
     pub const SPACE: Self = Self(Cow::Borrowed("Space"));
 
     /// Creates a new key with the given name string.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] if the name is not a valid tmux key.
     pub fn new(name: impl Into<String>) -> Result<Self> {
         let s = name.into();
         return Self::try_from(s);
     }
 
     /// Creates a new key referencing a static string slice without allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] if the name is not a valid tmux key.
     pub fn from_static(name: &'static str) -> Result<Self> {
         return Self::try_from(Cow::Borrowed(name));
     }
@@ -98,9 +106,8 @@ impl TryFrom<&str> for Key {
         let key = Self(Cow::Owned(s.to_string()));
         if key.is_valid() {
             return Ok(key);
-        } else {
-            return Err(Error::InvalidArgument(format!("invalid key name: {s:?}")));
         }
+        return Err(Error::InvalidArgument(format!("invalid key name: {s:?}")));
     }
 }
 
@@ -111,12 +118,11 @@ impl TryFrom<String> for Key {
         let key = Self(Cow::Owned(s));
         if key.is_valid() {
             return Ok(key);
-        } else {
-            let name = key.as_str();
-            return Err(Error::InvalidArgument(format!(
-                "invalid key name: {name:?}"
-            )));
         }
+        let name = key.as_str();
+        return Err(Error::InvalidArgument(format!(
+            "invalid key name: {name:?}"
+        )));
     }
 }
 
@@ -127,12 +133,11 @@ impl TryFrom<Cow<'static, str>> for Key {
         let key = Self(s);
         if key.is_valid() {
             return Ok(key);
-        } else {
-            let name = key.as_str();
-            return Err(Error::InvalidArgument(format!(
-                "invalid key name: {name:?}"
-            )));
         }
+        let name = key.as_str();
+        return Err(Error::InvalidArgument(format!(
+            "invalid key name: {name:?}"
+        )));
     }
 }
 
@@ -202,17 +207,15 @@ fn is_function_key(s: &str) -> bool {
 
     if let Ok(num) = rest.parse::<u32>() {
         return (1..=63).contains(&num);
-    } else {
-        return false;
     }
+    return false;
 }
 
 fn is_user_key(s: &str) -> bool {
     if let Some(rest) = s.strip_prefix("User") {
         return rest.parse::<u32>().is_ok();
-    } else {
-        return false;
     }
+    return false;
 }
 
 fn is_mouse_key(s: &str) -> bool {
@@ -253,6 +256,15 @@ pub enum CaptureScreen {
     AlternateScreen,
     /// Captures from the pane's active mode screen, such as copy mode (`-M` flag).
     ModeScreen,
+}
+
+/// Terminal capture and its pane title observed in one tmux command list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureResult {
+    /// Raw terminal output.
+    pub output: Vec<u8>,
+    /// Pane title at capture time.
+    pub title: String,
 }
 
 /// Options for capturing terminal output and scrollback history via [`crate::handles::Pane::capture`].
@@ -296,6 +308,10 @@ pub struct CaptureOptions {
 
 impl CaptureOptions {
     /// Formats capture options into command-line flag arguments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] for conflicting history bounds or an invalid buffer name.
     pub fn to_args(&self) -> Result<Vec<String>> {
         let mut args = Vec::new();
 

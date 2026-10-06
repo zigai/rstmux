@@ -2,11 +2,13 @@
 
 use std::fs;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rstmux::command::Command;
+use rstmux::config::{Config, Limits};
 use rstmux::coordination::{ShellMode, SourceOptions};
 use rstmux::testing::TmuxTestServer;
+use rstmux::{Error, Server};
 use tempfile::NamedTempFile;
 
 #[test]
@@ -17,11 +19,49 @@ fn test_wait_for_and_signal() {
     // Spawn a thread that signals after a short delay
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(100));
+
         srv_clone.signal("test-channel").unwrap();
     });
 
     // Wait for the channel
-    server.wait_for("test-channel").unwrap();
+    server
+        .wait_for("test-channel", Instant::now() + Duration::from_secs(2))
+        .unwrap();
+}
+
+#[test]
+fn wait_for_uses_the_caller_deadline_instead_of_command_timeout() {
+    let fixture = TmuxTestServer::new().unwrap();
+    let waiting = Server::new(
+        Config::new()
+            .socket(fixture.endpoint().socket.clone().unwrap())
+            .limits(Limits {
+                command_timeout: Duration::from_millis(30),
+                ..Limits::default()
+            }),
+    )
+    .unwrap();
+    let notifier = fixture.server().clone();
+    let signal = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(150));
+
+        notifier.signal("caller-bounded").unwrap();
+    });
+
+    waiting
+        .wait_for("caller-bounded", Instant::now() + Duration::from_secs(2))
+        .unwrap();
+
+    signal.join().unwrap();
+    assert!(matches!(
+        waiting.wait_for(
+            "never-signaled",
+            Instant::now()
+                .checked_sub(Duration::from_millis(1))
+                .unwrap()
+        ),
+        Err(Error::Timeout)
+    ));
 }
 
 #[test]
@@ -29,7 +69,9 @@ fn test_lock_and_unlock() {
     let server = TmuxTestServer::new().unwrap();
 
     // Acquire lock
-    server.lock("lock-channel").unwrap();
+    server
+        .lock("lock-channel", Instant::now() + Duration::from_secs(2))
+        .unwrap();
 
     // Release lock
     server.unlock("lock-channel").unwrap();

@@ -4,13 +4,13 @@ use std::env;
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use rstmux::clients::{Menu, MenuItem, MenuOptions};
-use rstmux::input::Key;
 use rstmux::config::StartPolicy;
+use rstmux::input::Key;
 use rstmux::testing::TmuxTestServer;
 
 #[test]
@@ -32,9 +32,11 @@ fn test_interactive_pty_terminal_and_menu() {
     // 2. Build the command that attaches to the session
     let mut cmd = CommandBuilder::new("tmux");
     cmd.env("TERM", "xterm-256color");
+
     if let Ok(p) = env::var("PATH") {
         cmd.env("PATH", p);
     }
+
     let base_args = server.base_args(StartPolicy::ExistingOnly);
     for a in base_args {
         cmd.arg(a);
@@ -95,7 +97,11 @@ fn test_interactive_pty_terminal_and_menu() {
 
     let client_clone = client.clone();
     let menu_thread = thread::spawn(move || {
-        return client_clone.menu(&menu, MenuOptions::default());
+        return client_clone.menu(
+            &menu,
+            MenuOptions::default(),
+            Instant::now() + Duration::from_secs(5),
+        );
     });
 
     thread::sleep(Duration::from_millis(200));
@@ -104,7 +110,7 @@ fn test_interactive_pty_terminal_and_menu() {
     master_writer.write_all(b"2").unwrap();
     master_writer.flush().unwrap();
 
-    let _ = menu_thread.join();
+    menu_thread.join().unwrap().unwrap();
 
     thread::sleep(Duration::from_millis(150));
 
@@ -113,8 +119,15 @@ fn test_interactive_pty_terminal_and_menu() {
     assert_eq!(res.as_deref(), Some("opt2"));
 
     // Cleanup: detach client and kill PTY process
-    let _ = client.detach();
+    client.detach().unwrap();
+
     drop(master_writer);
-    let _ = child.kill();
-    let _ = child.wait();
+
+    if let Err(error) = child.kill() {
+        assert!(
+            child.try_wait().unwrap().is_some(),
+            "failed to stop PTY child: {error}"
+        );
+    }
+    child.wait().unwrap();
 }

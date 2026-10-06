@@ -25,6 +25,10 @@ impl BufferRef {
     }
 
     /// Identifies an explicitly named buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidName`] for an empty or NUL-containing name.
     pub fn name(name: impl Into<String>) -> Result<Self> {
         let s = name.into();
         if !valid_string(&s) || s.is_empty() {
@@ -84,6 +88,11 @@ pub struct PasteOptions {
 
 impl Server {
     /// Lists all paste buffers currently retained by the tmux server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the list command fails or buffer records have invalid
+    /// sizes, timestamps, or encoding.
     pub fn buffers(&self) -> Result<Vec<BufferInfo>> {
         let fields = ["buffer_name", "buffer_size", "buffer_created"];
         let fmt = record_format(&fields);
@@ -108,7 +117,8 @@ impl Server {
 
             let size = parse_field::<usize>(row.get(1).map(String::as_str), "buffer_size")?;
 
-            let created = parse_optional_field::<i64>(row.get(2).map(String::as_str), "buffer_created")?;
+            let created =
+                parse_optional_field::<i64>(row.get(2).map(String::as_str), "buffer_created")?;
 
             out.push(BufferInfo {
                 name,
@@ -121,6 +131,11 @@ impl Server {
     }
 
     /// Reads raw bytes from the specified buffer (or the most recent buffer).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`] if tmux reports no buffer, or an error if
+    /// the `show-buffer` command cannot be executed successfully.
     pub fn read_buffer(&self, buf: Option<&BufferRef>) -> Result<Vec<u8>> {
         let mut args = Vec::new();
         if let Some(b) = buf
@@ -151,6 +166,11 @@ impl Server {
     }
 
     /// Writes raw bytes to a paste buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for empty data, an empty or NUL-containing name, or
+    /// failure to send the bytes to tmux via `load-buffer`.
     pub fn write_buffer(&self, data: &[u8], name: Option<&str>) -> Result<()> {
         if data.is_empty() {
             return Err(Error::InvalidArgument(
@@ -183,6 +203,11 @@ impl Server {
     }
 
     /// Deletes a paste buffer from the server stack.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`] if tmux reports no buffer, or an error if
+    /// `delete-buffer` cannot be executed successfully.
     pub fn delete_buffer(&self, buf: Option<&BufferRef>) -> Result<()> {
         let mut args = Vec::new();
         if let Some(b) = buf
@@ -213,6 +238,11 @@ impl Server {
     }
 
     /// Loads paste buffer content from a file on the filesystem.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a non-UTF-8 or NUL-containing path, an empty or
+    /// NUL-containing name, or a failed `load-buffer` command (including file read failure).
     pub fn load_buffer_file(&self, path: &Path, name: Option<&str>) -> Result<()> {
         let path_str = path_to_str(path, "path")?;
 
@@ -227,8 +257,10 @@ impl Server {
             args.push("-b");
             args.push(n);
         }
+
         // tmux expands formats in buffer file paths; `--` keeps a leading dash literal.
         let literal_path = literal_format(path_str);
+
         args.push("--");
         args.push(&literal_path);
         let cmd = Command::with_args("load-buffer", &args)?;
@@ -244,6 +276,11 @@ impl Server {
     }
 
     /// Saves paste buffer content to a file on the filesystem.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a non-UTF-8 or NUL-containing path, an empty or
+    /// NUL-containing name, or a failed `save-buffer` command (including file write failure).
     pub fn save_buffer_file(&self, path: &Path, name: Option<&str>, append: bool) -> Result<()> {
         let path_str = path_to_str(path, "path")?;
 
@@ -261,8 +298,10 @@ impl Server {
             args.push("-b");
             args.push(n);
         }
+
         // tmux expands formats in buffer file paths; `--` keeps a leading dash literal.
         let literal_path = literal_format(path_str);
+
         args.push("--");
         args.push(&literal_path);
         let cmd = Command::with_args("save-buffer", &args)?;

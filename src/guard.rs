@@ -17,6 +17,7 @@ const GUARD_OK: &[u8] = b"rstmux-guard-ok\n";
 const GUARD_SERVER_CHANGED: &[u8] = b"rstmux-guard-server-changed\n";
 const GUARD_LINK_CHANGED: &[u8] = b"rstmux-guard-link-changed\n";
 const GUARD_CLIENT_CHANGED: &[u8] = b"rstmux-guard-client-changed\n";
+
 /// A window expected at a slot index of a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LinkCheck {
@@ -59,8 +60,9 @@ fn link_condition(link: &LinkCheck) -> String {
 pub(crate) fn format_bytes(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
-        use std::fmt::Write as _;
-        let _ = write!(out, "#{{a:{b}}}");
+        out.push_str("#{a:");
+        out.push_str(&b.to_string());
+        out.push('}');
     }
     return out;
 }
@@ -73,6 +75,7 @@ fn client_condition(client: &ClientCheck) -> String {
     let pid_cond = format!("#{{==:#{{client_pid}},{}}}", client.pid);
     let created_cond = format!("#{{==:#{{client_created}},{}}}", client.created);
     let inner = format!("#{{&&:{name_cond},#{{&&:{pid_cond},{created_cond}}}}}");
+
     return format!("#{{L:#{{?{inner},1,}}}}");
 }
 
@@ -95,6 +98,7 @@ pub(crate) fn wrap(
         )?
         .to_control_line()?;
     }
+
     if let Some(link) = link {
         let target = format!("{}:", link.session_id.as_str());
         let changed = marker(GUARD_LINK_CHANGED)?.to_control_line()?;
@@ -156,8 +160,8 @@ pub(crate) fn unwrap(result: &mut CommandResult, scope: GuardScope) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use crate::wire::{parse_words, split_sequence};
+    use std::path::PathBuf;
 
     fn identity() -> ServerIdentity {
         return ServerIdentity {

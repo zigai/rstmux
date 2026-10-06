@@ -3,6 +3,7 @@
 //! Lines are parsed as bytes: tmux copies pane output bytes of 0x80 and above verbatim,
 //! and splits multibyte characters across `%output` notifications.
 
+use std::error::Error as StdError;
 use std::str::{FromStr, from_utf8};
 use std::time::SystemTime;
 
@@ -54,6 +55,11 @@ pub enum ControlFrame {
 ///
 /// Unrecognized notification names produce [`Event::Unknown`]; malformed recognized
 /// notifications are protocol errors.
+///
+/// # Errors
+///
+/// Returns [`Error::Protocol`] for malformed frame headers, invalid UTF-8 in protocol
+/// fields, or invalid metadata in a recognized notification.
 pub fn parse_control_line(line: &[u8], now: SystemTime) -> Result<ControlFrame> {
     if matches!(line, b"%begin" | b"%end" | b"%error") {
         return Err(Error::Protocol("missing control frame header".to_string()));
@@ -90,11 +96,12 @@ pub fn parse_control_line(line: &[u8], now: SystemTime) -> Result<ControlFrame> 
 
 fn parse_frame_header(bytes: &[u8]) -> Result<(u64, u64, u32)> {
     let s = from_utf8(bytes)
-        .map_err(|_| return Error::Protocol("invalid frame header utf-8".to_string()))?;
+        .map_err(|source| return Error::protocol_source("invalid frame header utf-8", source))?;
     let mut parts = s.split(' ');
     let timestamp = parse_number::<u64>(parts.next(), "timestamp")?;
     let number = parse_number::<u64>(parts.next(), "command number")?;
     let flags = parse_number::<u32>(parts.next(), "flags")?;
+
     if parts.next().is_some() {
         return Err(Error::Protocol(
             "extra control frame header fields".to_string(),
@@ -103,28 +110,28 @@ fn parse_frame_header(bytes: &[u8]) -> Result<(u64, u64, u32)> {
     return Ok((timestamp, number, flags));
 }
 
-fn parse_number<T: FromStr>(value: Option<&str>, field: &str) -> Result<T> {
+fn parse_number<T: FromStr>(value: Option<&str>, field: &str) -> Result<T>
+where
+    T::Err: StdError + Send + Sync + 'static,
+{
     let value = value.ok_or_else(|| return Error::Protocol(format!("missing {field}")))?;
     if value.is_empty() || !value.bytes().all(|byte| return byte.is_ascii_digit()) {
         return Err(Error::Protocol(format!("invalid {field}: {value:?}")));
     }
-    return value
-        .parse()
-        .map_err(|_| return Error::Protocol(format!("invalid {field}: {value:?}")));
+    return value.parse().map_err(|source| {
+        return Error::protocol_source(format!("invalid {field}: {value:?}"), source);
+    });
 }
 
 /// Splits off the next space-delimited field, returning it and the remaining bytes.
 fn next_field(bytes: &[u8]) -> (&[u8], &[u8]) {
-    return bytes
-        .iter()
-        .position(|&b| return b == b' ')
-        .map_or((bytes, &[]), |at| {
-            return (&bytes[..at], &bytes[at + 1..]);
-        });
+    let mut parts = bytes.splitn(2, |&byte| return byte == b' ');
+    return (parts.next().unwrap_or(bytes), parts.next().unwrap_or(&[]));
 }
 
 fn field_str<'bytes>(bytes: &'bytes [u8], field: &str) -> Result<&'bytes str> {
-    return from_utf8(bytes).map_err(|_| return Error::Protocol(format!("{field} is not utf-8")));
+    return from_utf8(bytes)
+        .map_err(|source| return Error::protocol_source(format!("{field} is not utf-8"), source));
 }
 
 // Names and messages are human-readable text; tmux does not escape them, so invalid
@@ -159,7 +166,17 @@ fn split_value(payload: &[u8]) -> Result<(&[u8], &[u8])> {
         .windows(3)
         .position(|window| return window == b" : ")
         .ok_or_else(|| return Error::Protocol("missing value separator".to_string()))?;
-    return Ok((&payload[..at], &payload[at + 3..]));
+    let after_separator = at.checked_add(3).ok_or_else(|| {
+        return Error::Protocol("invalid value separator offset".to_string());
+    })?;
+    let key = payload.get(..at).ok_or_else(|| {
+        return Error::Protocol("invalid value separator offset".to_string());
+    })?;
+    let value = payload.get(after_separator..).ok_or_else(|| {
+        return Error::Protocol("invalid value separator offset".to_string());
+    })?;
+
+    return Ok((key, value));
 }
 
 fn single_field(payload: &[u8], field: &str) -> Result<()> {

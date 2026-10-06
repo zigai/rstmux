@@ -38,7 +38,7 @@ fn test_control_fault_close_disconnects_event_streams() {
     let server = TmuxTestServer::new().unwrap();
     let session = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&session, ControlOptions::default())
+        .open_control(session.id(), ControlOptions::default())
         .unwrap();
     let conn_clone = conn.clone();
     let stream = conn.events(EventOptions::default()).unwrap();
@@ -57,11 +57,12 @@ fn test_control_fault_last_connection_drop_cleans_up_client() {
     let server = TmuxTestServer::new().unwrap();
     let session = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&session, ControlOptions::default())
+        .open_control(session.id(), ControlOptions::default())
         .unwrap();
     let remaining = conn.clone();
     let stream = conn.events(EventOptions::default()).unwrap();
     drop(conn);
+
     let command = Command::with_args("display-message", &["-p", "still connected"]).unwrap();
     assert_eq!(
         remaining
@@ -72,8 +73,11 @@ fn test_control_fault_last_connection_drop_cleans_up_client() {
         "still connected\n"
     );
     drop(remaining);
+
     assert_event_stream_disconnected(&stream);
+
     let deadline = Instant::now() + Duration::from_secs(3);
+
     while server
         .clients()
         .unwrap()
@@ -88,14 +92,14 @@ fn test_control_fault_last_connection_drop_cleans_up_client() {
     }
 }
 
-/// Verifies invalid command over control wire returns CommandFailed with stderr and leaves wire usable.
+/// Verifies invalid command over control wire returns `CommandFailed` with stderr and leaves wire usable.
 #[test]
 fn test_control_fault_command_failure() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     // 1. Dispatch an invalid command
@@ -122,6 +126,7 @@ fn test_control_fault_command_failure() {
     assert_eq!(ok_res.stdout_string().unwrap().trim(), "fault_recovery_ok");
 
     conn.close().unwrap();
+
     return;
 }
 
@@ -134,7 +139,7 @@ fn test_control_fault_concurrent_commands_are_pipelined() {
 
     let conn = Arc::new(
         server
-            .open_control(&sess, ControlOptions::default())
+            .open_control(sess.id(), ControlOptions::default())
             .unwrap(),
     );
 
@@ -149,6 +154,7 @@ fn test_control_fault_concurrent_commands_are_pipelined() {
                     let result = conn.send_command(&cmd).unwrap();
                     outputs.push((text, result.stdout_string().unwrap()));
                 }
+
                 return outputs;
             });
         })
@@ -172,7 +178,7 @@ fn test_control_fault_unsolicited_exit_on_kill_session() {
         .unwrap();
 
     let conn = server
-        .open_control(&doomed, ControlOptions::default())
+        .open_control(doomed.id(), ControlOptions::default())
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 
@@ -182,6 +188,7 @@ fn test_control_fault_unsolicited_exit_on_kill_session() {
     // Await exit notification or connection closure
     let mut saw_exit = false;
     let deadline = Instant::now() + Duration::from_secs(3);
+
     while Instant::now() < deadline {
         if conn.is_closed() {
             saw_exit = true;
@@ -204,17 +211,18 @@ fn test_control_fault_unsolicited_exit_on_kill_session() {
         matches!(res, Err(Error::Closed)),
         "expected Closed error on dead session, got: {res:?}"
     );
+
     return;
 }
 
-/// Verifies sending commands on a closed control connection immediately returns Error::Closed.
+/// Verifies sending commands on a closed control connection immediately returns `Error::Closed`.
 #[test]
 fn test_control_fault_closed_connection_rejects_commands() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     conn.close().unwrap();
@@ -223,17 +231,18 @@ fn test_control_fault_closed_connection_rejects_commands() {
     let cmd = Command::with_args("display-message", &["-p", "test_closed"]).unwrap();
     let res = conn.send_command(&cmd);
     assert!(matches!(res, Err(Error::Closed)));
+
     return;
 }
 
-/// Verifies subscribing to events on a closed control connection returns Error::Closed.
+/// Verifies subscribing to events on a closed control connection returns `Error::Closed`.
 #[test]
 fn test_control_fault_closed_connection_rejects_events() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     conn.close().unwrap();
@@ -241,23 +250,25 @@ fn test_control_fault_closed_connection_rejects_events() {
 
     let res = conn.events(EventOptions::default());
     assert!(matches!(res, Err(Error::Closed)));
+
     return;
 }
 
-/// Verifies calling close() multiple times on a control connection is idempotent.
+/// Verifies calling `close()` multiple times on a control connection is idempotent.
 #[test]
 fn test_control_fault_idempotent_close() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     for _ in 0..5 {
         assert!(conn.close().is_ok());
         assert!(conn.is_closed());
     }
+
     return;
 }
 
@@ -268,7 +279,7 @@ fn test_control_fault_kill_child_process() {
     let sess = server.require_session("fixture").unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 
@@ -286,12 +297,13 @@ fn test_control_fault_kill_child_process() {
 
     // Terminate the client process via SIGKILL
     if let Some(pid) = Pid::from_raw(raw_pid) {
-        let _ = kill_process(pid, Signal::KILL);
+        kill_process(pid, Signal::KILL).unwrap();
     }
 
     // Await reader loop EOF detection and connection transition to closed
     let mut closed = false;
     let deadline = Instant::now() + Duration::from_secs(3);
+
     while Instant::now() < deadline {
         if conn.is_closed() {
             closed = true;
@@ -309,6 +321,7 @@ fn test_control_fault_kill_child_process() {
     let cmd = Command::with_args("display-message", &["-p", "test_dead_proc"]).unwrap();
     let res = conn.send_command(&cmd);
     assert!(matches!(res, Err(Error::Closed)));
+
     return;
 }
 
@@ -319,7 +332,7 @@ fn test_control_fault_server_survives_control_client_death() {
     let sess = server.require_session("fixture").unwrap();
 
     let _conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     // Terminate the control connection abruptly
@@ -330,7 +343,7 @@ fn test_control_fault_server_survives_control_client_death() {
         {
             let raw_pid = i32::try_from(pid).unwrap_or(0);
             if let Some(p) = Pid::from_raw(raw_pid) {
-                let _ = kill_process(p, Signal::KILL);
+                kill_process(p, Signal::KILL).unwrap();
             }
         }
     }
@@ -346,7 +359,7 @@ fn test_control_fault_server_survives_control_client_death() {
     assert_eq!(new_sess.name().unwrap(), "post_fault_survivor");
 
     let conn2 = server
-        .open_control(&new_sess, ControlOptions::default())
+        .open_control(new_sess.id(), ControlOptions::default())
         .unwrap();
     assert!(!conn2.is_closed());
 
@@ -355,33 +368,37 @@ fn test_control_fault_server_survives_control_client_death() {
     assert_eq!(res.stdout_string().unwrap().trim(), "server_alive");
 
     conn2.close().unwrap();
+
     return;
 }
 
-/// Verifies recv_timeout returns Err(RecvTimeoutError::Timeout) on an idle connection without error.
+/// Verifies `recv_timeout` returns `Err(RecvTimeoutError::Timeout)` on an idle connection without error.
 #[test]
 fn test_control_fault_event_stream_timeout_on_idle() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 
     // tmux may still be delivering the attach-time %session-changed notification.
     let mut start = Instant::now();
+
     let mut ev = stream.recv_timeout(Duration::from_millis(100));
     while matches!(ev, Ok(Event::SessionChanged { .. })) {
         start = Instant::now();
         ev = stream.recv_timeout(Duration::from_millis(100));
     }
+
     let elapsed = start.elapsed();
 
     assert_eq!(ev, Err(RecvTimeoutError::Timeout));
     assert!(elapsed >= Duration::from_millis(80));
 
     conn.close().unwrap();
+
     return;
 }
 
@@ -392,16 +409,18 @@ fn test_control_fault_detach_client_exit() {
     let sess = server.require_session("fixture").unwrap();
 
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     // Detach client over wire
     let cmd = Command::new("detach-client").unwrap();
-    let _ = conn.send_command(&cmd);
+    // Detach may close the control wire before its reply; the closure is checked below.
+    drop(conn.send_command(&cmd));
 
     // Await connection closed
     let mut closed = false;
     let deadline = Instant::now() + Duration::from_secs(3);
+
     while Instant::now() < deadline {
         if conn.is_closed() {
             closed = true;
@@ -411,10 +430,11 @@ fn test_control_fault_detach_client_exit() {
     }
 
     assert!(closed, "connection failed to close after detach-client");
+
     return;
 }
 
-/// Verifies Command::new with empty name returns InvalidArgument error before dispatch.
+/// Verifies `Command::new` with empty name returns `InvalidArgument` error before dispatch.
 #[test]
 fn test_control_fault_invalid_command_empty() {
     let res = Command::new("");

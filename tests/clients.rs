@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use rstmux::clients::{
     ClientFlag, DisplayPanesOptions, Menu, MenuItem, MenuOptions, PopupOptions, PromptOptions,
@@ -14,7 +15,7 @@ use rstmux::error::Error;
 use rstmux::input::Key;
 use rstmux::testing::TmuxTestServer;
 
-/// Tests `ClientFlag` constants, custom instances, equality, cloning, and HashSet deduplication.
+/// Tests `ClientFlag` constants, custom instances, equality, cloning, and `HashSet` deduplication.
 #[test]
 fn test_client_flag_constants_and_types() {
     assert_eq!(ClientFlag::READ_ONLY, "readonly");
@@ -274,18 +275,16 @@ fn test_refresh_options_geometry_and_scroll() {
     assert!(opts.clipboard);
 }
 
-/// Tests configuring `DisplayPanesOptions` display duration, background mode, and command template.
+/// Tests configuring `DisplayPanesOptions` display duration and command template.
 #[test]
 fn test_display_panes_options_flags() {
     let opts = DisplayPanesOptions {
         duration_ms: Some(3000),
-        background: true,
         ignore_keys: true,
         template: Some("select-pane -t '%%'".to_string()),
     };
 
     assert_eq!(opts.duration_ms, Some(3000));
-    assert!(opts.background);
     assert!(opts.ignore_keys);
     assert_eq!(opts.template.as_deref(), Some("select-pane -t '%%'"));
 }
@@ -297,7 +296,7 @@ fn test_client_message_validation_nul() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let client = conn.client().unwrap();
 
@@ -317,7 +316,7 @@ fn test_client_prompt_validation_nul() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let client = conn.client().unwrap();
 
@@ -336,7 +335,7 @@ fn test_client_refresh_and_display_panes_live() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let client = conn.client().unwrap();
 
@@ -349,37 +348,37 @@ fn test_client_refresh_and_display_panes_live() {
         .unwrap();
 
     client
-        .display_panes(DisplayPanesOptions {
-            background: true,
-            ..Default::default()
-        })
+        .display_panes(DisplayPanesOptions::default())
         .unwrap();
 
     conn.close().unwrap();
 }
 
-/// Exercises creating, displaying, and closing a popup window on an attached client.
+/// A control client cannot display an interactive popup.
 #[test]
-fn test_client_popup_and_close_live() {
+fn test_control_client_popup_is_unsupported() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
     let client = conn.client().unwrap();
 
-    client
-        .popup(PopupOptions {
+    let result = client.popup(
+        PopupOptions {
             width: Some("60%".to_string()),
             height: Some("40%".to_string()),
             title: Some("Status Popup".to_string()),
             close_on_exit: true,
             program: Some(Program::shell("echo popup-done")),
             ..Default::default()
-        })
-        .unwrap();
+        },
+        Instant::now() + Duration::from_secs(5),
+    );
+    assert!(matches!(result, Err(Error::TransportUnsupported(_))));
 
     client.close_popup().unwrap();
+
     conn.close().unwrap();
 }
 
@@ -390,7 +389,7 @@ fn test_server_clients_query_and_handle() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&sess, ControlOptions::default())
+        .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
     let clients = server.clients().unwrap();

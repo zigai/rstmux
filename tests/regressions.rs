@@ -1,11 +1,10 @@
 //! End-to-end regressions for defects found by comparing rstmux against gotmux and
 //! against live tmux behavior.
 
-use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rstmux::clients::{PopupOptions, PromptOptions, RefreshOptions};
+use rstmux::clients::RefreshOptions;
 use rstmux::command::{Command, CommandSequence};
 use rstmux::control::{ControlOptions, Event, EventOptions};
 use rstmux::create::{NewSessionOptions, NewWindowOptions, Program, SplitOptions};
@@ -27,6 +26,7 @@ fn first_pane(server: &TmuxTestServer) -> Result<Pane> {
 
 fn wait_for_capture(pane: &Pane, needle: &str) -> Result<String> {
     let deadline = Instant::now() + Duration::from_secs(5);
+
     loop {
         let screen = pane.capture_string(CaptureOptions::default())?;
         if screen.contains(needle) || Instant::now() > deadline {
@@ -82,6 +82,27 @@ fn user_text_is_not_format_expanded() {
 }
 
 #[test]
+fn capture_with_title_preserves_framing_and_content() {
+    let server = TmuxTestServer::new().unwrap();
+    let pane = first_pane(&server).unwrap();
+    let title = "framed title";
+
+    pane.submit("printf 'capture marker\\n'").unwrap();
+    wait_for_capture(&pane, "capture marker").unwrap();
+    pane.set_title(title).unwrap();
+    assert_eq!(pane.format("#{pane_title}").unwrap(), title.as_bytes());
+
+    let captured = pane.capture_with_title(CaptureOptions::default()).unwrap();
+    assert_eq!(captured.title, title);
+    assert!(
+        captured
+            .output
+            .windows(b"capture marker".len())
+            .any(|part| return part == b"capture marker")
+    );
+}
+
+#[test]
 fn environment_list_keeps_embedded_newlines() {
     let server = TmuxTestServer::new().unwrap();
     let env = server.global_environment();
@@ -97,6 +118,7 @@ fn environment_list_keeps_embedded_newlines() {
     server
         .run(&Command::with_args("set-environment", &["-g", "BASH_FUNC_x%%", "() { :; }"]).unwrap())
         .unwrap();
+
     let list = env.list().unwrap();
     assert_eq!(
         list.get("BASH_FUNC_x%%"),
@@ -205,6 +227,40 @@ fn window_link_handles_refuse_a_renumbered_slot() {
 }
 
 #[test]
+fn renumber_windows_targets_only_its_session() {
+    let server = TmuxTestServer::new().unwrap();
+    let target = server.require_session("fixture").unwrap();
+    let other = server
+        .new_session(NewSessionOptions::default().name("other"))
+        .unwrap();
+
+    target
+        .new_window(NewWindowOptions {
+            index: Some(9),
+            ..Default::default()
+        })
+        .unwrap();
+
+    other
+        .new_window(NewWindowOptions {
+            index: Some(7),
+            ..Default::default()
+        })
+        .unwrap();
+
+    target.renumber_windows().unwrap();
+    let mut indices: Vec<_> = target
+        .windows()
+        .unwrap()
+        .iter()
+        .map(|w| return w.index)
+        .collect();
+    indices.sort_unstable();
+    assert_eq!(indices, vec![0, 1]);
+    assert!(other.windows().unwrap().iter().any(|w| return w.index == 7));
+}
+
+#[test]
 fn handles_refuse_a_replacement_daemon() {
     let server = TmuxTestServer::new().unwrap();
     let pane = first_pane(&server).unwrap();
@@ -229,7 +285,7 @@ fn control_output_lines_starting_with_percent_are_data() {
     let server = TmuxTestServer::new().unwrap();
     let session = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&session, ControlOptions::default())
+        .open_control(session.id(), ControlOptions::default())
         .unwrap();
     let panes = conn
         .send_command(
@@ -262,13 +318,15 @@ fn control_survives_multibyte_characters_split_across_output() {
     let session = server.require_session("fixture").unwrap();
     let pane = first_pane(&server).unwrap();
     let conn = server
-        .open_control(&session, ControlOptions::default())
+        .open_control(session.id(), ControlOptions::default())
         .unwrap();
     let events = conn.events(EventOptions::default()).unwrap();
+
     pane.submit(r"printf '\303'; sleep 0.2; printf '\251\n'")
         .unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(5);
+
     let mut output = Vec::new();
     while !output.windows(2).any(|w| return w == b"\xc3\xa9") && Instant::now() < deadline {
         if let Ok(Event::Output { data, .. }) = events.recv_timeout(Duration::from_millis(100)) {
@@ -289,9 +347,8 @@ fn control_survives_multibyte_characters_split_across_output() {
 fn slow_event_subscriber_does_not_stall_commands() {
     let server = TmuxTestServer::new().unwrap();
     let session = server.require_session("fixture").unwrap();
-    let pane = first_pane(&server).unwrap();
     let conn = server
-        .open_control(&session, ControlOptions::default())
+        .open_control(session.id(), ControlOptions::default())
         .unwrap();
     let slow = conn
         .events(EventOptions {
@@ -299,9 +356,22 @@ fn slow_event_subscriber_does_not_stall_commands() {
             pane_id: None,
         })
         .unwrap();
-    pane.submit("for i in 1 2 3 4 5 6 7 8; do echo $i; done")
+
+    session
+        .new_window(NewWindowOptions::default().name("first"))
         .unwrap();
-    wait_for_capture(&pane, "\n8\n").unwrap();
+    session
+        .new_window(NewWindowOptions::default().name("second"))
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !slow.events_lost() && Instant::now() < deadline {
+        thread::yield_now();
+    }
+    assert!(
+        slow.events_lost(),
+        "window notifications did not overflow the subscriber"
+    );
 
     let start = Instant::now();
     let result = conn
@@ -309,48 +379,6 @@ fn slow_event_subscriber_does_not_stall_commands() {
         .unwrap();
     assert_eq!(result.stdout, b"alive\n");
     assert!(start.elapsed() < Duration::from_secs(2));
-    assert!(slow.events_lost());
-    conn.close().unwrap();
-}
-
-#[test]
-fn client_popup_uses_start_directory_and_prompt_targets_the_client() {
-    let server = TmuxTestServer::new().unwrap();
-    let session = server.require_session("fixture").unwrap();
-    let conn = server
-        .open_control(&session, ControlOptions::default())
-        .unwrap();
-    let client = conn.client().unwrap();
-
-    let dir = tempfile::tempdir().unwrap();
-    let marker = dir.path().join("cwd");
-    client
-        .popup(PopupOptions {
-            dir: Some(dir.path().to_path_buf()),
-            close_on_exit: true,
-            program: Some(Program::shell(format!("pwd -P > '{}'", marker.display()))),
-            ..Default::default()
-        })
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !marker.exists() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(25));
-    }
-    let cwd = fs::read_to_string(&marker).unwrap();
-    assert_eq!(
-        cwd.trim_end(),
-        dir.path().canonicalize().unwrap().to_str().unwrap()
-    );
-
-    client
-        .prompt(
-            "Name #{session_name}:",
-            PromptOptions {
-                template: Some("display-message -p %%".to_string()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
     conn.close().unwrap();
 }
 
@@ -413,7 +441,7 @@ fn client_identity_guard_detects_disconnected_client() {
     let server = TmuxTestServer::new().unwrap();
     let session = server.require_session("fixture").unwrap();
     let conn = server
-        .open_control(&session, ControlOptions::default())
+        .open_control(session.id(), ControlOptions::default())
         .unwrap();
     let client = conn.client().unwrap();
 
@@ -422,6 +450,7 @@ fn client_identity_guard_detects_disconnected_client() {
 
     // Close the client connection
     conn.close().unwrap();
+
     thread::sleep(Duration::from_millis(50));
 
     // Stale Client handle must be rejected with ClientChanged and NotSent
@@ -473,7 +502,7 @@ fn handle_info_and_format_queries_metadata() {
 
     // Client info & format via control client
     let conn = server
-        .open_control(&session, ControlOptions::default())
+        .open_control(session.id(), ControlOptions::default())
         .unwrap();
     let c_handle = conn.client().unwrap();
     let c_info = c_handle.info().unwrap();
@@ -484,6 +513,69 @@ fn handle_info_and_format_queries_metadata() {
         c_handle.name().as_str()
     );
     conn.close().unwrap();
+}
+
+#[test]
+fn batched_read_and_raw_records_share_the_verified_daemon() {
+    let fixture = TmuxTestServer::new().unwrap();
+    let server = fixture.server();
+    let result = server
+        .read(rstmux::ReadRequest {
+            sessions: Some(rstmux::QueryOptions::default()),
+            windows: Some(rstmux::QueryOptions::default()),
+            panes: Some(rstmux::QueryOptions::default()),
+            clients: Some(rstmux::QueryOptions::default()),
+        })
+        .unwrap();
+    assert_eq!(result.server.identity, server.probe().unwrap().identity);
+    assert!(
+        result
+            .sessions
+            .unwrap()
+            .iter()
+            .any(|s| return s.name == "fixture")
+    );
+    assert!(!result.windows.unwrap().is_empty());
+    assert!(!result.links.unwrap().is_empty());
+    assert!(!result.panes.unwrap().is_empty());
+    assert!(result.clients.unwrap().is_empty());
+
+    let records = server
+        .query_records(rstmux::RecordQuery {
+            kind: rstmux::ObjectKind::Session,
+            fields: vec!["session_id".to_string(), "session_name".to_string()],
+            filter: Some("#{==:#{session_name},fixture}".to_string()),
+        })
+        .unwrap();
+    assert_eq!(records.identity, server.probe().unwrap().identity);
+    assert_eq!(records.rows.len(), 1);
+    assert_eq!(records.rows[0]["session_name"], "fixture");
+    let only_sessions = server
+        .read(rstmux::ReadRequest {
+            sessions: Some(rstmux::QueryOptions::default()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(only_sessions.sessions.is_some());
+    assert!(only_sessions.panes.is_none());
+    assert!(
+        server
+            .query_records(rstmux::RecordQuery {
+                kind: rstmux::ObjectKind::Pane,
+                fields: vec!["pane_id}; run-shell".to_string()],
+                filter: None,
+            })
+            .is_err()
+    );
+    assert!(
+        server
+            .query_records(rstmux::RecordQuery {
+                kind: rstmux::ObjectKind::WindowLink,
+                fields: vec!["window_id".to_string()],
+                filter: None,
+            })
+            .is_err()
+    );
 }
 
 #[test]

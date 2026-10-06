@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::fs::{Permissions, set_permissions, write};
 use std::io::{self, ErrorKind};
+use std::num::ParseIntError;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
@@ -28,7 +29,8 @@ fn wait_until_executable(path: &Path) -> io::Result<()> {
             .spawn()
         {
             Ok(mut child) => {
-                let _ = child.kill();
+                // The child may have exited before the kill; wait still reaps it.
+                drop(child.kill());
                 child.wait()?;
                 return Ok(());
             }
@@ -52,7 +54,10 @@ fn scripted_server(script: &str, limits: Limits) -> Result<(TempDir, Server)> {
     wait_until_executable(&binary)?;
     let server = Server::new(Config {
         binary,
-        env: Some(HashMap::from([("RSTMUX_PROCESS_TEST".to_string(), "preserved".to_string())])),
+        env: Some(HashMap::from([(
+            "RSTMUX_PROCESS_TEST".to_string(),
+            "preserved".to_string(),
+        )])),
         dir: Some(directory.path().to_path_buf()),
         limits,
         ..Config::default()
@@ -78,6 +83,7 @@ fn all_process_paths_preserve_configuration_after_binding() {
         "preserved\n{}\n",
         directory.path().canonicalize().unwrap().display()
     );
+
     for server in [&server, &bound] {
         assert_eq!(
             server.run(&command).unwrap().stdout_str().unwrap(),
@@ -122,6 +128,7 @@ fn operational_failures_are_not_reported_as_absence() {
                 exit_code: Some(code), stderr, ..
             }) if code == exit_code && stderr.contains("Permission denied")));
         }
+
         drop(directory);
     }
 }
@@ -138,6 +145,7 @@ fn session_queries_distinguish_missing_session_from_missing_server() {
             Err(Error::InvalidArgument(_))
         ));
     }
+
     let directory = tempdir().unwrap();
     let server =
         Server::new(Config::new().socket_path(directory.path().join("missing.sock"))).unwrap();
@@ -166,6 +174,7 @@ fn auxiliary_process_paths_obey_command_timeout() {
     ] {
         assert!(matches!(result, Err(Error::Timeout)));
     }
+
     assert!(start.elapsed() < Duration::from_secs(1));
 }
 
@@ -177,7 +186,9 @@ fn malformed_query_numbers_are_protocol_errors() {
             "session_created",
         ),
         (
-            vec!["@0", "window", "bad", "24", "1", "", "0"],
+            vec![
+                "$0", "@0", "window", "bad", "24", "1", "", "0", "0", "1", "",
+            ],
             "window_width",
         ),
         (
@@ -193,7 +204,14 @@ fn malformed_query_numbers_are_protocol_errors() {
             .iter()
             .map(|value| return format!("{}:{value},", value.len()))
             .collect();
-        let script = format!("printf '%s\\n' 'TRST1:{}:{record}'", fields.len());
+        let script = if expected_field == "buffer_size" {
+            format!("printf '%s\\n' 'TRST1:{}:{record}'", fields.len())
+        } else {
+            format!(
+                "printf '%s\\n' 'TRST1:4:1:1,1:1,4:/tmp,3:3.8,' 'TRST1:{}:{record}'",
+                fields.len()
+            )
+        };
         let (_directory, server) = scripted_server(&script, Limits::default()).unwrap();
         let result = match expected_field {
             "session_created" => server.sessions().map(|_| ()),
@@ -202,7 +220,7 @@ fn malformed_query_numbers_are_protocol_errors() {
             _ => server.buffers().map(|_| ()),
         };
         assert!(
-            matches!(result, Err(Error::Protocol(message)) if message.contains(expected_field))
+            matches!(result, Err(Error::ProtocolSource { message, source }) if message.contains(expected_field) && source.downcast_ref::<ParseIntError>().is_some())
         );
     }
 }
@@ -218,6 +236,6 @@ fn optional_record_numbers_allow_absence_but_reject_invalid_values() {
     )
     .unwrap();
     assert!(
-        matches!(server.buffers(), Err(Error::Protocol(message)) if message.contains("buffer_created"))
+        matches!(server.buffers(), Err(Error::ProtocolSource { message, source }) if message.contains("buffer_created") && source.downcast_ref::<ParseIntError>().is_some())
     );
 }

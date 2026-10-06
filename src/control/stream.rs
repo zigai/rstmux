@@ -95,19 +95,29 @@ impl EventStream {
     ///
     /// Returns [`RecvError::EventsLost`] once queued events are drained after an overflow,
     /// or [`RecvError::Disconnected`] when the connection closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecvError::EventsLost`] after an overflow or [`RecvError::Disconnected`]
+    /// after the channel disconnects.
     pub fn recv(&self) -> Result<Event, RecvError> {
-        return self.receiver.recv().map_err(|_| {
-            if self.events_lost() {
-                return RecvError::EventsLost;
-            }
-            return RecvError::Disconnected;
-        });
+        return match self.receiver.recv() {
+            Ok(event) => Ok(event),
+            Err(crossbeam_channel::RecvError) if self.events_lost() => Err(RecvError::EventsLost),
+            Err(crossbeam_channel::RecvError) => Err(RecvError::Disconnected),
+        };
     }
 
     /// Blocks until an event is received or the timeout elapses.
     ///
     /// Returns `Err(RecvTimeoutError::Timeout)` on timeout, or
     /// `Err(RecvTimeoutError::Disconnected)` if the channel disconnects.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecvTimeoutError::Timeout`] if no event arrives before the deadline,
+    /// [`RecvTimeoutError::EventsLost`] after an overflow, or
+    /// [`RecvTimeoutError::Disconnected`] when the channel closes.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Event, RecvTimeoutError> {
         match self.receiver.recv_timeout(timeout) {
             Ok(event) => return Ok(event),
@@ -194,6 +204,7 @@ mod tests {
         let stream = EventStream::new(rx, Arc::default());
 
         tx.send(make_test_event("hello")).unwrap();
+
         let ev = stream.recv().unwrap();
         match ev {
             Event::ConfigError { error, .. } => assert_eq!(error, "hello"),
@@ -215,6 +226,7 @@ mod tests {
 
         // Success when event is present
         tx.send(make_test_event("timed-event")).unwrap();
+
         let ev = stream.recv_timeout(Duration::from_millis(50)).unwrap();
         match ev {
             Event::ConfigError { error, .. } => assert_eq!(error, "timed-event"),
@@ -223,6 +235,7 @@ mod tests {
 
         // Disconnected
         drop(tx);
+
         let err = stream.recv_timeout(Duration::from_millis(10)).unwrap_err();
         assert_eq!(err, RecvTimeoutError::Disconnected);
     }
@@ -242,16 +255,19 @@ mod tests {
             Event::ConfigError { error, .. } => assert_eq!(error, "1"),
             _ => panic!("unexpected event variant"),
         }
+
         let ev2 = it.next().unwrap();
         match ev2 {
             Event::ConfigError { error, .. } => assert_eq!(error, "2"),
             _ => panic!("unexpected event variant"),
         }
+
         assert!(it.next().is_none());
 
         // IntoIterator for &EventStream
         let (tx2, rx2) = unbounded();
         let stream2 = EventStream::new(rx2, Arc::default());
+
         tx2.send(make_test_event("ref_iter")).unwrap();
         drop(tx2);
         assert_eq!((&stream2).into_iter().count(), 1);

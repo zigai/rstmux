@@ -156,7 +156,7 @@ fn test_config_terminal_features_invalid() {
     }
 }
 
-/// Tests that setting socket_name through the builder clears any previously set socket_path.
+/// Tests that setting `socket_name` through the builder clears any previously set `socket_path`.
 #[test]
 fn test_config_builder_socket_name_clears_path() {
     let cfg = Config::new()
@@ -167,7 +167,7 @@ fn test_config_builder_socket_name_clears_path() {
     assert!(cfg.validate().is_ok());
 }
 
-/// Tests that setting socket_path through the builder clears any previously set socket_name.
+/// Tests that setting `socket_path` through the builder clears any previously set `socket_name`.
 #[test]
 fn test_config_builder_socket_path_clears_name() {
     let cfg = Config::new()
@@ -215,7 +215,7 @@ fn test_config_builder_all_setters() {
     assert!(cfg.validate().is_ok());
 }
 
-/// Tests Endpoint Display formatting when an explicit socket_path is configured.
+/// Tests Endpoint Display formatting when an explicit `socket_path` is configured.
 #[test]
 fn test_endpoint_display_explicit_socket_path() {
     let ep = Endpoint {
@@ -287,7 +287,7 @@ fn test_server_base_args_flag_emission() {
     assert!(!args_start.contains(&"-N".to_string()));
 }
 
-/// Tests that UTF8Mode::Omit suppresses -u and LogLevel::Verbose emits -v.
+/// Tests that `UTF8Mode::Omit` suppresses -u and `LogLevel::Verbose` emits -v.
 #[test]
 fn test_server_base_args_utf8_omit_and_verbose() {
     let mut cfg = Config::new();
@@ -303,12 +303,15 @@ fn test_server_base_args_utf8_omit_and_verbose() {
     assert!(!args.contains(&"-vv".to_string()));
 }
 
-/// Tests endpoint resolution from process environment variables (TMUX and TMUX_TMPDIR).
+/// Tests endpoint resolution from process environment variables (TMUX and `TMUX_TMPDIR`).
 #[test]
 fn test_server_endpoint_resolution_from_env() {
     // 1. TMUX in env resolves socket_path
     let mut cfg = Config::new();
-    cfg.env = Some(HashMap::from([("TMUX".to_string(), "/tmp/from-env.sock,123,0".to_string())]));
+    cfg.env = Some(HashMap::from([(
+        "TMUX".to_string(),
+        "/tmp/from-env.sock,123,0".to_string(),
+    )]));
     let server = Server::new(cfg).unwrap();
     assert_eq!(
         server.endpoint().socket,
@@ -318,7 +321,10 @@ fn test_server_endpoint_resolution_from_env() {
     // 2. Explicit socket_path overrides TMUX in env
     let mut cfg_override = Config::new();
     cfg_override.socket = Some(Socket::Path(PathBuf::from("/tmp/explicit.sock")));
-    cfg_override.env = Some(HashMap::from([("TMUX".to_string(), "/tmp/from-env.sock,123,0".to_string())]));
+    cfg_override.env = Some(HashMap::from([(
+        "TMUX".to_string(),
+        "/tmp/from-env.sock,123,0".to_string(),
+    )]));
     let server_override = Server::new(cfg_override).unwrap();
     assert_eq!(
         server_override.endpoint().socket,
@@ -328,7 +334,10 @@ fn test_server_endpoint_resolution_from_env() {
     // 3. TMUX_TMPDIR in env overrides default temp dir
     let mut cfg_tmpdir = Config::new();
     cfg_tmpdir.socket = Some(Socket::Name("work".to_string()));
-    cfg_tmpdir.env = Some(HashMap::from([("TMUX_TMPDIR".to_string(), "/var/run/tmux".to_string())]));
+    cfg_tmpdir.env = Some(HashMap::from([(
+        "TMUX_TMPDIR".to_string(),
+        "/var/run/tmux".to_string(),
+    )]));
     let server_tmpdir = Server::new(cfg_tmpdir).unwrap();
     assert_eq!(
         server_tmpdir.endpoint().temp_dir,
@@ -336,7 +345,7 @@ fn test_server_endpoint_resolution_from_env() {
     );
 }
 
-/// Tests that Server::new performs pure validation and immediately rejects invalid configurations.
+/// Tests that `Server::new` performs pure validation and immediately rejects invalid configurations.
 #[test]
 fn test_server_new_validation_purity() {
     let mut bad_cfg = Config::new();
@@ -345,14 +354,14 @@ fn test_server_new_validation_purity() {
     assert!(res.is_err());
 }
 
-/// Tests StartPolicy enum variants and default value.
+/// Tests `StartPolicy` enum variants and default value.
 #[test]
 fn test_start_policy_variants() {
     assert_eq!(StartPolicy::default(), StartPolicy::AllowStart);
     assert_ne!(StartPolicy::AllowStart, StartPolicy::ExistingOnly);
 }
 
-/// Tests that configuration validation error is specifically Error::InvalidArgument.
+/// Tests that configuration validation error is specifically `Error::InvalidArgument`.
 #[test]
 fn test_config_validation_error_type() {
     let cfg = Config::new().socket_name("");

@@ -1,7 +1,7 @@
 //! Extended options tests ported from gotmux.
 //!
 //! Covers option inheritance (global -> session -> window -> pane), cascade unsetting (-U),
-//! schema validation, format expansion (-F), append (-a), only_if_unset (-o),
+//! schema validation, format expansion (-F), append (-a), `only_if_unset` (-o),
 //! array options with sparse indices, and environment variable scopes.
 
 use rstmux::command::{Command, CommandSequence};
@@ -202,7 +202,7 @@ fn test_option_append_string() {
     assert_eq!(val.as_deref(), Some("hello world"));
 }
 
-/// Tests the only_if_unset flag (-o) which succeeds if unset but prevents overwriting if already set.
+/// Tests the `only_if_unset` flag (-o) which succeeds if unset but prevents overwriting if already set.
 #[test]
 fn test_option_only_if_unset() {
     let server = TmuxTestServer::new().unwrap();
@@ -224,14 +224,14 @@ fn test_option_only_if_unset() {
     assert_eq!(val1.as_deref(), Some("initial_val"));
 
     // Attempting to set with only_if_unset: true when already set should fail or prevent overwrite
-    let _ = sess.options().set(
+    drop(sess.options().set(
         "@nounset_test",
         SetOptionOptions {
             value: Some("replacement_val".to_string()),
             only_if_unset: true,
             ..Default::default()
         },
-    );
+    ));
 
     // Value must still be the original "initial_val"
     let val2 = sess.options().user("nounset_test").unwrap();
@@ -328,7 +328,7 @@ fn test_array_options_sparse_indexing() {
     assert_eq!(entry_50.unwrap().value, "val_50");
 }
 
-/// Tests updating array option entries with ArrayUpdate operations.
+/// Tests updating array option entries with `ArrayUpdate` operations.
 #[test]
 fn test_array_options_update_array() {
     let server = TmuxTestServer::new().unwrap();

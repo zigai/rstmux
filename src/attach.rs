@@ -47,11 +47,20 @@ impl PreparedCommand {
     }
 
     /// Spawns the prepared process.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the process cannot be spawned.
     pub fn spawn(&mut self) -> Result<Child> {
         return Ok(self.cmd.spawn()?);
     }
 
     /// Spawns the prepared process and waits for its completion.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if spawning or waiting for the process fails.
+    /// A nonzero exit status is returned, not treated as an error.
     pub fn status(&mut self) -> Result<ExitStatus> {
         return Ok(self.cmd.status()?);
     }
@@ -59,6 +68,10 @@ impl PreparedCommand {
 
 impl Server {
     /// Prepares a command invocation that attaches an interactive terminal client to a session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the optional working directory is not UTF-8 or contains NUL.
     pub fn prepare_attach(
         &self,
         session_id: &SessionId,
@@ -83,6 +96,7 @@ impl Server {
         }
         if let Some(d) = &opts.dir {
             let path_str = path_to_str(d, "dir")?;
+
             full_args.push("-c".to_string());
             full_args.push(literal_format(path_str));
         }
@@ -97,6 +111,11 @@ impl Server {
     }
 
     /// Prepares an interactive terminal invocation with a specific command.
+    ///
+    /// # Errors
+    ///
+    /// This preparation currently has no failure path; spawn errors are reported
+    /// when the returned command is started.
     pub fn prepare_terminal(&self, cmd: &Command) -> Result<PreparedCommand> {
         let mut full_args = self.base_args(StartPolicy::AllowStart);
         full_args.extend(cmd.wire_args());
@@ -107,6 +126,11 @@ impl Server {
     }
 
     /// Prepares a default client invocation (honoring `default-client-command` if configured).
+    ///
+    /// # Errors
+    ///
+    /// This preparation currently has no failure path; spawn errors are reported
+    /// when the returned command is started.
     pub fn prepare_default_terminal(&self) -> Result<PreparedCommand> {
         let full_args = self.base_args(StartPolicy::AllowStart);
 
@@ -116,6 +140,11 @@ impl Server {
     }
 
     /// Prepares a foreground server process that does not daemonize (`tmux -D`).
+    ///
+    /// # Errors
+    ///
+    /// This preparation currently has no failure path; spawn errors are reported
+    /// when the returned command is started.
     pub fn prepare_foreground_server(&self) -> Result<PreparedCommand> {
         let mut full_args = self.base_args(StartPolicy::AllowStart);
         full_args.insert(0, "-D".to_string());
@@ -126,6 +155,10 @@ impl Server {
     }
 
     /// Prepares root shell execution (`tmux -c shell-command`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the shell command contains NUL.
     pub fn prepare_root_shell(&self, shell_command: &str) -> Result<PreparedCommand> {
         if !valid_string(shell_command) {
             return Err(Error::InvalidArgument(
@@ -143,6 +176,10 @@ impl Server {
     }
 
     /// Executes root shell execution (`tmux -c shell-command`) and captures output.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the shell command contains NUL or process execution fails.
     pub fn run_root_shell(&self, shell_command: &str) -> Result<CommandResult> {
         if !valid_string(shell_command) {
             return Err(Error::InvalidArgument(

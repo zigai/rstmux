@@ -1,5 +1,5 @@
 //! API contract tests covering handle equality, hashing, identifier syntax validation,
-//! error classification, ObjectKind metadata, server probe identity, and query formatting.
+//! error classification, `ObjectKind` metadata, server probe identity, and query formatting.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -211,10 +211,7 @@ fn test_error_display_and_classification() {
     assert_eq!(format!("{err_not_inside}"), "not inside tmux");
 
     let err_no_server = Error::NoServer;
-    assert_eq!(
-        format!("{err_no_server}"),
-        "no server on selected endpoint"
-    );
+    assert_eq!(format!("{err_no_server}"), "no server on selected endpoint");
 
     let err_not_found = Error::NotFound("target $99".to_string());
     assert!(format!("{err_not_found}").contains("target $99"));
@@ -226,19 +223,13 @@ fn test_error_display_and_classification() {
     assert!(format!("{err_invalid_arg}").contains("out of range"));
 
     let err_server_changed = Error::ServerChanged;
-    assert_eq!(
-        format!("{err_server_changed}"),
-        "daemon identity changed"
-    );
+    assert_eq!(format!("{err_server_changed}"), "daemon identity changed");
 
     let err_unsupported = Error::Unsupported("flag -Z".to_string());
     assert!(format!("{err_unsupported}").contains("flag -Z"));
 
     let err_out_limit = Error::OutputLimit;
-    assert_eq!(
-        format!("{err_out_limit}"),
-        "output byte limit exceeded"
-    );
+    assert_eq!(format!("{err_out_limit}"), "output byte limit exceeded");
 
     let err_in_limit = Error::InputLimit;
     assert_eq!(format!("{err_in_limit}"), "input byte limit exceeded");
@@ -324,7 +315,7 @@ fn test_window_infos_and_link_names() {
 }
 
 /// Queries server panes and validates that parent session and window metadata
-/// (session_id, session_name, window_name, window_index) are populated on `PaneInfo`.
+/// (`session_id`, `session_name`, `window_name`, `window_index`) are populated on `PaneInfo`.
 #[test]
 fn test_pane_info_parent_metadata() {
     let server = TmuxTestServer::new().unwrap();

@@ -18,6 +18,7 @@ fn valid_env_name(name: &str) -> bool {
         Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
         _ => return false,
     }
+
     return chars.all(|c| return c.is_ascii_alphanumeric() || c == '_');
 }
 
@@ -50,6 +51,11 @@ impl EnvironmentScope {
     /// Retrieves the value of an environment variable.
     ///
     /// Returns `Ok(Some(val))` if set, `Ok(None)` if unset or removed, or an error.
+    ///
+    /// # Errors
+    ///
+    /// Fails for an invalid variable name, a tmux command or daemon failure, or invalid UTF-8
+    /// in the response.
     pub fn get(&self, name: &str) -> Result<Option<String>> {
         if !valid_env_name(name) {
             return Err(Error::InvalidArgument(format!(
@@ -87,6 +93,7 @@ impl EnvironmentScope {
             }
             res.check_success(cmd.name())?;
             out = res.into_stdout_string()?;
+
             if !out.is_empty() {
                 break;
             }
@@ -98,6 +105,7 @@ impl EnvironmentScope {
 
         let stripped = out.strip_suffix('\n').unwrap_or(&out);
         let stripped = stripped.strip_suffix('\r').unwrap_or(stripped);
+
         if stripped.starts_with('-') {
             return Ok(None);
         }
@@ -107,7 +115,12 @@ impl EnvironmentScope {
         }
         return Ok(Some(String::new()));
     }
+
     /// Sets an environment variable in this scope.
+    ///
+    /// # Errors
+    ///
+    /// Fails for an invalid name, a value containing NUL, or a tmux command or daemon failure.
     pub fn set(&self, name: &str, value: &str) -> Result<()> {
         if !valid_env_name(name) {
             return Err(Error::InvalidArgument(format!(
@@ -140,6 +153,10 @@ impl EnvironmentScope {
     }
 
     /// Sets a hidden environment variable (`-h` flag).
+    ///
+    /// # Errors
+    ///
+    /// Fails for an invalid name, a value containing NUL, or a tmux command or daemon failure.
     pub fn set_hidden(&self, name: &str, value: &str) -> Result<()> {
         if !valid_env_name(name) {
             return Err(Error::InvalidArgument(format!(
@@ -172,6 +189,10 @@ impl EnvironmentScope {
     }
 
     /// Marks an environment variable as unset (`set-environment -u`).
+    ///
+    /// # Errors
+    ///
+    /// Fails for an invalid name or a tmux command or daemon failure.
     pub fn unset(&self, name: &str) -> Result<()> {
         if !valid_env_name(name) {
             return Err(Error::InvalidArgument(format!(
@@ -200,6 +221,10 @@ impl EnvironmentScope {
     }
 
     /// Removes an environment variable from the table completely (`set-environment -r`).
+    ///
+    /// # Errors
+    ///
+    /// Fails for an invalid name or a tmux command or daemon failure.
     pub fn remove(&self, name: &str) -> Result<()> {
         if !valid_env_name(name) {
             return Err(Error::InvalidArgument(format!(
@@ -230,6 +255,11 @@ impl EnvironmentScope {
     /// Lists all environment variables in this scope.
     ///
     /// Variables marked for removal from the child environment map to `None`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if tmux cannot list the variables, or if its output is invalid UTF-8 or
+    /// malformed shell-quoted environment data.
     pub fn list(&self) -> Result<HashMap<String, Option<String>>> {
         let mut args = Vec::new();
         if let Some(s) = &self.session_id {
@@ -297,11 +327,13 @@ fn parse_shell_environment(mut rest: &str) -> Result<HashMap<String, Option<Stri
             .ok_or_else(environment_protocol_error)?;
         map.insert(name.to_string(), Some(value));
     }
+
     return Ok(map);
 }
 
 fn unescape_shell_value(text: &str) -> Result<(String, &str)> {
     let mut value = String::new();
+
     let mut chars = text.char_indices();
     while let Some((at, c)) = chars.next() {
         match c {
