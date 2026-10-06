@@ -3,53 +3,57 @@ set positional-arguments
 export RUSTDOCFLAGS := "-D warnings"
 
 _:
-    @just help
+  @just help
 
 # List available commands
 help:
-    @just --list
+  @just --list
 
-# Check that code compiles across all targets
-check:
-    cargo check --workspace --all-targets --all-features
+# Format all targets and apply statement spacing
+format:
+  cargo statement-spacing fix --format-first
+
+# Run Clippy linter with warnings treated as errors
+lint:
+  cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+# Apply safe statement spacing and automated Clippy fixes
+fix:
+  cargo statement-spacing fix --format-first
+  cargo clippy --workspace --all-targets --all-features --fix --allow-dirty --allow-staged
+
+# Run unit and integration tests with cargo-nextest
+test *args:
+  cargo nextest run --workspace --all-features {{args}}
+
+# Run only rustdoc examples
+doctest:
+  cargo test --workspace --all-features --doc
 
 # Build all workspace targets
 build:
-    cargo build --workspace --all-features
+  cargo build --workspace --all-features
 
 # Build optimized release artifacts
 release:
-    cargo build --workspace --all-features --release
+  cargo build --workspace --all-features --release
 
-# Run all unit, integration, and documentation tests
-test *args:
-    cargo test --workspace --all-features {{args}}
+# Install executable to ~/.cargo/bin
+install: release
+  cargo install --locked --path . --force
 
-# Run Clippy linter
-lint:
-    cargo clippy --workspace --all-targets --all-features -- -D warnings
-
-# Format all Rust source files
-fmt:
-    cargo fmt --all
-
-# Check formatting without modifying files
-fmt-check:
-    cargo fmt --all -- --check
-
-# Apply automated Clippy fixes
-fix:
-    cargo clippy --workspace --all-targets --all-features --fix --allow-dirty --allow-staged
-
-# Build API documentation
+# Build API documentation and reject rustdoc warnings
 docs:
-    cargo doc --workspace --all-features --no-deps
+  cargo doc --workspace --all-features --no-deps
 
 # Remove build artifacts
 clean:
-    cargo clean
+  cargo clean
 
-# Run all CI quality checks (check, fmt, lint, test, docs)
-ci: check fmt-check lint test docs
+# Run the complete quality gate
+check: lint test doctest docs
+  cargo statement-spacing check
 
-alias format := fmt
+alias fmt := format
+alias qa := check
+alias ci := check
