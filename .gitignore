@@ -1,5 +1,6 @@
 /target/
 /.statement-spacing/
+.cache/
 /coverage/
 /lcov.info
 *.profraw
