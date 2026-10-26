@@ -9,6 +9,12 @@ _:
 help:
   @just --list
 
+# Install required rustup components, fetch dependencies, and install pre-commit hooks
+setup:
+  rustup component add clippy rustfmt
+  cargo fetch
+  pre-commit install
+
 # Format all targets and apply statement spacing
 format:
   cargo statement-spacing fix --format-first
@@ -39,7 +45,7 @@ release:
   cargo build --workspace --all-features --release
 
 # Install executable to ~/.cargo/bin
-install: release
+install:
   cargo install --locked --path . --force
 
 # Build API documentation and reject rustdoc warnings
@@ -55,5 +61,3 @@ check: lint test doctest docs
   cargo statement-spacing check
 
 alias fmt := format
-alias qa := check
-alias ci := check

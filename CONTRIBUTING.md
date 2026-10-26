@@ -15,7 +15,7 @@ available directly when `just` is not installed.
 just setup
 ```
 
-This installs `rustfmt` and Clippy and fetches Cargo dependencies. Install the optional repository
+This installs `rustfmt` and Clippy, fetches Cargo dependencies, and installs the pre-commit hooks. Install the optional repository
 tools with:
 
 ```sh
@@ -34,12 +34,6 @@ just check
 
 It verifies formatting, compilation of all targets and features, Clippy with warnings denied, tests,
 doctests where applicable, and rustdoc warnings.
-
-Run the broader tool-assisted gate after installing the optional tools:
-
-```sh
-just check-all
-```
 
 ### Formatting
 
@@ -63,7 +57,7 @@ just test
 just nextest
 ```
 
-`cargo test` runs documentation tests by default. cargo-nextest does not, so `just check-all` runs
+`cargo test` runs documentation tests by default. cargo-nextest does not, so `just check` runs
 `just doctest` separately for projects with a library target.
 
 The generated test workflow, when selected, runs on Linux, macOS, and Windows and separately verifies
@@ -106,7 +100,7 @@ just spell
 Install [pre-commit](https://pre-commit.com/) and then run:
 
 ```sh
-just hooks
+just setup
 ```
 
 The configured hooks check general file hygiene, Rust formatting, and Clippy.
