@@ -17,8 +17,13 @@ pub struct BufferRef {
     name: Option<String>,
 }
 
+// Control clients report buffer names in line-based notifications.
+fn valid_buffer_name(name: &str) -> bool {
+    return !name.is_empty() && valid_string(name) && !name.contains(['\r', '\n']);
+}
+
 impl BufferRef {
-    /// Identifies the most recent buffer on the stack (default).
+    /// Identifies the top automatic buffer on the stack (default). Named buffers are not on this stack.
     #[must_use]
     pub const fn recent() -> Self {
         return Self { name: None };
@@ -28,10 +33,10 @@ impl BufferRef {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidName`] for an empty or NUL-containing name.
+    /// Returns [`Error::InvalidName`] for an empty name or one containing NUL, CR, or LF.
     pub fn name(name: impl Into<String>) -> Result<Self> {
         let s = name.into();
-        if !valid_string(&s) || s.is_empty() {
+        if !valid_buffer_name(&s) {
             return Err(Error::InvalidName {
                 kind: "buffer",
                 value: s,
@@ -180,7 +185,7 @@ impl Server {
 
         let mut args = vec!["-"];
         if let Some(n) = name {
-            if !valid_string(n) || n.is_empty() {
+            if !valid_buffer_name(n) {
                 return Err(Error::InvalidName {
                     kind: "buffer",
                     value: n.to_string(),
@@ -248,7 +253,7 @@ impl Server {
 
         let mut args = Vec::new();
         if let Some(n) = name {
-            if !valid_string(n) || n.is_empty() {
+            if !valid_buffer_name(n) {
                 return Err(Error::InvalidName {
                     kind: "buffer",
                     value: n.to_string(),
@@ -289,7 +294,7 @@ impl Server {
             args.push("-a");
         }
         if let Some(n) = name {
-            if !valid_string(n) || n.is_empty() {
+            if !valid_buffer_name(n) {
                 return Err(Error::InvalidName {
                     kind: "buffer",
                     value: n.to_string(),
