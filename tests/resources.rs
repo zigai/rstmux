@@ -204,6 +204,35 @@ fn test_environment_child_inheritance() {
     return;
 }
 
+/// Verifies names tmux stores but that are not shell identifiers round-trip.
+#[test]
+fn test_environment_non_identifier_names_round_trip() {
+    let server = TmuxTestServer::new().unwrap();
+    let env = server.global_environment();
+
+    for name in [
+        "BASH_FUNC_fixture%%",
+        "A-B",
+        "1A",
+        "a;b",
+        "a\"b",
+        "$HOME",
+        "~x",
+        "#{pid}",
+        "-u",
+    ] {
+        env.set(name, "() { :; }").unwrap();
+        assert_eq!(
+            env.get(name).unwrap().as_deref(),
+            Some("() { :; }"),
+            "{name:?}"
+        );
+
+        env.remove(name).unwrap();
+        assert_eq!(env.get(name).unwrap(), None, "{name:?} after remove");
+    }
+}
+
 /// Verifies invalid environment variable names are rejected with `InvalidArgument`.
 #[test]
 fn test_environment_invalid_names() {
@@ -212,8 +241,9 @@ fn test_environment_invalid_names() {
 
     let bad_names = [
         "",
-        "123_bad",
-        "bad-name",
+        "bad\tname",
+        "bad\nname",
+        "bad=name",
         "bad name",
         "bad\0name",
         "=bad",

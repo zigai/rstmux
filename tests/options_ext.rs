@@ -482,6 +482,6 @@ fn test_options_validation_invalid_inputs() {
     assert!(matches!(err_nul_val, Err(Error::InvalidArgument(_))));
 
     // Invalid environment variable name
-    let err_invalid_env = sess.environment().set("123_invalid_env", "val");
+    let err_invalid_env = sess.environment().set("invalid=env", "val");
     assert!(matches!(err_invalid_env, Err(Error::InvalidArgument(_))));
 }

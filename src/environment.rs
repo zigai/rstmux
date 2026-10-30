@@ -9,19 +9,6 @@ use crate::handles::SessionId;
 use crate::server::Server;
 use crate::wire::valid_string;
 
-fn valid_env_name(name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
-        _ => return false,
-    }
-
-    return chars.all(|c| return c.is_ascii_alphanumeric() || c == '_');
-}
-
 /// Scope target for tmux environment variables (`set-environment` / `show-environment`).
 #[derive(Debug, Clone)]
 pub struct EnvironmentScope {
@@ -57,7 +44,7 @@ impl EnvironmentScope {
     /// Fails for an invalid variable name, a tmux command or daemon failure, or invalid UTF-8
     /// in the response.
     pub fn get(&self, name: &str) -> Result<Option<String>> {
-        if !valid_env_name(name) {
+        if !valid_stored_name(name) {
             return Err(Error::InvalidArgument(format!(
                 "invalid env name: {name:?}"
             )));
@@ -70,12 +57,13 @@ impl EnvironmentScope {
         } else {
             args.push("-g".to_string());
         }
+        args.push("--".to_string());
         args.push(name.to_string());
 
         let mut out = String::new();
         for hidden in [false, true] {
             if hidden {
-                args.insert(args.len().saturating_sub(1), "-h".to_string());
+                args.insert(0, "-h".to_string());
             }
             let cmd = Command::with_args("show-environment", &args)?;
             let res = self.server.run_typed(
@@ -106,7 +94,7 @@ impl EnvironmentScope {
         let stripped = out.strip_suffix('\n').unwrap_or(&out);
         let stripped = stripped.strip_suffix('\r').unwrap_or(stripped);
 
-        if stripped.starts_with('-') {
+        if stripped.strip_prefix('-') == Some(name) {
             return Ok(None);
         }
 
@@ -122,7 +110,7 @@ impl EnvironmentScope {
     ///
     /// Fails for an invalid name, a value containing NUL, or a tmux command or daemon failure.
     pub fn set(&self, name: &str, value: &str) -> Result<()> {
-        if !valid_env_name(name) {
+        if !valid_stored_name(name) {
             return Err(Error::InvalidArgument(format!(
                 "invalid env name: {name:?}"
             )));
@@ -138,6 +126,7 @@ impl EnvironmentScope {
         } else {
             args.push("-g".to_string());
         }
+        args.push("--".to_string());
         args.push(name.to_string());
         args.push(value.to_string());
 
@@ -158,7 +147,7 @@ impl EnvironmentScope {
     ///
     /// Fails for an invalid name, a value containing NUL, or a tmux command or daemon failure.
     pub fn set_hidden(&self, name: &str, value: &str) -> Result<()> {
-        if !valid_env_name(name) {
+        if !valid_stored_name(name) {
             return Err(Error::InvalidArgument(format!(
                 "invalid env name: {name:?}"
             )));
@@ -174,6 +163,7 @@ impl EnvironmentScope {
         } else {
             args.push("-g".to_string());
         }
+        args.push("--".to_string());
         args.push(name.to_string());
         args.push(value.to_string());
 
@@ -194,7 +184,7 @@ impl EnvironmentScope {
     ///
     /// Fails for an invalid name or a tmux command or daemon failure.
     pub fn unset(&self, name: &str) -> Result<()> {
-        if !valid_env_name(name) {
+        if !valid_stored_name(name) {
             return Err(Error::InvalidArgument(format!(
                 "invalid env name: {name:?}"
             )));
@@ -207,6 +197,7 @@ impl EnvironmentScope {
         } else {
             args.push("-g".to_string());
         }
+        args.push("--".to_string());
         args.push(name.to_string());
 
         let cmd = Command::with_args("set-environment", &args)?;
@@ -226,7 +217,7 @@ impl EnvironmentScope {
     ///
     /// Fails for an invalid name or a tmux command or daemon failure.
     pub fn remove(&self, name: &str) -> Result<()> {
-        if !valid_env_name(name) {
+        if !valid_stored_name(name) {
             return Err(Error::InvalidArgument(format!(
                 "invalid env name: {name:?}"
             )));
@@ -239,6 +230,7 @@ impl EnvironmentScope {
         } else {
             args.push("-g".to_string());
         }
+        args.push("--".to_string());
         args.push(name.to_string());
 
         let cmd = Command::with_args("set-environment", &args)?;
@@ -285,10 +277,10 @@ impl EnvironmentScope {
     }
 }
 
-// Listings can hold names that are not shell identifiers, such as exported bash
-// functions (`BASH_FUNC_name%%`) inherited from a client. Whitespace and control bytes
-// never appear in a well-formed record header.
-fn valid_listed_name(name: &str) -> bool {
+// tmux stores names that are not shell identifiers, such as exported bash functions
+// (`BASH_FUNC_name%%`) inherited from a client. Whitespace and control bytes never
+// appear in a well-formed record header.
+fn valid_stored_name(name: &str) -> bool {
     return !name.is_empty()
         && name
             .bytes()
@@ -307,7 +299,7 @@ fn parse_shell_environment(mut rest: &str) -> Result<HashMap<String, Option<Stri
             let (name, tail) = after
                 .split_once(";\n")
                 .ok_or_else(environment_protocol_error)?;
-            if !valid_listed_name(name) {
+            if !valid_stored_name(name) {
                 return Err(environment_protocol_error());
             }
             map.insert(name.to_string(), None);
@@ -318,7 +310,7 @@ fn parse_shell_environment(mut rest: &str) -> Result<HashMap<String, Option<Stri
         let (name, after) = rest
             .split_once("=\"")
             .ok_or_else(environment_protocol_error)?;
-        if !valid_listed_name(name) {
+        if !valid_stored_name(name) {
             return Err(environment_protocol_error());
         }
         let (value, tail) = unescape_shell_value(after)?;
