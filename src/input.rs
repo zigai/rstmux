@@ -59,6 +59,10 @@ impl Key {
             return false;
         }
 
+        if s.eq_ignore_ascii_case("Any") || s.eq_ignore_ascii_case("None") {
+            return true;
+        }
+
         s = trim_modifiers(s);
         if s.is_empty() {
             return false;
@@ -143,107 +147,146 @@ impl TryFrom<Cow<'static, str>> for Key {
 
 fn trim_modifiers(mut s: &str) -> &str {
     loop {
-        if let Some(rest) = s.strip_prefix("C-") {
+        if let [b'C' | b'c' | b'M' | b'm' | b'S' | b's', b'-', ..] = s.as_bytes()
+            && let Some(rest) = s.get(2..)
+        {
             s = rest;
-        } else if let Some(rest) = s.strip_prefix("M-") {
-            s = rest;
-        } else if let Some(rest) = s.strip_prefix("S-") {
+        } else if let Some(rest) = s.strip_prefix('^')
+            && !rest.is_empty()
+        {
             s = rest;
         } else {
-            break;
+            return s;
         }
     }
-    return s;
 }
 
 fn is_named_key(s: &str) -> bool {
     return matches!(
-        s,
-        "Enter"
-            | "Tab"
-            | "BSpace"
-            | "Escape"
-            | "Space"
-            | "Up"
-            | "Down"
-            | "Left"
-            | "Right"
-            | "Home"
-            | "End"
-            | "PageUp"
-            | "PageDown"
-            | "PgUp"
-            | "PgDn"
-            | "Insert"
-            | "Delete"
-            | "NAdd"
-            | "NSubtract"
-            | "NMultiply"
-            | "NDivide"
-            | "NDecimal"
-            | "NEnter"
-            | "NPgUp"
-            | "NPgDn"
-            | "NHome"
-            | "NEnd"
-            | "NUp"
-            | "NDown"
-            | "NLeft"
-            | "NRight"
-            | "BTab"
-            | "Any"
-            | "None"
+        s.to_ascii_lowercase().as_str(),
+        "enter"
+            | "escape"
+            | "tab"
+            | "btab"
+            | "bspace"
+            | "space"
+            | "up"
+            | "down"
+            | "left"
+            | "right"
+            | "home"
+            | "end"
+            | "pageup"
+            | "pagedown"
+            | "ppage"
+            | "npage"
+            | "pgup"
+            | "pgdn"
+            | "insert"
+            | "ic"
+            | "delete"
+            | "dc"
+            | "kpenter"
+            | "kp*"
+            | "kp+"
+            | "kp-"
+            | "kp/"
+            | "kp."
+            | "kp0"
+            | "kp1"
+            | "kp2"
+            | "kp3"
+            | "kp4"
+            | "kp5"
+            | "kp6"
+            | "kp7"
+            | "kp8"
+            | "kp9"
     );
 }
 
 fn is_function_key(s: &str) -> bool {
-    let rest = if let Some(r) = s.strip_prefix('F') {
-        r
-    } else if let Some(r) = s.strip_prefix('f') {
-        r
-    } else {
+    let Some(rest) = s.strip_prefix(['F', 'f']) else {
         return false;
     };
-
-    if let Ok(num) = rest.parse::<u32>() {
-        return (1..=63).contains(&num);
-    }
-    return false;
+    return rest
+        .parse::<u32>()
+        .is_ok_and(|num| return (1..=12).contains(&num) && rest == num.to_string());
 }
 
 fn is_user_key(s: &str) -> bool {
-    if let Some(rest) = s.strip_prefix("User") {
-        return rest.parse::<u32>().is_ok();
+    return s
+        .strip_prefix("User")
+        .and_then(|rest| return rest.parse::<u32>().ok())
+        .is_some_and(|num| return num <= 1000);
+}
+
+const MOUSE_EVENTS: [&str; 3] = ["MouseMove", "WheelDown", "WheelUp"];
+const MOUSE_BUTTON_EVENTS: [&str; 7] = [
+    "MouseDragEnd",
+    "MouseDrag",
+    "MouseDown",
+    "MouseUp",
+    "SecondClick",
+    "DoubleClick",
+    "TripleClick",
+];
+const MOUSE_BUTTONS: [&str; 9] = ["1", "2", "3", "6", "7", "8", "9", "10", "11"];
+const MOUSE_LOCATIONS: [&str; 10] = [
+    "pane",
+    "border",
+    "status",
+    "statusleft",
+    "statusright",
+    "statusdefault",
+    "scrollbarslider",
+    "scrollbarup",
+    "scrollbardown",
+    "empty",
+];
+
+fn strip_prefix_ignore_case<'text>(s: &'text str, prefix: &str) -> Option<&'text str> {
+    let head = s.get(..prefix.len())?;
+    if !head.eq_ignore_ascii_case(prefix) {
+        return None;
     }
-    return false;
+    return s.get(prefix.len()..);
+}
+
+fn mouse_location(s: &str) -> Option<&str> {
+    for event in MOUSE_EVENTS {
+        if let Some(rest) = strip_prefix_ignore_case(s, event) {
+            return Some(rest);
+        }
+    }
+
+    for event in MOUSE_BUTTON_EVENTS {
+        let Some(after_event) = strip_prefix_ignore_case(s, event) else {
+            continue;
+        };
+        for button in MOUSE_BUTTONS {
+            if let Some(rest) = after_event.strip_prefix(button)
+                && !rest.starts_with(|c: char| return c.is_ascii_digit())
+            {
+                return Some(rest);
+            }
+        }
+    }
+    return None;
 }
 
 fn is_mouse_key(s: &str) -> bool {
-    return matches!(
-        s,
-        "MouseDown1Pane"
-            | "MouseDown2Pane"
-            | "MouseDown3Pane"
-            | "MouseUp1Pane"
-            | "MouseUp2Pane"
-            | "MouseUp3Pane"
-            | "MouseDrag1Pane"
-            | "MouseDrag2Pane"
-            | "MouseDrag3Pane"
-            | "MouseDragEnd1Pane"
-            | "MouseDragEnd2Pane"
-            | "MouseDragEnd3Pane"
-            | "WheelUpPane"
-            | "WheelDownPane"
-            | "MouseDown1Status"
-            | "MouseDown2Status"
-            | "MouseDown3Status"
-            | "MouseUp1Status"
-            | "MouseUp2Status"
-            | "MouseUp3Status"
-            | "DoubleClick1Pane"
-            | "TripleClick1Pane"
-    );
+    let Some(location) = mouse_location(s) else {
+        return false;
+    };
+    if MOUSE_LOCATIONS
+        .iter()
+        .any(|name| return location.eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    return strip_prefix_ignore_case(location, "Control")
+        .is_some_and(|rest| return matches!(rest.as_bytes(), [digit] if digit.is_ascii_digit()));
 }
 
 /// Selects which terminal screen buffer to read during pane capture.

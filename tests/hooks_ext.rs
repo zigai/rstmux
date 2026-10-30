@@ -387,13 +387,25 @@ fn test_key_validation_edge_cases() {
     // Valid function keys
     assert!(Key::new("F1").is_ok());
     assert!(Key::new("F12").is_ok());
-    assert!(Key::new("F63").is_ok());
+    assert!(Key::new("f12").is_ok());
+
+    // Valid keypad keys
+    assert!(Key::new("KP*").is_ok());
+    assert!(Key::new("KP+").is_ok());
+    assert!(Key::new("KP.").is_ok());
+    assert!(Key::new("kpenter").is_ok());
 
     // Valid user and mouse keys
     assert!(Key::new("User0").is_ok());
     assert!(Key::new("User63").is_ok());
+    assert!(Key::new("User1000").is_ok());
     assert!(Key::new("MouseDown1Pane").is_ok());
     assert!(Key::new("WheelUpPane").is_ok());
+    assert!(Key::new("MouseMovePane").is_ok());
+    assert!(Key::new("MouseDown11Pane").is_ok());
+    assert!(Key::new("mousedown1status").is_ok());
+    assert!(Key::new("Any").is_ok());
+    assert!(Key::new("none").is_ok());
 
     // Invalid keys
     assert!(Key::new("").is_err());
@@ -402,6 +414,15 @@ fn test_key_validation_edge_cases() {
     assert!(Key::new("key\0nul").is_err());
     assert!(Key::new("\x00").is_err());
     assert!(Key::new("InvalidKeyNonExistent").is_err());
+    assert!(Key::new("F13").is_err());
+    assert!(Key::new("F63").is_err());
+    assert!(Key::new("F01").is_err());
+    assert!(Key::new("NAdd").is_err());
+    assert!(Key::new("KPMul").is_err());
+    assert!(Key::new("user0").is_err());
+    assert!(Key::new("User1001").is_err());
+    assert!(Key::new("C-Any").is_err());
+    assert!(Key::new("MouseDown1Control10").is_err());
 }
 
 /// Tests that hook commands preserve format strings, quotes, and semicolons without premature evaluation.
