@@ -203,7 +203,7 @@ fn sequence_part(bytes: &[u8], start: usize, end: usize) -> Result<&str> {
     let part = bytes.get(start..end).ok_or_else(malformed)?;
     return Ok(from_utf8(part)
         .map_err(|source| return Error::invalid_argument_source("invalid utf-8 sequence", source))?
-        .trim());
+        .trim_matches([' ', '\t']));
 }
 
 fn malformed() -> Error {
