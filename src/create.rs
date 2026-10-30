@@ -515,7 +515,7 @@ pub fn build_program_args(
         let mut sorted: Vec<_> = tenv.iter().collect();
         sorted.sort_by_key(|(k, _)| return *k);
         for (k, v) in sorted {
-            if !valid_string(k) || !valid_string(v) || k.contains('=') {
+            if !valid_env_name(k) || !valid_string(v) {
                 return Err(Error::InvalidArgument(
                     "invalid environment variable or value".to_string(),
                 ));
@@ -530,6 +530,9 @@ pub fn build_program_args(
         if let Some(penv) = env.filter(|penv| return !penv.is_empty()) {
             args.extend(wrap_program_env(prog, prog_argv, penv)?);
             return Ok(args);
+        }
+        if !prog_argv.is_empty() {
+            args.push("--".to_string());
         }
         args.extend(prog_argv);
     } else if env.is_some_and(|penv| return !penv.is_empty()) {
