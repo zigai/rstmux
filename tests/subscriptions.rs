@@ -1,11 +1,13 @@
 //! Integration tests for control mode format watch subscriptions and event notifications.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rstmux::command::Command;
-use rstmux::control::{ControlOptions, Event, EventOptions};
+use rstmux::control::{ControlOptions, Event, EventOptions, EventStream};
 use rstmux::create::{Direction, SplitOptions};
 use rstmux::error::Error;
+use rstmux::handles::PaneId;
+use rstmux::options::SetOptionOptions;
 use rstmux::testing::TmuxTestServer;
 
 /// Verifies format watch subscription receives updates when pane title changes.
@@ -355,12 +357,13 @@ fn test_subscription_target_session() {
     return;
 }
 
-/// Verifies toggling pane output forwarding suppresses and enables output notifications.
+/// Verifies subscription values keep line breaks and literal percent escapes.
 #[test]
-fn test_subscription_pane_output_control() {
+fn test_subscription_value_preserves_line_breaks() {
     let server = TmuxTestServer::new().unwrap();
-    let sess = server.require_session("fixture").unwrap();
-    let win = sess
+    let pane = server
+        .require_session("fixture")
+        .unwrap()
         .windows()
         .unwrap()
         .first()
@@ -368,53 +371,132 @@ fn test_subscription_pane_output_control() {
         .handle(server.server().clone())
         .unwrap()
         .window()
+        .unwrap()
+        .active_pane()
         .unwrap();
-    let pane = win.active_pane().unwrap();
+    let session = server.require_session("fixture").unwrap();
 
     let conn = server
-        .open_control(
-            sess.id(),
-            ControlOptions {
-                pane_output: true,
+        .open_control(session.id(), ControlOptions::default())
+        .unwrap();
+    let stream = conn.events(EventOptions::default()).unwrap();
+    conn.watch_format("multi_line", "#{@multi}").unwrap();
+
+    let expected = "first\nsecond\r%0A%25";
+    pane.options()
+        .set(
+            "@multi",
+            SetOptionOptions {
+                value: Some(expected.to_string()),
                 ..Default::default()
             },
         )
         .unwrap();
+
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        match stream.recv_timeout(Duration::from_millis(300)) {
+            Ok(Event::SubscriptionChanged { name, value, .. }) if name == "multi_line" => {
+                if value == expected {
+                    conn.close().unwrap();
+                    return;
+                }
+                seen.push(value);
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+    panic!("no subscription value {expected:?}; saw {seen:?}");
+}
+
+fn output_contains(stream: &EventStream, pane: &PaneId, marker: &str, wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        if let Ok(Event::Output { pane_id, data, .. }) = stream.recv_timeout(remaining)
+            && &pane_id == pane
+            && String::from_utf8_lossy(&data).contains(marker)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Verifies output is off by default and enabling one pane does not enable the others.
+#[test]
+fn test_subscription_pane_output_control() {
+    let server = TmuxTestServer::new().unwrap();
+    let session = server.require_session("fixture").unwrap();
+    let watched = server
+        .require_session("fixture")
+        .unwrap()
+        .windows()
+        .unwrap()
+        .first()
+        .unwrap()
+        .handle(server.server().clone())
+        .unwrap()
+        .window()
+        .unwrap()
+        .active_pane()
+        .unwrap();
+    let other = watched
+        .split(SplitOptions::default().direction(Direction::Horizontal))
+        .unwrap();
+
+    let conn = server
+        .open_control(session.id(), ControlOptions::default())
+        .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 
-    // Disable output forwarding
-    conn.set_pane_output(pane.id(), false).unwrap();
+    watched.submit("echo default_$((40+2))").unwrap();
+    assert!(!output_contains(
+        &stream,
+        watched.id(),
+        "default_42",
+        Duration::from_secs(1)
+    ));
 
-    // Send suppressed output
-    conn.send_command(
-        &Command::with_args("display-message", &["-p", "suppressed_marker"]).unwrap(),
-    )
-    .unwrap();
+    conn.set_pane_output(watched.id(), true).unwrap();
 
-    // Re-enable output forwarding
-    conn.set_pane_output(pane.id(), true).unwrap();
+    other.submit("echo other_$((40+2))").unwrap();
 
-    // Trigger visible output
-    let echo_cmd = Command::with_args("display-message", &["-p", "visible_marker_123"]).unwrap();
-    let _ = conn.send_command(&echo_cmd).unwrap();
+    watched.submit("echo watched_$((40+2))").unwrap();
+    assert!(output_contains(
+        &stream,
+        watched.id(),
+        "watched_42",
+        Duration::from_secs(5)
+    ));
 
-    // Read events
-    let mut saw_visible = false;
-    for _ in 0..20 {
-        if let Ok(Event::Output { data, .. }) = stream.recv_timeout(Duration::from_millis(300)) {
-            let s = String::from_utf8_lossy(&data);
-            if s.contains("visible_marker_123") {
-                saw_visible = true;
-                break;
-            }
+    let late = watched
+        .split(SplitOptions::default().direction(Direction::Vertical))
+        .unwrap();
+    late.submit("echo late_$((40+2))").unwrap();
+
+    other.submit("echo other_again_$((40+2))").unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        if let Ok(Event::Output { pane_id, .. }) = stream.recv_timeout(remaining) {
+            assert_eq!(
+                &pane_id,
+                watched.id(),
+                "output from a pane that was not enabled"
+            );
         }
     }
 
-    let _ = saw_visible;
+    conn.set_pane_output(watched.id(), false).unwrap();
+    watched.submit("echo off_$((40+2))").unwrap();
+    assert!(!output_contains(
+        &stream,
+        watched.id(),
+        "off_42",
+        Duration::from_secs(1)
+    ));
 
     conn.close().unwrap();
-
-    return;
 }
 
 /// Verifies multiple independent event streams on the same control connection both receive events.

@@ -20,6 +20,7 @@ pub use stream::{EventOptions, EventStream, RecvError, RecvTimeoutError};
 
 use self::dispatch::Dispatcher;
 use crate::error::{Error, Result};
+use crate::guard::format_bytes;
 use crate::handles::{Client, PaneId, SessionId};
 use crate::server::Server;
 use crate::wire::{literal_format, valid_string, valid_window_name};
@@ -27,7 +28,9 @@ use crate::wire::{literal_format, valid_string, valid_window_name};
 /// Options configuring an interactive tmux control mode connection (`-C` / `-CC`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ControlOptions {
-    /// Enables `%output` notifications containing terminal screen changes. Defaults to false.
+    /// Enables `%output` notifications for all panes. Defaults to false.
+    ///
+    /// Individual panes can be enabled with [`ControlConnection::set_pane_output`].
     pub pane_output: bool,
     /// Requests `-CC` (control mode with echo disabled) instead of `-C`.
     pub no_echo: bool,
@@ -111,6 +114,9 @@ impl ControlConnection {
 
     /// Subscribes to a format evaluation variable via `refresh-client -B`.
     ///
+    /// Values are encoded on the wire so line breaks survive, and arrive decoded in
+    /// [`Event::SubscriptionChanged`].
+    ///
     /// # Errors
     ///
     /// Returns [`Error::InvalidArgument`] for NUL in a format name or expression;
@@ -121,7 +127,11 @@ impl ControlConnection {
                 "format name contains NUL".to_string(),
             ));
         }
-        let spec = format!("{name}:%*:{format}");
+        let spec = format!(
+            "{name}:%*:{}#{{s/%/%25/;s/\n/%0A/;s/\r/%0D/:#{{E:#{{l:}}{}}}}}",
+            codec::SUBSCRIPTION_VALUE_PREFIX,
+            format_bytes(format)
+        );
         let cmd = Command::with_args("refresh-client", &["-B", &spec])?;
         self.send_command(&cmd)?;
         return Ok(());
@@ -129,15 +139,14 @@ impl ControlConnection {
 
     /// Enables or disables pane output forwarding via `refresh-client -A`.
     ///
+    /// Enabling a pane on a connection opened without [`ControlOptions::pane_output`]
+    /// leaves output from every other pane suppressed.
+    ///
     /// # Errors
     ///
     /// Returns an error if tmux rejects the pane or the control connection closes.
     pub fn set_pane_output(&self, pane_id: &PaneId, enabled: bool) -> Result<()> {
-        let state = if enabled { "on" } else { "off" };
-        let spec = format!("{}:{state}", pane_id.as_str());
-        let cmd = Command::with_args("refresh-client", &["-A", &spec])?;
-        self.send_command(&cmd)?;
-        return Ok(());
+        return self.dispatcher.set_pane_output(pane_id, enabled);
     }
 
     /// Identifies the client terminal associated with this control connection by matching process ID.
@@ -187,11 +196,8 @@ impl Server {
         args.push("-t".to_string());
         args.push(session.as_str().to_string());
 
-        if !opts.client_flags.is_empty() {
-            args.push("-f".to_string());
-            args.push(opts.client_flags.join(","));
-        }
-        return self.spawn_control_connection(&args);
+        let no_output = push_client_flags(&mut args, &opts);
+        return self.spawn_control_connection(&args, no_output);
     }
 
     /// Launches a new session attached directly to an interactive control mode connection.
@@ -212,6 +218,7 @@ impl Server {
         }
 
         args.push("new-session".to_string());
+        let no_output = push_client_flags(&mut args, &opts.control);
 
         if let Some(name) = &opts.name {
             if !valid_string(name) || name.is_empty() || name.contains([':', '.', '\\']) {
@@ -257,21 +264,52 @@ impl Server {
         )?;
         args.extend(prog_args);
 
-        return self.spawn_control_connection(&args);
+        return self.spawn_control_connection(&args, no_output);
     }
 
-    fn spawn_control_connection(&self, args: &[String]) -> Result<ControlConnection> {
+    fn spawn_control_connection(
+        &self,
+        args: &[String],
+        no_output: bool,
+    ) -> Result<ControlConnection> {
         let mut std_cmd = self.prepare_std_command(args);
         std_cmd.stdin(Stdio::piped());
         std_cmd.stdout(Stdio::piped());
         std_cmd.stderr(Stdio::piped());
 
         let child = std_cmd.spawn()?;
-        let dispatcher = Dispatcher::spawn(child, self.limits())?;
+        let dispatcher = Dispatcher::spawn(child, self.limits(), no_output)?;
 
         return Ok(ControlConnection {
             server: self.clone(),
             dispatcher,
         });
     }
+}
+
+// Returns whether tmux starts the client with pane output suppressed.
+fn push_client_flags(args: &mut Vec<String>, opts: &ControlOptions) -> bool {
+    let mut no_output = !opts.pane_output;
+
+    let mut explicit = false;
+    for flag in &opts.client_flags {
+        match flag.as_str() {
+            "no-output" => no_output = true,
+            "!no-output" => no_output = false,
+            _ => continue,
+        }
+
+        explicit = true;
+    }
+
+    let mut flags = opts.client_flags.clone();
+    if no_output && !explicit {
+        flags.push("no-output".to_string());
+    }
+    if !flags.is_empty() {
+        args.push("-f".to_string());
+        args.push(flags.join(","));
+    }
+
+    return no_output;
 }

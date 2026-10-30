@@ -5,7 +5,7 @@
 //! the nonce block arrives. A single command can produce several blocks (for example
 //! `if-shell` emits one per nested command), so counting blocks cannot match responses.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Error as IoError, ErrorKind, Write};
 use std::mem::take;
 use std::os::fd::{AsFd, OwnedFd};
@@ -49,6 +49,21 @@ struct Subscriber {
     lost: Arc<AtomicBool>,
 }
 
+// tmux's `no-output` client flag suppresses every pane, even ones enabled with
+// `refresh-client -A`, so enabling one pane clears the flag and filters the rest here.
+#[derive(Debug)]
+struct OutputPolicy {
+    native_off: bool,
+    selective: bool,
+    panes: HashMap<PaneId, bool>,
+}
+
+impl OutputPolicy {
+    fn allows(&self, pane_id: &PaneId) -> bool {
+        return self.panes.get(pane_id).copied().unwrap_or(!self.selective);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BlockId {
     timestamp: u64,
@@ -77,6 +92,8 @@ struct State {
     stdin: Mutex<Option<ChildStdin>>,
     pending: Mutex<VecDeque<Request>>,
     subscribers: Mutex<Vec<Subscriber>>,
+    output: Mutex<OutputPolicy>,
+    output_change: Mutex<()>,
     // Write end of the reader's wake pipe; dropping it wakes a reader blocked in poll.
     wake: Mutex<Option<OwnedFd>>,
     closed: AtomicBool,
@@ -87,7 +104,7 @@ struct State {
 }
 
 impl Dispatcher {
-    pub(crate) fn spawn(mut child: Child, limits: Limits) -> Result<Arc<Self>> {
+    pub(crate) fn spawn(mut child: Child, limits: Limits, no_output: bool) -> Result<Arc<Self>> {
         let pipes = (|| {
             let stdin = child
                 .stdin
@@ -123,6 +140,12 @@ impl Dispatcher {
             stdin: Mutex::new(Some(stdin)),
             pending: Mutex::new(VecDeque::new()),
             subscribers: Mutex::new(Vec::new()),
+            output: Mutex::new(OutputPolicy {
+                native_off: no_output,
+                selective: no_output,
+                panes: HashMap::new(),
+            }),
+            output_change: Mutex::new(()),
             wake: Mutex::new(Some(wake_writer)),
             closed: AtomicBool::new(false),
             child_pid: child.id(),
@@ -177,6 +200,56 @@ impl Dispatcher {
 
     pub(crate) fn send_command(&self, cmd: &Command) -> Result<CommandResult> {
         return self.state.send_command(cmd);
+    }
+
+    pub(crate) fn set_pane_output(&self, pane_id: &PaneId, enabled: bool) -> Result<()> {
+        let _serial = self.state.output_change.lock();
+        let initialize = enabled && self.state.output.lock().native_off;
+
+        let mut actions = Vec::new();
+        if initialize {
+            let listing = self.send_command(&Command::with_args(
+                "list-panes",
+                &["-a", "-F", "#{pane_id}"],
+            )?)?;
+            for other in listing.stdout_str()?.lines() {
+                if other != pane_id.as_str() {
+                    actions.push("-A".to_string());
+                    actions.push(format!("{other}:off"));
+                }
+            }
+        }
+
+        let state = if enabled { "on" } else { "off" };
+
+        actions.push("-A".to_string());
+        actions.push(format!("{}:{state}", pane_id.as_str()));
+        let refresh = Command::with_args("refresh-client", &actions)?;
+
+        let previous = self
+            .state
+            .output
+            .lock()
+            .panes
+            .insert(pane_id.clone(), enabled);
+        if let Err(error) = self.send_command(&refresh) {
+            let mut output = self.state.output.lock();
+            match previous {
+                Some(previous) => output.panes.insert(pane_id.clone(), previous),
+                None => output.panes.remove(pane_id),
+            };
+
+            return Err(error);
+        }
+
+        if initialize {
+            self.send_command(&Command::with_args(
+                "refresh-client",
+                &["-f", "!no-output"],
+            )?)?;
+            self.state.output.lock().native_off = false;
+        }
+        return Ok(());
     }
 
     pub(crate) fn close(&self) -> Result<()> {
@@ -348,6 +421,11 @@ impl State {
     // A subscriber that cannot keep up is disconnected and marked lost instead of
     // blocking the reader, which would stall every command on this connection.
     fn broadcast_event(&self, event: &Event) {
+        if let Event::Output { pane_id, .. } | Event::ExtendedOutput { pane_id, .. } = event
+            && !self.output.lock().allows(pane_id)
+        {
+            return;
+        }
         self.subscribers.lock().retain(|subscriber| {
             if let (Some(filter), Some(pane_id)) = (&subscriber.pane_id, event.pane_id())
                 && filter != pane_id
@@ -584,7 +662,6 @@ impl State {
                 let line = remainder.get(..end).ok_or_else(|| {
                     return Error::Protocol("invalid control frame length".to_string());
                 })?;
-                let line = line.strip_suffix(b"\r").unwrap_or(line);
                 let line = line.strip_prefix(b"\x1bP1000p").unwrap_or(line);
                 consumed = consumed.saturating_add(end).saturating_add(1);
                 self.handle_line(line, &mut block, ready)?;
@@ -693,7 +770,7 @@ mod tests {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        return Dispatcher::spawn(child, limits);
+        return Dispatcher::spawn(child, limits, false);
     }
 
     #[test]
@@ -731,6 +808,7 @@ mod tests {
                 command_timeout: Duration::from_millis(50),
                 ..Limits::default()
             },
+            false,
         );
         assert!(matches!(result, Err(Error::Timeout)));
         assert!(start.elapsed() < Duration::from_secs(1));
@@ -797,7 +875,13 @@ mod tests {
         let server = TmuxTestServer::new().unwrap();
         let session = server.require_session("fixture").unwrap();
         let conn = server
-            .open_control(session.id(), ControlOptions::default())
+            .open_control(
+                session.id(),
+                ControlOptions {
+                    pane_output: true,
+                    ..ControlOptions::default()
+                },
+            )
             .unwrap();
         let filtered = conn
             .events(EventOptions {

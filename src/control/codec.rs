@@ -136,6 +136,36 @@ fn field_str<'bytes>(bytes: &'bytes [u8], field: &str) -> Result<&'bytes str> {
 
 // Names and messages are human-readable text; tmux does not escape them, so invalid
 // UTF-8 is replaced rather than failing the connection.
+pub(crate) const SUBSCRIPTION_VALUE_PREFIX: &str = "RSTMUX-SUB-1:";
+
+fn subscription_value(bytes: &[u8]) -> String {
+    let value = text(bytes);
+    let Some(encoded) = value.strip_prefix(SUBSCRIPTION_VALUE_PREFIX) else {
+        return value;
+    };
+
+    let mut decoded = String::with_capacity(encoded.len());
+
+    let mut rest = encoded;
+    while let Some((before, after)) = rest.split_once('%') {
+        decoded.push_str(before);
+        rest = after;
+
+        for (escape, replacement) in [("0A", '\n'), ("0D", '\r'), ("25", '%')] {
+            if let Some(after_escape) = rest.strip_prefix(escape) {
+                decoded.push(replacement);
+                rest = after_escape;
+                break;
+            }
+        }
+        if rest.len() == after.len() {
+            decoded.push('%');
+        }
+    }
+    decoded.push_str(rest);
+    return decoded;
+}
+
 fn text(bytes: &[u8]) -> String {
     return String::from_utf8_lossy(bytes).into_owned();
 }
@@ -331,7 +361,7 @@ fn parse_notification(body: &[u8], received: SystemTime) -> Result<Event> {
                 session_id: optional_id(session, session_id)?,
                 window_id: optional_id(window, window_id)?,
                 pane_id: optional_id(pane, pane_id)?,
-                value: text(value),
+                value: subscription_value(value),
                 received,
             });
         }

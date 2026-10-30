@@ -318,7 +318,13 @@ fn control_survives_multibyte_characters_split_across_output() {
     let session = server.require_session("fixture").unwrap();
     let pane = first_pane(&server).unwrap();
     let conn = server
-        .open_control(session.id(), ControlOptions::default())
+        .open_control(
+            session.id(),
+            ControlOptions {
+                pane_output: true,
+                ..ControlOptions::default()
+            },
+        )
         .unwrap();
     let events = conn.events(EventOptions::default()).unwrap();
 
