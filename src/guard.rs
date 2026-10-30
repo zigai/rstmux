@@ -57,11 +57,17 @@ fn link_condition(link: &LinkCheck) -> String {
     );
 }
 
+// Printable ASCII can carry format syntax, so it is encoded as `#{a:N}`. Other
+// characters cannot, and `#{a:N}` would not reproduce non-ASCII bytes.
 pub(crate) fn format_bytes(s: &str) -> String {
     let mut out = String::new();
-    for b in s.bytes() {
+    for c in s.chars() {
+        if !(' '..='~').contains(&c) {
+            out.push(c);
+            continue;
+        }
         out.push_str("#{a:");
-        out.push_str(&b.to_string());
+        out.push_str(&u32::from(c).to_string());
         out.push('}');
     }
     return out;

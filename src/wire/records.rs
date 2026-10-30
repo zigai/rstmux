@@ -59,11 +59,51 @@ pub(crate) fn record_format(fields: &[&str]) -> String {
 pub(crate) fn expressions_format(exprs: &[&str]) -> String {
     let mut out = format!("{RECORD_PREFIX}{}:", exprs.len());
     for &expr in exprs {
+        let nested = nested_expression(expr);
+
         out.push_str("#{n:#{l:}");
-        out.push_str(expr);
+        out.push_str(&nested);
         out.push_str("}:");
-        out.push_str(expr);
+        out.push_str(&nested);
         out.push(',');
+    }
+    return out;
+}
+
+// Escapes stray `}` and drops a trailing `#` or unclosed `#{` so the expression cannot
+// close or corrupt the enclosing `#{n:...}` wrapper.
+fn nested_expression(expr: &str) -> String {
+    let mut out = String::with_capacity(expr.len());
+    let mut openings = Vec::new();
+    let mut chars = expr.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if c == '#' {
+            let Some(&next) = chars.peek() else {
+                break;
+            };
+            if next == '{' {
+                openings.push(out.len());
+            }
+
+            if matches!(next, ',' | '#' | '{' | '}' | ':') {
+                out.push(c);
+                out.push(next);
+                chars.next();
+                continue;
+            }
+        }
+
+        if c == '}' && openings.pop().is_none() {
+            out.push_str("#}");
+            continue;
+        }
+
+        out.push(c);
+    }
+
+    if let Some(&first) = openings.first() {
+        out.truncate(first);
     }
     return out;
 }

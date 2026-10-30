@@ -395,3 +395,52 @@ fn test_server_format_and_format_multi() {
     assert_eq!(evaluated_multi[0], sid_str);
     assert_eq!(evaluated_multi[1], "fixture");
 }
+
+/// Tests that format expressions with unbalanced braces cannot break the record wrapper.
+#[test]
+fn test_format_literal_braces() {
+    let server = TmuxTestServer::new().unwrap();
+    let session = server.require_session("fixture").unwrap();
+    let pane = session
+        .windows()
+        .unwrap()
+        .first()
+        .unwrap()
+        .handle(server.server().clone())
+        .unwrap()
+        .window()
+        .unwrap()
+        .active_pane()
+        .unwrap();
+    let pane_id = pane.id().as_str();
+
+    let cases = [
+        ("a}b", "a}b".to_string()),
+        ("a}}b", "a}}b".to_string()),
+        ("#{pane_id}}", format!("{pane_id}}}")),
+        ("#{?#{==:a,a},yes,no}}tail", "yes}tail".to_string()),
+        ("trailing#", "trailing".to_string()),
+        ("##", "#".to_string()),
+        ("##}#{pane_id}", format!("#}}{pane_id}")),
+        ("##{text}", "#{text}".to_string()),
+        ("a#}b", "a}b".to_string()),
+        ("{text},é}", "{text},é}".to_string()),
+        ("prefix#{", "prefix".to_string()),
+    ];
+    for (expression, expected) in cases {
+        let value = pane.format(expression).unwrap();
+        assert_eq!(
+            String::from_utf8(value).unwrap(),
+            expected,
+            "{expression:?}"
+        );
+    }
+
+    let values = session
+        .format_multi(&["a}b", "#{session_name}}", "tail"])
+        .unwrap();
+    assert_eq!(
+        values,
+        [b"a}b".to_vec(), b"fixture}".to_vec(), b"tail".to_vec()]
+    );
+}
