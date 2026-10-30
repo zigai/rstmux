@@ -228,6 +228,7 @@ impl OptionTarget {
         }
 
         let mut args = self.scope_args();
+        args.push("-A".to_string());
         args.push("--".to_string());
         args.push(name.to_string());
 
