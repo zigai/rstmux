@@ -15,14 +15,14 @@ available directly when `just` is not installed.
 just setup
 ```
 
-This installs `rustfmt` and Clippy, fetches Cargo dependencies, and installs the pre-commit hooks. Install the optional repository
+This installs `rustfmt` and Clippy, fetches Cargo dependencies. Install the optional repository
 tools with:
 
 ```sh
 just install-tools
 ```
 
-That recipe installs cargo-statement-spacing, cargo-nextest, cargo-llvm-cov, cargo-deny, typos-cli, and cargo-hack.
+That recipe installs cargo-statement-spacing, cargo-nextest, cargo-llvm-cov, cargo-deny, and cargo-hack.
 
 ## Quality checks
 
@@ -30,9 +30,10 @@ Run the built-in quality gate:
 
 ```sh
 just check
+just checkfull
 ```
 
-It verifies formatting, compilation of all targets and features, Clippy with warnings denied, tests,
+It verifies formatting, compilation of all targets and features, Clippy with warnings denied, unit tests,
 doctests where applicable, and rustdoc warnings.
 
 ### Formatting
@@ -89,22 +90,6 @@ just deny
 Update `deny.toml` deliberately when introducing a new license, registry, Git dependency, or an
 unavoidable duplicate dependency version.
 
-### Spelling
-
-```sh
-just spell
-```
-
-## Pre-commit hooks
-
-Install [pre-commit](https://pre-commit.com/) and then run:
-
-```sh
-just setup
-```
-
-The configured hooks check general file hygiene, Rust formatting, and Clippy.
-
 ## Lockfile policy
 
 This is a library-only crate, so `Cargo.lock` is ignored. CI resolves dependencies from the declared
@@ -114,4 +99,3 @@ version requirements.
 
 The workspace forbids unsafe Rust. Changing that policy is an architectural decision and must include
 a documented safety boundary, invariants, targeted tests, and appropriate dynamic checking.
-
