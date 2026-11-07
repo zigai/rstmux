@@ -27,6 +27,7 @@ default = []
 testing = ["dep:tempfile"]
 
 [dependencies]
+clap = "4.6.7"
 crossbeam-channel = "0.5.17"
 parking_lot = "0.12.5"
 rustix = { version = "1.0", features = ["event", "fs", "pipe", "process"] }

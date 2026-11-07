@@ -7,9 +7,6 @@
 *.rs.bk
 *.pdb
 
-# Library-only crates generally do not commit Cargo.lock; applications should commit it.
-/Cargo.lock
-
 # Local environment and editor state.
 .env
 .env.*
