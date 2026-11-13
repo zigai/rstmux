@@ -1,10 +1,7 @@
 # rstmux
 
-[![Tests](https://github.com/zigai/rstmux/actions/workflows/test.yml/badge.svg)](https://github.com/zigai/rstmux/actions/workflows/test.yml)
-[![Lint](https://github.com/zigai/rstmux/actions/workflows/lint.yml/badge.svg)](https://github.com/zigai/rstmux/actions/workflows/lint.yml)
-[![rustc: 1.96.0+](https://img.shields.io/badge/rustc-1.96.0%2B-orange?logo=rust)](Cargo.toml)
-[![Rust Edition: 2024](https://img.shields.io/badge/edition-2024-blue.svg)](https://doc.rust-lang.org/edition-guide/rust-2024/index.html)
-[![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue.svg)](#license)
+[![Rust](https://img.shields.io/badge/rust-1.96.0+-blue?logo=rust&logoColor=white&labelColor=30363d)](Cargo.toml)
+[![license](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-green?labelColor=30363d)](#license)
 
 rstmux is a modern, idiomatic Rust library for controlling, inspecting, and automating [tmux](https://github.com/tmux/tmux) sessions, windows, panes, and buffers.
 
