@@ -1,6 +1,6 @@
 # rstmux
 
-[![Rust](https://img.shields.io/badge/rust-1.96.0+-blue?logo=rust&logoColor=white&labelColor=30363d)](Cargo.toml)
+[![Rust](https://img.shields.io/badge/Rust-1.96.0+-blue?logo=rust&logoColor=white&labelColor=30363d)](Cargo.toml)
 [![license](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-green?labelColor=30363d)](#license)
 
 rstmux is a modern, idiomatic Rust library for controlling, inspecting, and automating [tmux](https://github.com/tmux/tmux) sessions, windows, panes, and buffers.
