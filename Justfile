@@ -44,7 +44,7 @@ build:
 
 # Install executable to ~/.local/bin
 install:
-    RSTMUX_BUILD_VERSION="$(git describe --tags --dirty --always)" cargo install --locked --path . --force --root "$HOME/.local"
+    RSTMUX_BUILD_VERSION="$(git describe --tags --dirty --always)" cargo +"$(rustup show active-toolchain | cut -d' ' -f1)" install --locked --path . --force --root "$HOME/.local"
 
 # Build API documentation and reject rustdoc warnings
 docs:
