@@ -1,4 +1,5 @@
 //! Session handle operations and lifecycle management.
+
 use std::collections::HashMap;
 
 use crate::create::{NewWindowOptions, Placement, build_program_args};

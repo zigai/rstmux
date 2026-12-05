@@ -102,7 +102,6 @@ impl Client {
         );
         opts.filter = Some(filter);
         let clients = self.handle.server().clients_with(&opts)?;
-
         return clients
             .into_iter()
             .next()

@@ -148,6 +148,7 @@ fn test_control_fault_concurrent_commands_are_pipelined() {
             let conn = Arc::clone(&conn);
             return thread::spawn(move || {
                 let mut outputs = Vec::new();
+
                 for j in 0..10 {
                     let text = format!("msg_{i}_{j}");
                     let cmd = Command::with_args("display-message", &["-p", &text]).unwrap();
@@ -387,6 +388,7 @@ fn test_control_fault_event_stream_timeout_on_idle() {
     let mut start = Instant::now();
 
     let mut ev = stream.recv_timeout(Duration::from_millis(100));
+
     while matches!(ev, Ok(Event::SessionChanged { .. })) {
         start = Instant::now();
         ev = stream.recv_timeout(Duration::from_millis(100));

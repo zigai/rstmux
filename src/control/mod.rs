@@ -186,6 +186,7 @@ impl Server {
         opts: ControlOptions,
     ) -> Result<ControlConnection> {
         let mut args = self.base_args(StartPolicy::ExistingOnly);
+
         if opts.no_echo {
             args.push("-CC".to_string());
         } else {
@@ -211,6 +212,7 @@ impl Server {
         opts: ControlNewSessionOptions,
     ) -> Result<ControlConnection> {
         let mut args = self.base_args(StartPolicy::AllowStart);
+
         if opts.control.no_echo {
             args.push("-CC".to_string());
         } else {
@@ -292,6 +294,7 @@ fn push_client_flags(args: &mut Vec<String>, opts: &ControlOptions) -> bool {
     let mut no_output = !opts.pane_output;
 
     let mut explicit = false;
+
     for flag in &opts.client_flags {
         match flag.as_str() {
             "no-output" => no_output = true,
@@ -303,6 +306,7 @@ fn push_client_flags(args: &mut Vec<String>, opts: &ControlOptions) -> bool {
     }
 
     let mut flags = opts.client_flags.clone();
+
     if no_output && !explicit {
         flags.push("no-output".to_string());
     }

@@ -543,6 +543,7 @@ impl Pane {
         args.extend(flag_args);
 
         let mut res = self.handle.act("capture-pane", &args)?;
+
         if let Some(max) = opts.max_bytes {
             res.stdout.truncate(max);
         }
@@ -590,6 +591,7 @@ impl Pane {
             .map_err(Error::RecordEncoding)?;
 
         let mut output = output.to_vec();
+
         if let Some(max) = opts.max_bytes {
             output.truncate(max);
         }
@@ -739,6 +741,7 @@ impl Pane {
         }
 
         let mut cmds = Vec::new();
+
         if !text.is_empty() {
             cmds.push(Command::with_args(
                 "send-keys",

@@ -207,6 +207,7 @@ impl Dispatcher {
         let initialize = enabled && self.state.output.lock().native_off;
 
         let mut actions = Vec::new();
+
         if initialize {
             let listing = self.send_command(&Command::with_args(
                 "list-panes",
@@ -234,6 +235,7 @@ impl Dispatcher {
             .insert(pane_id.clone(), enabled);
         if let Err(error) = self.send_command(&refresh) {
             let mut output = self.state.output.lock();
+
             match previous {
                 Some(previous) => output.panes.insert(pane_id.clone(), previous),
                 None => output.panes.remove(pane_id),
@@ -346,6 +348,7 @@ impl State {
             let mut stdin = self.stdin.lock();
             {
                 let mut pending = self.pending.lock();
+
                 if self.is_closed() {
                     return Err(Error::Closed);
                 }
@@ -642,6 +645,7 @@ impl State {
         let mut diagnostics = Vec::new();
 
         let mut block = None;
+
         while !self.is_closed() {
             let mut progress = read_pipe(&mut stdout, &mut lines, self.limits.output_bytes)?;
             progress |= read_pipe(&mut stderr, &mut diagnostics, self.limits.output_bytes)?;
@@ -652,6 +656,7 @@ impl State {
             }
 
             let mut consumed = 0;
+
             while consumed < lines.len() {
                 let remainder = lines.get(consumed..).ok_or_else(|| {
                     return Error::Protocol("invalid control frame offset".to_string());
@@ -916,6 +921,7 @@ mod tests {
         let mut expected_filtered = Vec::new();
 
         let mut expected_all = Vec::new();
+
         for notification in notifications {
             let ControlFrame::Notification(event) =
                 parse_control_line(notification.as_bytes(), received).unwrap()

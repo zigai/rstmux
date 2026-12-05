@@ -34,6 +34,7 @@ impl Semaphore {
 
     fn acquire(&self, deadline: Instant) -> Result<SemaphoreGuard<'_>> {
         let mut count = self.permits.lock();
+
         while *count == 0 {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
@@ -269,7 +270,9 @@ pub(crate) fn read_pipe(
     let Some(reader) = pipe else {
         return Ok(false);
     };
+
     let mut buffer = [0_u8; 8192];
+
     match reader.read(&mut buffer) {
         Ok(0) => {
             *pipe = None;

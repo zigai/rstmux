@@ -147,6 +147,7 @@ fn subscription_value(bytes: &[u8]) -> String {
     let mut decoded = String::with_capacity(encoded.len());
 
     let mut rest = encoded;
+
     while let Some((before, after)) = rest.split_once('%') {
         decoded.push_str(before);
         rest = after;

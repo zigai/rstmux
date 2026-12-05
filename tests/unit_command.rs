@@ -1,5 +1,6 @@
 //! Unit tests covering tmux command creation, sequence parsing, wire argument
 //! formatting, control line quoting, and root flag command-line argument parsing.
+
 use std::path::{Path, PathBuf};
 
 use rstmux::command::{

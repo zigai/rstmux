@@ -95,6 +95,7 @@ struct OptionTarget {
 impl OptionTarget {
     fn scope_args(&self) -> Vec<String> {
         let mut args = Vec::new();
+
         match self.scope {
             Scope::Server => args.push("-s".to_string()),
             Scope::GlobalSession => args.push("-g".to_string()),
@@ -132,6 +133,7 @@ impl OptionTarget {
         }
 
         let mut args = self.scope_args();
+
         if self.scope != Scope::Server
             && self.scope != Scope::GlobalSession
             && self.scope != Scope::GlobalWindow
@@ -169,6 +171,7 @@ impl OptionTarget {
         }
 
         let mut args = self.scope_args();
+
         if opts.append {
             args.push("-a".to_string());
         }
@@ -244,6 +247,7 @@ impl OptionTarget {
         let out = res.stdout_string()?;
 
         let mut entries = Vec::new();
+
         for line in out.lines().filter(|line| return !line.is_empty()) {
             let (key, value) = line
                 .split_once(' ')
@@ -293,6 +297,7 @@ impl OptionTarget {
 
     fn list(&self, opts: ListOptionOptions) -> Result<Vec<OptionEntry>> {
         let mut args = self.scope_args();
+
         if opts.inherited {
             args.push("-A".to_string());
         }
@@ -312,6 +317,7 @@ impl OptionTarget {
         let out = res.stdout_string()?;
 
         let mut entries = Vec::new();
+
         for line in out.lines().filter(|line| return !line.is_empty()) {
             let (raw_name, value) = match line.split_once(' ') {
                 Some((name, value)) => (name, Some(decode_option_value(value))),

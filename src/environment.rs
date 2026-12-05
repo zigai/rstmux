@@ -51,6 +51,7 @@ impl EnvironmentScope {
         }
 
         let mut args = Vec::new();
+
         if let Some(s) = &self.session_id {
             args.push("-t".to_string());
             args.push(s.to_string());
@@ -61,6 +62,7 @@ impl EnvironmentScope {
         args.push(name.to_string());
 
         let mut out = String::new();
+
         for hidden in [false, true] {
             if hidden {
                 args.insert(0, "-h".to_string());
@@ -120,6 +122,7 @@ impl EnvironmentScope {
         }
 
         let mut args = Vec::new();
+
         if let Some(s) = &self.session_id {
             args.push("-t".to_string());
             args.push(s.to_string());
@@ -254,6 +257,7 @@ impl EnvironmentScope {
     /// malformed shell-quoted environment data.
     pub fn list(&self) -> Result<HashMap<String, Option<String>>> {
         let mut args = Vec::new();
+
         if let Some(s) = &self.session_id {
             args.push("-t".to_string());
             args.push(s.to_string());

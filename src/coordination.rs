@@ -151,6 +151,7 @@ impl Server {
         let path_str = path_to_str(path, "path")?;
 
         let mut args = Vec::new();
+
         if opts.parse_only {
             args.push("-n");
         }
@@ -183,6 +184,7 @@ impl Server {
     /// or writing to the tmux process fails.
     pub fn source_text(&self, text: &str, opts: SourceOptions) -> Result<()> {
         let mut args = Vec::new();
+
         if opts.parse_only {
             args.push("-n");
         }
@@ -223,6 +225,7 @@ impl Server {
         args.push(&then_str);
 
         let else_str;
+
         if let Some(cmd) = else_cmd {
             else_str = cmd.to_control_line()?;
             args.push(&else_str);
@@ -247,6 +250,7 @@ impl Server {
     /// Returns an error if the script contains NUL or tmux cannot execute the request.
     pub fn run_shell(&self, script: &str, mode: ShellMode) -> Result<CommandResult> {
         let mut args = Vec::new();
+
         if mode == ShellMode::Background {
             args.push("-b");
         }

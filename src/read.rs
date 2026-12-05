@@ -88,6 +88,7 @@ fn fields_with_extra(base: &[&str], extra: &[String]) -> Result<(Vec<String>, Ve
         .collect::<Vec<_>>();
 
     let mut added = Vec::new();
+
     for field in extra {
         if !valid_field(field) {
             return Err(Error::InvalidArgument(
@@ -198,6 +199,7 @@ impl Server {
         let mut groups = vec![Vec::new(); requests.len()];
 
         let mut current = 0usize;
+
         while !input.is_empty() {
             let row = record_fields(&mut input)?;
             if row.is_empty() {
@@ -236,6 +238,7 @@ impl Server {
     /// a failed tmux command, or malformed response records.
     pub fn read(&self, request: ReadRequest) -> Result<ReadResult> {
         let mut requests = Vec::new();
+
         if let Some(options) = &request.sessions {
             requests.push(list_request(
                 ObjectKind::Session,

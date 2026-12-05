@@ -226,6 +226,7 @@ impl Server {
             Ok(session) => return Ok(session),
             Err(err) => {
                 let mut created = Vec::new();
+
                 if let Ok(rows) = parse_records(&res.stdout, 1)
                     && let Some(row) = rows.first()
                     && let Some(first) = row.first()
@@ -557,6 +558,7 @@ impl Server {
         let fmt = expressions_format(exprs);
 
         let mut args = Vec::new();
+
         if let Some(t) = target {
             args.push("-t");
             args.push(t);
@@ -574,7 +576,6 @@ impl Server {
         )?;
 
         let rows = parse_records(&res.stdout, exprs.len())?;
-
         return rows
             .into_iter()
             .next()
@@ -729,7 +730,6 @@ pub(crate) fn decode_panes(
         let cursor_x = parse_field::<usize>(row.get(21).map(String::as_str), "cursor_x")?;
         let cursor_y = parse_field::<usize>(row.get(22).map(String::as_str), "cursor_y")?;
         let mode = row.get(23).filter(|s| return !s.is_empty()).cloned();
-
         let selection_present = row.get(24).is_some_and(|s| return s == "1");
         let selection = if selection_present {
             Some(SelectionInfo {

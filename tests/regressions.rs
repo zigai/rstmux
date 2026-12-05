@@ -29,6 +29,7 @@ fn wait_for_capture(pane: &Pane, needle: &str) -> Result<String> {
 
     loop {
         let screen = pane.capture_string(CaptureOptions::default())?;
+
         if screen.contains(needle) || Instant::now() > deadline {
             return Ok(screen);
         }

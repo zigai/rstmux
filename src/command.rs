@@ -531,6 +531,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommandLine> {
     let mut cmd_start_idx = args.len();
 
     let mut i = 0;
+
     while i < args.len() {
         let arg = match args.get(i) {
             Some(s) => s.as_str(),
@@ -608,10 +609,10 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommandLine> {
         1 => LogLevel::Verbose,
         _ => LogLevel::Debug,
     };
-
     let control_no_echo = control_count >= 2;
 
     let mut commands = CommandSequence::default();
+
     if cmd_start_idx < args.len() {
         if action == RootActionKind::Foreground || action == RootActionKind::Shell {
             return Err(Error::InvalidArgument(

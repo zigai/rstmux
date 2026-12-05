@@ -77,6 +77,7 @@ impl HookScope {
         }
 
         let mut args = Vec::new();
+
         if let Some(f) = self.flag {
             args.push(f.to_string());
         }
@@ -199,6 +200,7 @@ impl HookScope {
     /// Returns an error if tmux cannot list the hooks or a returned hook record is malformed.
     pub fn list(&self) -> Result<Vec<HookEntry>> {
         let mut args = Vec::new();
+
         if let Some(f) = self.flag {
             args.push(f.to_string());
         }
@@ -255,6 +257,7 @@ impl Server {
         }
 
         let mut args = Vec::new();
+
         if let Some(t) = table {
             if !valid_string(t) {
                 return Err(Error::InvalidArgument("invalid table name".to_string()));
@@ -300,6 +303,7 @@ impl Server {
         }
 
         let mut args = Vec::new();
+
         if let Some(t) = table {
             if !valid_string(t) {
                 return Err(Error::InvalidArgument("invalid table name".to_string()));

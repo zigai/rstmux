@@ -222,6 +222,7 @@ fn is_user_key(s: &str) -> bool {
 }
 
 const MOUSE_EVENTS: [&str; 3] = ["MouseMove", "WheelDown", "WheelUp"];
+
 const MOUSE_BUTTON_EVENTS: [&str; 7] = [
     "MouseDragEnd",
     "MouseDrag",
@@ -231,7 +232,9 @@ const MOUSE_BUTTON_EVENTS: [&str; 7] = [
     "DoubleClick",
     "TripleClick",
 ];
+
 const MOUSE_BUTTONS: [&str; 9] = ["1", "2", "3", "6", "7", "8", "9", "10", "11"];
+
 const MOUSE_LOCATIONS: [&str; 10] = [
     "pane",
     "border",
@@ -247,6 +250,7 @@ const MOUSE_LOCATIONS: [&str; 10] = [
 
 fn strip_prefix_ignore_case<'text>(s: &'text str, prefix: &str) -> Option<&'text str> {
     let head = s.get(..prefix.len())?;
+
     if !head.eq_ignore_ascii_case(prefix) {
         return None;
     }

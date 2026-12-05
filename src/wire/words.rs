@@ -113,6 +113,7 @@ pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
     let mut fresh = true;
 
     let mut i = 0;
+
     while i < bytes.len() {
         let Some(&c) = bytes.get(i) else {
             break;
@@ -222,6 +223,7 @@ pub(crate) fn split_sequence(text: &str) -> Result<Vec<String>> {
     let mut word_started = false;
 
     let mut i = 0;
+
     while let Some(&c) = bytes.get(i) {
         if is_word_comment(c, quote, word_started) {
             end = i;

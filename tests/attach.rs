@@ -60,6 +60,7 @@ fn attach_pty_client(
 
     thread::spawn(move || {
         let mut buf = [0u8; 1024];
+
         while let Ok(n) = reader.read(&mut buf) {
             if n == 0 {
                 break;
@@ -321,6 +322,7 @@ fn test_interactive_pty_attach_and_detach() {
 
     // Wait for client to connect to server
     let mut attached_client = None;
+
     for _ in 0..50 {
         let clients = server.clients().unwrap();
         if let Some(c) = clients.first() {
@@ -338,6 +340,7 @@ fn test_interactive_pty_attach_and_detach() {
 
     // Verify client is detached
     let mut detached = false;
+
     for _ in 0..50 {
         let clients = server.clients().unwrap();
         if clients.is_empty() {
@@ -373,6 +376,7 @@ fn test_interactive_pty_attach_read_only() {
     );
 
     let mut read_only = None;
+
     for _ in 0..50 {
         let clients = server.clients().unwrap();
         if let Some(c) = clients.first() {
@@ -411,6 +415,7 @@ fn test_interactive_pty_attach_working_dir() {
     );
 
     let mut attached = false;
+
     for _ in 0..50 {
         let clients = server.clients().unwrap();
         if !clients.is_empty() {
@@ -452,6 +457,7 @@ fn test_interactive_pty_detach_others() {
     );
 
     let mut client1_pid = None;
+
     for _ in 0..50 {
         let clients = server.clients().unwrap();
         if let Some(c) = clients.first() {
@@ -477,6 +483,7 @@ fn test_interactive_pty_detach_others() {
 
     // Verify client 1 is detached and client 2 is active
     let mut client1_detached = false;
+
     for _ in 0..50 {
         let clients = server.clients().unwrap();
         if !clients.iter().any(|c| return c.pid == client1_pid) && clients.len() == 1 {
@@ -519,6 +526,7 @@ fn test_interactive_pty_resize_updates_geometry() {
     );
 
     let mut client_pid = None;
+
     for _ in 0..50 {
         let clients = server.clients().unwrap();
         if let Some(c) = clients.first() {
@@ -556,6 +564,7 @@ fn test_interactive_pty_resize_updates_geometry() {
 
     while Instant::now() < deadline {
         let clients = server.clients().unwrap();
+
         if let Some(c) = clients.first()
             && c.width == 120
             && c.height == 50
@@ -612,6 +621,7 @@ fn test_interactive_pty_master_hangup_teardown() {
     drop(pair.slave);
 
     let mut attached = false;
+
     for _ in 0..50 {
         let clients = server.clients().unwrap();
         if !clients.is_empty() {
@@ -627,6 +637,7 @@ fn test_interactive_pty_master_hangup_teardown() {
 
     // Wait for client to exit and disappear from tmux
     let mut cleaned_up = false;
+
     for _ in 0..50 {
         let clients = server.clients().unwrap();
         if clients.is_empty() {

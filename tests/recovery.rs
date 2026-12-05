@@ -23,6 +23,7 @@ fn test_daemon_replacement_stale_handle_rejection() {
     fs::write(&config_file, b"").unwrap();
 
     let mut env = HashMap::new();
+
     if let Ok(p) = env::var("PATH") {
         env.insert("PATH".to_string(), p);
     }

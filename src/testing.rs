@@ -38,6 +38,7 @@ impl TmuxTestServer {
         fs::write(&config_file, b"")?;
 
         let mut env = HashMap::new();
+
         if let Ok(p) = env::var("PATH") {
             env.insert("PATH".to_string(), p);
         }

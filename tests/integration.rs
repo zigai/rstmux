@@ -1,4 +1,5 @@
 //! Integration tests covering session, window, and pane lifecycles, queries, and capture.
+
 use std::thread;
 use std::time::Duration;
 

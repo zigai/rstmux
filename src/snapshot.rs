@@ -302,6 +302,7 @@ impl Snapshot {
 
         for s in &self.sessions {
             let observed = session_link_counts.get(&s.id).copied().unwrap_or(0);
+
             if observed != s.window_count {
                 self.consistency = Consistency::Incomplete;
                 self.missing_count = self.missing_count.saturating_add(1);
@@ -320,6 +321,7 @@ impl Snapshot {
 
         for w in &self.windows {
             let observed = window_pane_counts.get(&w.id).copied().unwrap_or(0);
+
             if observed != w.pane_count {
                 self.consistency = Consistency::Incomplete;
                 self.missing_count = self.missing_count.saturating_add(1);

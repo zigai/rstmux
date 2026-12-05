@@ -252,6 +252,7 @@ pub(crate) fn menu_args(menu: &Menu, opts: &MenuOptions) -> Result<Vec<String>> 
 /// The start directory uses `-d`; `-c` names the target client for this command.
 pub(crate) fn popup_args(opts: &PopupOptions) -> Result<Vec<String>> {
     let mut args = Vec::new();
+
     if opts.no_border {
         args.push("-B".to_string());
     }

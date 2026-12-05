@@ -143,6 +143,7 @@ impl Server {
     /// the `show-buffer` command cannot be executed successfully.
     pub fn read_buffer(&self, buf: Option<&BufferRef>) -> Result<Vec<u8>> {
         let mut args = Vec::new();
+
         if let Some(b) = buf
             && let Some(name) = b.as_name()
         {
@@ -215,6 +216,7 @@ impl Server {
     /// `delete-buffer` cannot be executed successfully.
     pub fn delete_buffer(&self, buf: Option<&BufferRef>) -> Result<()> {
         let mut args = Vec::new();
+
         if let Some(b) = buf
             && let Some(name) = b.as_name()
         {
@@ -252,6 +254,7 @@ impl Server {
         let path_str = path_to_str(path, "path")?;
 
         let mut args = Vec::new();
+
         if let Some(n) = name {
             if !valid_buffer_name(n) {
                 return Err(Error::InvalidName {
@@ -290,6 +293,7 @@ impl Server {
         let path_str = path_to_str(path, "path")?;
 
         let mut args = Vec::new();
+
         if append {
             args.push("-a");
         }
