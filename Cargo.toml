@@ -44,7 +44,7 @@ resolver = "3"
 
 [workspace.metadata.dylint]
 libraries = [
-    { git = "https://github.com/zigai/rust-statement-spacing", pattern = "lint", tag = "v0.4.0" },
+    { git = "https://github.com/zigai/rust-statement-spacing", pattern = "lint", tag = "v0.6.1" },
 ]
 
 [lints]
