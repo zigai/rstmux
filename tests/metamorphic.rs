@@ -50,12 +50,12 @@ fn test_metamorphic_user_options_roundtrip() {
     let opts = sess.options();
 
     for (idx, &val) in METAMORPHIC_CORPUS.iter().enumerate() {
-        let opt_name = format!("meta_opt_{idx}");
+        let opt_name = format!("@meta_opt_{idx}");
         opts.set_user(&opt_name, val).unwrap();
 
         let retrieved = opts.user(&opt_name).unwrap();
         assert_eq!(
-            retrieved.as_deref(),
+            retrieved.effective.as_deref(),
             Some(val),
             "user option roundtrip mismatch for partition value {val:?}"
         );
@@ -73,7 +73,7 @@ fn test_metamorphic_environment_roundtrip() {
 
         let retrieved = env_scope.get(&var_name).unwrap();
         assert_eq!(
-            retrieved.as_deref(),
+            retrieved.value.as_deref(),
             Some(val),
             "environment roundtrip mismatch for partition value {val:?}"
         );

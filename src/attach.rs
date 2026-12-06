@@ -7,8 +7,8 @@ use crate::command::{Command, CommandResult};
 use crate::config::StartPolicy;
 use crate::error::{Error, Result};
 use crate::handles::SessionId;
-use crate::server::Server;
-use crate::wire::{literal_format, path_to_str, valid_string};
+use crate::server::{Server, Transport};
+use crate::wire::{literal_format_path, valid_string};
 
 /// Options for attaching an interactive terminal client to a session via `attach-session`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -35,9 +35,13 @@ pub struct AttachOptions {
 ///
 /// Uses the server's binary, environment, and working directory. The caller owns the
 /// process lifecycle; server resource limits do not apply to prepared commands.
+///
+/// Connection-lifetime-bound servers do not support prepared commands: exposing
+/// the native command would allow execution after the connection has closed.
 #[derive(Debug)]
 pub struct PreparedCommand {
     cmd: StdCommand,
+    server: Server,
 }
 
 impl PreparedCommand {
@@ -52,6 +56,7 @@ impl PreparedCommand {
     ///
     /// Returns an I/O error if the process cannot be spawned.
     pub fn spawn(&mut self) -> Result<Child> {
+        self.server.check_lifetime()?;
         return Ok(self.cmd.spawn()?);
     }
 
@@ -62,8 +67,21 @@ impl PreparedCommand {
     /// Returns an I/O error if spawning or waiting for the process fails.
     /// A nonzero exit status is returned, not treated as an error.
     pub fn status(&mut self) -> Result<ExitStatus> {
+        self.server.check_lifetime()?;
         return Ok(self.cmd.status()?);
     }
+}
+
+fn require_subprocess(server: &Server) -> Result<()> {
+    if server.transport() == Transport::Control {
+        return Err(Error::TransportUnsupported("prepared process".to_string()));
+    }
+    if server.observation_generation().is_some() {
+        return Err(Error::TransportUnsupported(
+            "prepared or root-shell process on a connection-bound server".to_string(),
+        ));
+    }
+    return server.check_lifetime();
 }
 
 impl Server {
@@ -71,87 +89,101 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// Returns an error if the optional working directory is not UTF-8 or contains NUL.
+    /// Returns an error if the optional working directory contains NUL.
     pub fn prepare_attach(
         &self,
         session_id: &SessionId,
         opts: AttachOptions,
     ) -> Result<PreparedCommand> {
+        require_subprocess(self)?;
         let mut full_args = self.base_args(StartPolicy::ExistingOnly);
-        full_args.push("attach-session".to_string());
-        full_args.push("-t".to_string());
-        full_args.push(session_id.as_str().to_string());
+        full_args.push("attach-session".into());
+        full_args.push("-t".into());
+        full_args.push(session_id.as_str().into());
 
         if opts.read_only {
-            full_args.push("-r".to_string());
+            full_args.push("-r".into());
         }
         if opts.preserve_env {
-            full_args.push("-E".to_string());
+            full_args.push("-E".into());
         }
         if opts.detach_others {
-            full_args.push("-d".to_string());
+            full_args.push("-d".into());
         }
         if opts.sighup_parent {
-            full_args.push("-x".to_string());
+            full_args.push("-x".into());
         }
         if let Some(d) = &opts.dir {
-            let path_str = path_to_str(d, "dir")?;
-
-            full_args.push("-c".to_string());
-            full_args.push(literal_format(path_str));
+            full_args.push("-c".into());
+            full_args.push(literal_format_path(d)?.into_os_string());
         }
         if !opts.flags.is_empty() {
-            full_args.push("-f".to_string());
-            full_args.push(opts.flags.join(","));
+            full_args.push("-f".into());
+            full_args.push(opts.flags.join(",").into());
         }
 
         let std_cmd = self.prepare_std_command(&full_args);
 
-        return Ok(PreparedCommand { cmd: std_cmd });
+        return Ok(PreparedCommand {
+            cmd: std_cmd,
+            server: self.clone(),
+        });
     }
 
     /// Prepares an interactive terminal invocation with a specific command.
     ///
     /// # Errors
     ///
-    /// This preparation currently has no failure path; spawn errors are reported
-    /// when the returned command is started.
+    /// Returns an error on control or connection-bound servers; spawn errors are
+    /// reported when the returned command is started.
     pub fn prepare_terminal(&self, cmd: &Command) -> Result<PreparedCommand> {
+        require_subprocess(self)?;
         let mut full_args = self.base_args(StartPolicy::AllowStart);
         full_args.extend(cmd.wire_args());
 
         let std_cmd = self.prepare_std_command(&full_args);
 
-        return Ok(PreparedCommand { cmd: std_cmd });
+        return Ok(PreparedCommand {
+            cmd: std_cmd,
+            server: self.clone(),
+        });
     }
 
     /// Prepares a default client invocation (honoring `default-client-command` if configured).
     ///
     /// # Errors
     ///
-    /// This preparation currently has no failure path; spawn errors are reported
-    /// when the returned command is started.
+    /// Returns an error on control or connection-bound servers; spawn errors are
+    /// reported when the returned command is started.
     pub fn prepare_default_terminal(&self) -> Result<PreparedCommand> {
+        require_subprocess(self)?;
         let full_args = self.base_args(StartPolicy::AllowStart);
 
         let std_cmd = self.prepare_std_command(&full_args);
 
-        return Ok(PreparedCommand { cmd: std_cmd });
+        return Ok(PreparedCommand {
+            cmd: std_cmd,
+            server: self.clone(),
+        });
     }
 
     /// Prepares a foreground server process that does not daemonize (`tmux -D`).
     ///
     /// # Errors
     ///
-    /// This preparation currently has no failure path; spawn errors are reported
-    /// when the returned command is started.
+    /// Returns an error on control or connection-bound servers; spawn errors are
+    /// reported when the returned command is started.
     pub fn prepare_foreground_server(&self) -> Result<PreparedCommand> {
+        require_subprocess(self)?;
         let mut full_args = self.base_args(StartPolicy::AllowStart);
-        full_args.insert(0, "-D".to_string());
+        full_args.insert(0, "-D".into());
 
         let std_cmd = self.prepare_std_command(&full_args);
 
-        return Ok(PreparedCommand { cmd: std_cmd });
+        return Ok(PreparedCommand {
+            cmd: std_cmd,
+            server: self.clone(),
+        });
     }
 
     /// Prepares root shell execution (`tmux -c shell-command`).
@@ -160,6 +192,8 @@ impl Server {
     ///
     /// Returns an error if the shell command contains NUL.
     pub fn prepare_root_shell(&self, shell_command: &str) -> Result<PreparedCommand> {
+        require_subprocess(self)?;
+
         if !valid_string(shell_command) {
             return Err(Error::InvalidArgument(
                 "shell command contains NUL".to_string(),
@@ -167,12 +201,15 @@ impl Server {
         }
 
         let mut full_args = self.base_args(StartPolicy::AllowStart);
-        full_args.push("-c".to_string());
-        full_args.push(shell_command.to_string());
+        full_args.push("-c".into());
+        full_args.push(shell_command.into());
 
         let std_cmd = self.prepare_std_command(&full_args);
 
-        return Ok(PreparedCommand { cmd: std_cmd });
+        return Ok(PreparedCommand {
+            cmd: std_cmd,
+            server: self.clone(),
+        });
     }
 
     /// Executes root shell execution (`tmux -c shell-command`) and captures output.
@@ -181,6 +218,8 @@ impl Server {
     ///
     /// Returns an error if the shell command contains NUL or process execution fails.
     pub fn run_root_shell(&self, shell_command: &str) -> Result<CommandResult> {
+        require_subprocess(self)?;
+
         if !valid_string(shell_command) {
             return Err(Error::InvalidArgument(
                 "shell command contains NUL".to_string(),
@@ -188,8 +227,8 @@ impl Server {
         }
 
         let mut full_args = self.base_args(StartPolicy::AllowStart);
-        full_args.push("-c".to_string());
-        full_args.push(shell_command.to_string());
+        full_args.push("-c".into());
+        full_args.push(shell_command.into());
 
         return self.execute_args(&full_args, None);
     }

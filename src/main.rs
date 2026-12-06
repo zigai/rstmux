@@ -1,3 +1,6 @@
+//! Displays the rstmux package description, help, and build version.
+//! Tmux control and inspection are provided by the library API.
+
 use clap::Command;
 
 fn main() {

@@ -32,8 +32,7 @@ fn test_server_probe_identity() {
         !probe.identity.version.is_empty(),
         "expected non-empty version"
     );
-    assert_eq!(probe.version, probe.identity.version);
-    assert_eq!(probe.raw.len(), 4, "expected 4 raw probe fields");
+    assert_eq!(probe.version.raw, probe.identity.version);
 }
 
 /// Verifies that `ServerIdentity` implements equality, cloning, and hashing semantics
@@ -286,6 +285,20 @@ fn test_invalid_session_name_error() {
         matches!(res3, Err(Error::InvalidArgument(_))),
         "expected InvalidArgument for rename with colon"
     );
+
+    for name in ["", "bad\\slash", "bad\nline", "bad\u{7f}name"] {
+        let error = server
+            .new_session(NewSessionOptions::default().name(name))
+            .unwrap_err();
+        assert!(matches!(error.root_cause(), Error::InvalidArgument(_)));
+        assert_eq!(error.effect(), Effect::NotSent);
+        assert!(matches!(sess.rename(name), Err(Error::InvalidArgument(_))));
+        let control = server.open_control_new_session(rstmux::ControlNewSessionOptions {
+            name: Some(name.to_string()),
+            ..Default::default()
+        });
+        assert!(matches!(control, Err(Error::InvalidArgument(_))));
+    }
 }
 
 /// Queries window metadata and link info in an active session, verifying that window names
@@ -312,6 +325,54 @@ fn test_window_infos_and_link_names() {
         .window()
         .unwrap();
     assert_eq!(win_handle.name().unwrap(), first.window_name);
+}
+
+#[test]
+fn observation_handles_reject_foreign_endpoints_and_bound_identities() {
+    let first = TmuxTestServer::new().unwrap();
+    let second = TmuxTestServer::new().unwrap();
+    let snapshot = first.server().snapshot().unwrap();
+    let pane = &snapshot.panes()[0];
+    let session = &snapshot.sessions()[0];
+    let window = &snapshot.windows()[0];
+    let link = &snapshot.links()[0];
+    let foreign = second.server().clone();
+
+    assert!(matches!(
+        pane.handle(foreign.clone()),
+        Err(Error::ServerChanged)
+    ));
+    assert!(matches!(
+        session.handle(foreign.clone()),
+        Err(Error::ServerChanged)
+    ));
+    assert!(matches!(
+        window.handle(foreign.clone()),
+        Err(Error::ServerChanged)
+    ));
+    assert!(matches!(
+        link.handle(foreign.clone()),
+        Err(Error::ServerChanged)
+    ));
+    assert!(snapshot.resolve_pane(&pane.id, &foreign).is_none());
+    assert!(
+        snapshot
+            .resolve_link(&link.session_id, link.index, &foreign)
+            .is_none()
+    );
+
+    let mut other_identity = pane.identity().clone();
+    other_identity.pid = other_identity.pid.saturating_add(1);
+    let wrong_binding = first.server().with_bound_identity(other_identity);
+    assert!(matches!(
+        pane.handle(wrong_binding.clone()),
+        Err(Error::ServerChanged)
+    ));
+    assert!(
+        snapshot
+            .resolve_session(&session.id, &wrong_binding)
+            .is_none()
+    );
 }
 
 /// Queries server panes and validates that parent session and window metadata

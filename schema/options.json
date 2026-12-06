@@ -1,0 +1,1457 @@
+{
+  "minimum_version": "3.6",
+  "source": "https://raw.githubusercontent.com/tmux/tmux/3.6/options-table.c",
+  "scope_sources": [
+    "https://raw.githubusercontent.com/tmux/tmux/3.6/options-table.c",
+    "https://raw.githubusercontent.com/tmux/tmux/3.6a/options-table.c",
+    "https://raw.githubusercontent.com/tmux/tmux/3.6b/options-table.c",
+    "https://raw.githubusercontent.com/tmux/tmux/3.7c/options-table.c",
+    "https://raw.githubusercontent.com/tmux/tmux/3.8/options-table.c",
+    "https://raw.githubusercontent.com/tmux/tmux/master/options-table.c"
+  ],
+  "scopes": {
+    "ScopePane": [
+      "allow-passthrough",
+      "allow-rename",
+      "allow-set-title",
+      "alternate-screen",
+      "copy-mode-position-format",
+      "cursor-colour",
+      "cursor-style",
+      "pane-active-border-style",
+      "pane-activity",
+      "pane-bell",
+      "pane-border-format",
+      "pane-border-lines",
+      "pane-border-status",
+      "pane-border-style",
+      "pane-colours",
+      "pane-command-finished",
+      "pane-command-started",
+      "pane-created",
+      "pane-died",
+      "pane-exited",
+      "pane-focus-in",
+      "pane-focus-out",
+      "pane-mode-changed",
+      "pane-mode-entered",
+      "pane-mode-exited",
+      "pane-moved",
+      "pane-prompt-closed",
+      "pane-prompt-opened",
+      "pane-resized",
+      "pane-scrollbars-style",
+      "pane-set-clipboard",
+      "pane-shell-prompt",
+      "pane-title-changed",
+      "remain-on-exit",
+      "remain-on-exit-format",
+      "scroll-on-clear",
+      "switch-mode-match-style",
+      "synchronize-panes",
+      "tree-mode-preview-format",
+      "window-active-style",
+      "window-style"
+    ],
+    "ScopeServer": [
+      "backspace",
+      "buffer-limit",
+      "clear-on-attach",
+      "codepoint-widths",
+      "command-alias",
+      "copy-command",
+      "dark-theme-black",
+      "dark-theme-blue",
+      "dark-theme-cyan",
+      "dark-theme-dark-grey",
+      "dark-theme-green",
+      "dark-theme-light-grey",
+      "dark-theme-magenta",
+      "dark-theme-red",
+      "dark-theme-white",
+      "dark-theme-yellow",
+      "default-client-command",
+      "default-terminal",
+      "editor",
+      "escape-time",
+      "exit-empty",
+      "exit-unattached",
+      "extended-keys",
+      "extended-keys-format",
+      "focus-events",
+      "get-clipboard",
+      "history-file",
+      "image-size-limit",
+      "image-total-count-limit",
+      "image-total-size-limit",
+      "input-buffer-size",
+      "light-theme-black",
+      "light-theme-blue",
+      "light-theme-cyan",
+      "light-theme-dark-grey",
+      "light-theme-green",
+      "light-theme-light-grey",
+      "light-theme-magenta",
+      "light-theme-red",
+      "light-theme-white",
+      "light-theme-yellow",
+      "message-limit",
+      "prefix-timeout",
+      "prompt-history-limit",
+      "set-clipboard",
+      "terminal-features",
+      "terminal-overrides",
+      "theme",
+      "user-keys",
+      "utmp",
+      "variation-selector-always-wide"
+    ],
+    "ScopeSession": [
+      "activity-action",
+      "after-bind-key",
+      "after-capture-pane",
+      "after-copy-mode",
+      "after-display-message",
+      "after-display-panes",
+      "after-kill-pane",
+      "after-list-buffers",
+      "after-list-clients",
+      "after-list-keys",
+      "after-list-panes",
+      "after-list-sessions",
+      "after-list-windows",
+      "after-load-buffer",
+      "after-lock-server",
+      "after-new-session",
+      "after-new-window",
+      "after-paste-buffer",
+      "after-pipe-pane",
+      "after-queue",
+      "after-refresh-client",
+      "after-rename-session",
+      "after-rename-window",
+      "after-resize-pane",
+      "after-resize-window",
+      "after-save-buffer",
+      "after-select-layout",
+      "after-select-pane",
+      "after-select-window",
+      "after-send-keys",
+      "after-set-buffer",
+      "after-set-environment",
+      "after-set-hook",
+      "after-set-option",
+      "after-show-environment",
+      "after-show-messages",
+      "after-show-options",
+      "after-split-window",
+      "after-swap-window",
+      "after-unbind-key",
+      "alert-activity",
+      "alert-bell",
+      "alert-silence",
+      "assume-paste-time",
+      "base-index",
+      "bell-action",
+      "client-active",
+      "client-attached",
+      "client-closed",
+      "client-created",
+      "client-dark-theme",
+      "client-detached",
+      "client-focus-in",
+      "client-focus-out",
+      "client-light-theme",
+      "client-resized",
+      "client-session-changed",
+      "command-error",
+      "default-command",
+      "default-shell",
+      "default-size",
+      "destroy-unattached",
+      "detach-on-destroy",
+      "display-time",
+      "focus-follows-mouse",
+      "history-limit",
+      "initial-repeat-time",
+      "key-table",
+      "lock-after-time",
+      "lock-command",
+      "marked-pane-changed",
+      "message-command-style",
+      "message-format",
+      "message-line",
+      "message-style",
+      "mouse",
+      "prefix",
+      "prefix2",
+      "prompt-command-cursor-colour",
+      "prompt-command-cursor-style",
+      "prompt-cursor-colour",
+      "prompt-cursor-style",
+      "renumber-windows",
+      "repeat-time",
+      "session-added-to-group",
+      "session-closed",
+      "session-created",
+      "session-removed-from-group",
+      "session-renamed",
+      "session-window-changed",
+      "set-titles",
+      "set-titles-string",
+      "side-status",
+      "side-status-format",
+      "side-status-style",
+      "side-status-width",
+      "silence-action",
+      "status",
+      "status-bg",
+      "status-fg",
+      "status-format",
+      "status-interval",
+      "status-justify",
+      "status-keys",
+      "status-left",
+      "status-left-length",
+      "status-left-style",
+      "status-position",
+      "status-right",
+      "status-right-length",
+      "status-right-style",
+      "status-style",
+      "update-environment",
+      "visual-activity",
+      "visual-bell",
+      "visual-silence",
+      "window-linked",
+      "window-unlinked",
+      "word-separators"
+    ],
+    "ScopeWindow": [
+      "aggressive-resize",
+      "automatic-rename",
+      "automatic-rename-format",
+      "clock-mode-colour",
+      "clock-mode-style",
+      "copy-mode-current-line-number-style",
+      "copy-mode-current-line-style",
+      "copy-mode-current-match-style",
+      "copy-mode-keep-column",
+      "copy-mode-line-number-style",
+      "copy-mode-line-numbers",
+      "copy-mode-mark-style",
+      "copy-mode-match-style",
+      "copy-mode-position-style",
+      "copy-mode-selection-style",
+      "display-panes-active-colour",
+      "display-panes-border-style",
+      "display-panes-colour",
+      "display-panes-format",
+      "display-panes-time",
+      "fill-character",
+      "main-pane-height",
+      "main-pane-width",
+      "menu-border-lines",
+      "menu-border-style",
+      "menu-selected-style",
+      "menu-style",
+      "mode-keys",
+      "mode-style",
+      "monitor-activity",
+      "monitor-bell",
+      "monitor-silence",
+      "other-pane-height",
+      "other-pane-width",
+      "pane-base-index",
+      "pane-border-indicators",
+      "pane-scrollbars",
+      "pane-scrollbars-position",
+      "pane-scrollbars-timeout",
+      "pane-status-current-style",
+      "pane-status-style",
+      "popup-border-lines",
+      "popup-border-style",
+      "popup-style",
+      "session-status-current-style",
+      "session-status-style",
+      "tiled-layout-max-columns",
+      "tree-mode-border-style",
+      "tree-mode-preview-style",
+      "tree-mode-selection-style",
+      "window-closed",
+      "window-created",
+      "window-default-command",
+      "window-layout-changed",
+      "window-pane-changed",
+      "window-pane-current-status-format",
+      "window-pane-status-format",
+      "window-renamed",
+      "window-resized",
+      "window-size",
+      "window-status-activity-style",
+      "window-status-bell-style",
+      "window-status-current-format",
+      "window-status-current-style",
+      "window-status-format",
+      "window-status-last-style",
+      "window-status-separator",
+      "window-status-style",
+      "window-unzoomed",
+      "window-zoomed",
+      "wrap-search",
+      "xterm-keys"
+    ]
+  },
+  "fields": {
+    "PaneOptions": [
+      {
+        "method": "AllowPassthrough",
+        "name": "allow-passthrough",
+        "type": "AllowPassthrough",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "AllowRename",
+        "name": "allow-rename",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "AllowSetTitle",
+        "name": "allow-set-title",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "AlternateScreen",
+        "name": "alternate-screen",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "CopyModePositionFormat",
+        "name": "copy-mode-position-format",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "CursorColour",
+        "name": "cursor-colour",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "CursorStyle",
+        "name": "cursor-style",
+        "type": "CursorStyle",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "PaneBorderFormat",
+        "name": "pane-border-format",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "PaneScrollbarsStyle",
+        "name": "pane-scrollbars-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "RemainOnExit",
+        "name": "remain-on-exit",
+        "type": "RemainOnExit",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "RemainOnExitFormat",
+        "name": "remain-on-exit-format",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "ScrollOnClear",
+        "name": "scroll-on-clear",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "SynchronizePanes",
+        "name": "synchronize-panes",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "WindowActiveStyle",
+        "name": "window-active-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "WindowStyle",
+        "name": "window-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      }
+    ],
+    "ServerOptions": [
+      {
+        "method": "Backspace",
+        "name": "backspace",
+        "type": "Key",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "BufferLimit",
+        "name": "buffer-limit",
+        "type": "int",
+        "min": 1,
+        "max": 2147483647
+      },
+      {
+        "method": "CopyCommand",
+        "name": "copy-command",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "DefaultClientCommand",
+        "name": "default-client-command",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "DefaultTerminal",
+        "name": "default-terminal",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "Editor",
+        "name": "editor",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "EscapeTime",
+        "name": "escape-time",
+        "type": "int",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "method": "ExitEmpty",
+        "name": "exit-empty",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "ExitUnattached",
+        "name": "exit-unattached",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "ExtendedKeys",
+        "name": "extended-keys",
+        "type": "ExtendedKeys",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "ExtendedKeysFormat",
+        "name": "extended-keys-format",
+        "type": "ExtendedKeysFormat",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "FocusEvents",
+        "name": "focus-events",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "HistoryFile",
+        "name": "history-file",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "InputBufferSize",
+        "name": "input-buffer-size",
+        "type": "int",
+        "min": 1048576,
+        "max": 4294967295
+      },
+      {
+        "method": "MessageLimit",
+        "name": "message-limit",
+        "type": "int",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "method": "PrefixTimeout",
+        "name": "prefix-timeout",
+        "type": "int",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "method": "PromptHistoryLimit",
+        "name": "prompt-history-limit",
+        "type": "int",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "method": "Clipboard",
+        "name": "set-clipboard",
+        "type": "Clipboard",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "VariationSelectorAlwaysWide",
+        "name": "variation-selector-always-wide",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      }
+    ],
+    "SessionOptions": [
+      {
+        "method": "ActivityAction",
+        "name": "activity-action",
+        "type": "BellAction",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "AssumePasteTime",
+        "name": "assume-paste-time",
+        "type": "int",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "method": "BaseIndex",
+        "name": "base-index",
+        "type": "int",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "method": "BellAction",
+        "name": "bell-action",
+        "type": "BellAction",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "DefaultCommand",
+        "name": "default-command",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "DefaultShell",
+        "name": "default-shell",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "DefaultSize",
+        "name": "default-size",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "DestroyUnattached",
+        "name": "destroy-unattached",
+        "type": "DestroyUnattached",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "DetachOnDestroy",
+        "name": "detach-on-destroy",
+        "type": "DetachOnDestroy",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "DisplayTime",
+        "name": "display-time",
+        "type": "int",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "method": "HistoryLimit",
+        "name": "history-limit",
+        "type": "int",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "method": "InitialRepeatTime",
+        "name": "initial-repeat-time",
+        "type": "int",
+        "min": 0,
+        "max": 2000000
+      },
+      {
+        "method": "KeyTable",
+        "name": "key-table",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "LockAfterTime",
+        "name": "lock-after-time",
+        "type": "int",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "method": "LockCommand",
+        "name": "lock-command",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "MessageCommandStyle",
+        "name": "message-command-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "MessageLine",
+        "name": "message-line",
+        "type": "MessageLine",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "MessageStyle",
+        "name": "message-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "Mouse",
+        "name": "mouse",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "Prefix",
+        "name": "prefix",
+        "type": "Key",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "Prefix2",
+        "name": "prefix2",
+        "type": "Key",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "PromptCursorColour",
+        "name": "prompt-cursor-colour",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "PromptCursorStyle",
+        "name": "prompt-cursor-style",
+        "type": "CursorStyle",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "RenumberWindows",
+        "name": "renumber-windows",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "RepeatTime",
+        "name": "repeat-time",
+        "type": "int",
+        "min": 0,
+        "max": 2000000
+      },
+      {
+        "method": "Titles",
+        "name": "set-titles",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "TitlesString",
+        "name": "set-titles-string",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "SilenceAction",
+        "name": "silence-action",
+        "type": "BellAction",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "Status",
+        "name": "status",
+        "type": "Status",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "StatusBg",
+        "name": "status-bg",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "StatusFg",
+        "name": "status-fg",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "StatusInterval",
+        "name": "status-interval",
+        "type": "int",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "method": "StatusJustify",
+        "name": "status-justify",
+        "type": "StatusJustify",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "StatusKeys",
+        "name": "status-keys",
+        "type": "StatusKeys",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "StatusLeft",
+        "name": "status-left",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "StatusLeftLength",
+        "name": "status-left-length",
+        "type": "int",
+        "min": 0,
+        "max": 32767
+      },
+      {
+        "method": "StatusLeftStyle",
+        "name": "status-left-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "StatusPosition",
+        "name": "status-position",
+        "type": "StatusPosition",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "StatusRight",
+        "name": "status-right",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "StatusRightLength",
+        "name": "status-right-length",
+        "type": "int",
+        "min": 0,
+        "max": 32767
+      },
+      {
+        "method": "StatusRightStyle",
+        "name": "status-right-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "StatusStyle",
+        "name": "status-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "VisualActivity",
+        "name": "visual-activity",
+        "type": "VisualBell",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "VisualBell",
+        "name": "visual-bell",
+        "type": "VisualBell",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "VisualSilence",
+        "name": "visual-silence",
+        "type": "VisualBell",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "WordSeparators",
+        "name": "word-separators",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      }
+    ],
+    "WindowOptions": [
+      {
+        "method": "AggressiveResize",
+        "name": "aggressive-resize",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "AllowPassthrough",
+        "name": "allow-passthrough",
+        "type": "AllowPassthrough",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "AllowRename",
+        "name": "allow-rename",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "AllowSetTitle",
+        "name": "allow-set-title",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "AlternateScreen",
+        "name": "alternate-screen",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "AutomaticRename",
+        "name": "automatic-rename",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "AutomaticRenameFormat",
+        "name": "automatic-rename-format",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "ClockModeColour",
+        "name": "clock-mode-colour",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "ClockModeStyle",
+        "name": "clock-mode-style",
+        "type": "ClockModeStyle",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "CopyModeCurrentMatchStyle",
+        "name": "copy-mode-current-match-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "CopyModeMarkStyle",
+        "name": "copy-mode-mark-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "CopyModeMatchStyle",
+        "name": "copy-mode-match-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "CopyModePositionFormat",
+        "name": "copy-mode-position-format",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "CopyModePositionStyle",
+        "name": "copy-mode-position-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "CopyModeSelectionStyle",
+        "name": "copy-mode-selection-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "CursorColour",
+        "name": "cursor-colour",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "CursorStyle",
+        "name": "cursor-style",
+        "type": "CursorStyle",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "FillCharacter",
+        "name": "fill-character",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "MainPaneHeight",
+        "name": "main-pane-height",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "MainPaneWidth",
+        "name": "main-pane-width",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "MenuBorderLines",
+        "name": "menu-border-lines",
+        "type": "MenuBorderLines",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "MenuBorderStyle",
+        "name": "menu-border-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "MenuSelectedStyle",
+        "name": "menu-selected-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "MenuStyle",
+        "name": "menu-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "ModeKeys",
+        "name": "mode-keys",
+        "type": "ModeKeys",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "ModeStyle",
+        "name": "mode-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "MonitorActivity",
+        "name": "monitor-activity",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "MonitorBell",
+        "name": "monitor-bell",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "MonitorSilence",
+        "name": "monitor-silence",
+        "type": "int",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "method": "OtherPaneHeight",
+        "name": "other-pane-height",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "OtherPaneWidth",
+        "name": "other-pane-width",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "PaneActiveBorderStyle",
+        "name": "pane-active-border-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "PaneBaseIndex",
+        "name": "pane-base-index",
+        "type": "int",
+        "min": 0,
+        "max": 65535
+      },
+      {
+        "method": "PaneBorderFormat",
+        "name": "pane-border-format",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "PaneBorderIndicators",
+        "name": "pane-border-indicators",
+        "type": "PaneBorderIndicators",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "PaneBorderLines",
+        "name": "pane-border-lines",
+        "type": "PaneBorderLineStyle",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "PaneBorderStatus",
+        "name": "pane-border-status",
+        "type": "PaneStatus",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "PaneBorderStyle",
+        "name": "pane-border-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "PaneScrollbars",
+        "name": "pane-scrollbars",
+        "type": "PaneScrollbars",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "PaneScrollbarsPosition",
+        "name": "pane-scrollbars-position",
+        "type": "PaneScrollbarsPosition",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "PaneScrollbarsStyle",
+        "name": "pane-scrollbars-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "PaneStatusCurrentStyle",
+        "name": "pane-status-current-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "PaneStatusStyle",
+        "name": "pane-status-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "RemainOnExit",
+        "name": "remain-on-exit",
+        "type": "RemainOnExit",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "RemainOnExitFormat",
+        "name": "remain-on-exit-format",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "ScrollOnClear",
+        "name": "scroll-on-clear",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "SessionStatusCurrentStyle",
+        "name": "session-status-current-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "SessionStatusStyle",
+        "name": "session-status-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "SynchronizePanes",
+        "name": "synchronize-panes",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "TiledLayoutMaxColumns",
+        "name": "tiled-layout-max-columns",
+        "type": "int",
+        "min": 0,
+        "max": 65535
+      },
+      {
+        "method": "WindowActiveStyle",
+        "name": "window-active-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "WindowSize",
+        "name": "window-size",
+        "type": "WindowSize",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "WindowStatusActivityStyle",
+        "name": "window-status-activity-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "WindowStatusBellStyle",
+        "name": "window-status-bell-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "WindowStatusCurrentFormat",
+        "name": "window-status-current-format",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "WindowStatusCurrentStyle",
+        "name": "window-status-current-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "WindowStatusFormat",
+        "name": "window-status-format",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "WindowStatusLastStyle",
+        "name": "window-status-last-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "WindowStatusSeparator",
+        "name": "window-status-separator",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "WindowStatusStyle",
+        "name": "window-status-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "WindowStyle",
+        "name": "window-style",
+        "type": "string",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "WrapSearch",
+        "name": "wrap-search",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      },
+      {
+        "method": "XtermKeys",
+        "name": "xterm-keys",
+        "type": "bool",
+        "min": 0,
+        "max": 0
+      }
+    ]
+  },
+  "enums": {
+    "AllowPassthrough": {
+      "AllowPassthroughAll": "all",
+      "AllowPassthroughOff": "off",
+      "AllowPassthroughOn": "on"
+    },
+    "BellAction": {
+      "BellActionAny": "any",
+      "BellActionCurrent": "current",
+      "BellActionNone": "none",
+      "BellActionOther": "other"
+    },
+    "Clipboard": {
+      "ClipboardExternal": "external",
+      "ClipboardOff": "off",
+      "ClipboardOn": "on"
+    },
+    "ClockModeStyle": {
+      "ClockModeStyle12": "12",
+      "ClockModeStyle12WithSeconds": "12-with-seconds",
+      "ClockModeStyle24": "24",
+      "ClockModeStyle24WithSeconds": "24-with-seconds"
+    },
+    "CursorStyle": {
+      "CursorStyleBar": "bar",
+      "CursorStyleBlinkingBar": "blinking-bar",
+      "CursorStyleBlinkingBlock": "blinking-block",
+      "CursorStyleBlinkingUnderline": "blinking-underline",
+      "CursorStyleBlock": "block",
+      "CursorStyleDefault": "default",
+      "CursorStyleUnderline": "underline"
+    },
+    "DestroyUnattached": {
+      "DestroyUnattachedKeepGroup": "keep-group",
+      "DestroyUnattachedKeepLast": "keep-last",
+      "DestroyUnattachedOff": "off",
+      "DestroyUnattachedOn": "on"
+    },
+    "DetachOnDestroy": {
+      "DetachOnDestroyNext": "next",
+      "DetachOnDestroyNoDetached": "no-detached",
+      "DetachOnDestroyOff": "off",
+      "DetachOnDestroyOn": "on",
+      "DetachOnDestroyPrevious": "previous"
+    },
+    "ExtendedKeys": {
+      "ExtendedKeysAlways": "always",
+      "ExtendedKeysOff": "off",
+      "ExtendedKeysOn": "on"
+    },
+    "ExtendedKeysFormat": {
+      "ExtendedKeysFormatCsiU": "csi-u",
+      "ExtendedKeysFormatXterm": "xterm"
+    },
+    "MenuBorderLines": {
+      "MenuBorderLinesDouble": "double",
+      "MenuBorderLinesHeavy": "heavy",
+      "MenuBorderLinesNone": "none",
+      "MenuBorderLinesPadded": "padded",
+      "MenuBorderLinesRounded": "rounded",
+      "MenuBorderLinesSimple": "simple",
+      "MenuBorderLinesSingle": "single"
+    },
+    "MessageLine": {
+      "MessageLine0": "0",
+      "MessageLine1": "1",
+      "MessageLine2": "2",
+      "MessageLine3": "3",
+      "MessageLine4": "4"
+    },
+    "ModeKeys": {
+      "ModeKeysEmacs": "emacs",
+      "ModeKeysVi": "vi"
+    },
+    "PaneBorderIndicators": {
+      "PaneBorderIndicatorsArrows": "arrows",
+      "PaneBorderIndicatorsBoth": "both",
+      "PaneBorderIndicatorsColour": "colour",
+      "PaneBorderIndicatorsOff": "off"
+    },
+    "PaneBorderLineStyle": {
+      "PaneBorderLineStyleDouble": "double",
+      "PaneBorderLineStyleHeavy": "heavy",
+      "PaneBorderLineStyleNumber": "number",
+      "PaneBorderLineStyleSimple": "simple",
+      "PaneBorderLineStyleSingle": "single",
+      "PaneBorderLineStyleSpaces": "spaces"
+    },
+    "PaneScrollbars": {
+      "PaneScrollbarsModal": "modal",
+      "PaneScrollbarsOff": "off",
+      "PaneScrollbarsOn": "on"
+    },
+    "PaneScrollbarsPosition": {
+      "PaneScrollbarsPositionLeft": "left",
+      "PaneScrollbarsPositionRight": "right"
+    },
+    "PaneStatus": {
+      "PaneStatusBottom": "bottom",
+      "PaneStatusOff": "off",
+      "PaneStatusTop": "top"
+    },
+    "RemainOnExit": {
+      "RemainOnExitFailed": "failed",
+      "RemainOnExitOff": "off",
+      "RemainOnExitOn": "on"
+    },
+    "Status": {
+      "Status2": "2",
+      "Status3": "3",
+      "Status4": "4",
+      "Status5": "5",
+      "StatusOff": "off",
+      "StatusOn": "on"
+    },
+    "StatusJustify": {
+      "StatusJustifyAbsoluteCentre": "absolute-centre",
+      "StatusJustifyCentre": "centre",
+      "StatusJustifyLeft": "left",
+      "StatusJustifyRight": "right"
+    },
+    "StatusKeys": {
+      "StatusKeysEmacs": "emacs",
+      "StatusKeysVi": "vi"
+    },
+    "StatusPosition": {
+      "StatusPositionBottom": "bottom",
+      "StatusPositionTop": "top"
+    },
+    "VisualBell": {
+      "VisualBellBoth": "both",
+      "VisualBellOff": "off",
+      "VisualBellOn": "on"
+    },
+    "WindowSize": {
+      "WindowSizeLargest": "largest",
+      "WindowSizeLatest": "latest",
+      "WindowSizeManual": "manual",
+      "WindowSizeSmallest": "smallest"
+    }
+  }
+}

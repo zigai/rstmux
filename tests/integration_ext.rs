@@ -4,6 +4,7 @@
 //! zoom preservation, pane layout manipulation, pane swapping, marks, and process lifecycle.
 
 use std::collections::HashMap;
+use std::{env, fs, path::PathBuf, thread};
 
 use rstmux::create::{
     Direction, NewSessionOptions, NewWindowOptions, Program, RespawnOptions, Size, SplitOptions,
@@ -174,6 +175,278 @@ fn test_split_with_environment_variables() {
     assert_ne!(p1.id(), p2.id());
     let panes = win.panes().unwrap();
     assert_eq!(panes.len(), 2);
+}
+
+#[test]
+fn split_replacement_removes_original_and_invalid_options_preserve_it() {
+    let server = TmuxTestServer::new().unwrap();
+    let session = server.require_session("fixture").unwrap();
+    let window = session.windows().unwrap()[0]
+        .handle(server.server().clone())
+        .unwrap()
+        .window()
+        .unwrap();
+    let original = window.active_pane().unwrap();
+    for options in [
+        SplitOptions {
+            kill_target: true,
+            size: Some(SplitSize::Percent(0)),
+            ..Default::default()
+        },
+        SplitOptions {
+            kill_target: true,
+            border_lines: Some("invalid".into()),
+            ..Default::default()
+        },
+        SplitOptions {
+            kill_target: true,
+            title: Some("bad\0title".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(original.split(options).is_err());
+        assert_eq!(
+            window
+                .panes()
+                .unwrap()
+                .iter()
+                .map(|pane| return &pane.id)
+                .collect::<Vec<_>>(),
+            vec![original.id()]
+        );
+    }
+
+    let replacement = original
+        .split(SplitOptions {
+            kill_target: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_ne!(replacement.id(), original.id());
+    assert_eq!(
+        window
+            .panes()
+            .unwrap()
+            .iter()
+            .map(|pane| return &pane.id)
+            .collect::<Vec<_>>(),
+        vec![replacement.id()]
+    );
+}
+
+#[test]
+fn split_presentation_flags_follow_native_version_support() {
+    let server = TmuxTestServer::new().unwrap();
+    let version = server.version().unwrap();
+    let session = server.require_session("fixture").unwrap();
+    let window = session.windows().unwrap()[0]
+        .handle(server.server().clone())
+        .unwrap()
+        .window()
+        .unwrap();
+    let original = window.active_pane().unwrap();
+    let cases = [
+        (
+            SplitOptions {
+                message: Some("exit #{pane_id}".into()),
+                ..Default::default()
+            },
+            version.at_least(3, 7),
+        ),
+        (
+            SplitOptions {
+                style: Some("fg=red".into()),
+                ..Default::default()
+            },
+            version.at_least(3, 7),
+        ),
+        (
+            SplitOptions {
+                active_border_style: Some("fg=red".into()),
+                ..Default::default()
+            },
+            version.at_least(3, 7),
+        ),
+        (
+            SplitOptions {
+                inactive_border_style: Some("fg=blue".into()),
+                ..Default::default()
+            },
+            version.at_least(3, 7),
+        ),
+        (
+            SplitOptions {
+                title: Some("literal #{pane_id}".into()),
+                ..Default::default()
+            },
+            version.at_least(3, 8),
+        ),
+        (
+            SplitOptions {
+                border_lines: Some("double".into()),
+                ..Default::default()
+            },
+            version.at_least(3, 8),
+        ),
+    ];
+
+    for (mut options, supported) in cases {
+        options.kill_target = true;
+        if supported {
+            // Exercise the non-replacing path independently for each supported flag.
+            options.kill_target = false;
+            let pane = original.split(options).unwrap();
+            pane.kill().unwrap();
+        } else {
+            assert!(original.split(options).is_err());
+            assert_eq!(
+                window
+                    .panes()
+                    .unwrap()
+                    .iter()
+                    .map(|pane| return &pane.id)
+                    .collect::<Vec<_>>(),
+                vec![original.id()]
+            );
+        }
+    }
+}
+
+#[test]
+fn split_replacement_reports_pane_created_before_target_kill_fails() {
+    use rstmux::command::{Command, CommandSequence};
+    use rstmux::error::{Effect, ObjectKind};
+
+    let server = TmuxTestServer::new().unwrap();
+    let session = server.require_session("fixture").unwrap();
+    let window = session.windows().unwrap()[0]
+        .handle(server.server().clone())
+        .unwrap()
+        .window()
+        .unwrap();
+    let original = window.active_pane().unwrap();
+    let hook = Command::with_args("kill-pane", &["-t", original.id().as_str()]).unwrap();
+    session
+        .hooks()
+        .set("after-split-window", &CommandSequence::new(vec![hook]))
+        .unwrap();
+    let error = original
+        .split(SplitOptions {
+            kill_target: true,
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(error.effect(), Effect::Confirmed);
+    let created = error.created_objects();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].kind, ObjectKind::Pane);
+    let panes = window.panes().unwrap();
+    assert_eq!(panes.len(), 1);
+    assert_eq!(panes[0].id.as_str(), created[0].raw_id);
+}
+
+#[test]
+fn supported_split_presentation_values_are_applied_literally() {
+    let server = TmuxTestServer::new().unwrap();
+    let version = server.version().unwrap();
+    if !version.at_least(3, 7) {
+        return;
+    }
+    let session = server.require_session("fixture").unwrap();
+    let window = session.windows().unwrap()[0]
+        .handle(server.server().clone())
+        .unwrap()
+        .window()
+        .unwrap();
+    let original = window.active_pane().unwrap();
+    let pane = original
+        .split(SplitOptions {
+            program: Some(Program::exec("/bin/cat")),
+            message: Some("literal #{pane_id}".into()),
+            style: Some("fg=red".into()),
+            active_border_style: Some("fg=green".into()),
+            inactive_border_style: Some("fg=blue".into()),
+            title: version
+                .at_least(3, 8)
+                .then(|| return "literal #{pane_id}".into()),
+            border_lines: version.at_least(3, 8).then(|| return "double".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let options = pane.options();
+    assert_eq!(
+        options.get("window-style").unwrap().local.as_deref(),
+        Some("fg=red")
+    );
+    assert_eq!(
+        options
+            .get("pane-active-border-style")
+            .unwrap()
+            .local
+            .as_deref(),
+        Some("fg=green")
+    );
+    assert_eq!(
+        options.get("pane-border-style").unwrap().local.as_deref(),
+        Some("fg=blue")
+    );
+    assert_eq!(
+        pane.format("#{E:remain-on-exit-format}").unwrap(),
+        b"literal #{pane_id}"
+    );
+
+    if version.at_least(3, 8) {
+        assert_eq!(pane.format("#{pane_title}").unwrap(), b"literal #{pane_id}");
+        assert_eq!(
+            options.get("pane-border-lines").unwrap().local.as_deref(),
+            Some("double")
+        );
+    }
+}
+
+#[test]
+fn pipe_preserves_shell_format_and_time_syntax() {
+    use std::time::{Duration, Instant};
+
+    let server = TmuxTestServer::new().unwrap();
+    let session = server.require_session("fixture").unwrap();
+    let window = session.windows().unwrap()[0]
+        .handle(server.server().clone())
+        .unwrap()
+        .window()
+        .unwrap();
+    let pane = window.active_pane().unwrap();
+    let cache = PathBuf::from(env::var_os("HOME").unwrap()).join(".cache/rstmux-tests");
+    fs::create_dir_all(&cache).unwrap();
+    let dir = tempfile::tempdir_in(cache).unwrap();
+    let tmp = dir.path().join("writing");
+    let output = dir.path().join("result");
+    let script = format!(
+        "x=/a/b; printf '%s' \"${{x##*/}} #{{pane_id}} %H %%\" > '{}'; mv '{}' '{}'; cat >/dev/null",
+        tmp.display(),
+        tmp.display(),
+        output.display()
+    );
+    pane.pipe(
+        &script,
+        PipeOptions {
+            output: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    pane.submit("printf trigger").unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !output.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "pipe command did not produce output"
+        );
+        thread::yield_now();
+    }
+    assert_eq!(fs::read(output).unwrap(), b"b #{pane_id} %H %%");
+    pane.stop_pipe().unwrap();
 }
 
 /// Tests window renaming with edge case names: spaces, quotes, and format-like syntax.
@@ -674,7 +947,7 @@ fn test_new_session_with_session_env() {
         .set("MY_CUSTOM_SESSION_VAR", "custom_val_42")
         .unwrap();
     let val = sess.environment().get("MY_CUSTOM_SESSION_VAR").unwrap();
-    assert_eq!(val.as_deref(), Some("custom_val_42"));
+    assert_eq!(val.value.as_deref(), Some("custom_val_42"));
 }
 
 /// Tests window respawn with kill flag.

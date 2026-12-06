@@ -3,20 +3,54 @@
 use crate::config::StartPolicy;
 use crate::config::{Config, LogLevel, Socket, Utf8Mode};
 use crate::error::{Error, Result};
-use crate::wire::{
-    escape_argv, parse_words, quote_command_text, split_sequence, valid_command_name, valid_string,
-};
-use std::iter::Peekable;
-use std::path::PathBuf;
+use crate::wire::argv::{CommandTextSink, append_quoted_command_text};
+use crate::wire::{escape_argv, parse_words, split_sequence, valid_command_name, valid_string};
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::slice::Iter as SliceIter;
-use std::str::{Chars, from_utf8};
+use std::str::from_utf8;
 use std::vec::IntoIter as VecIntoIter;
+
+/// A literal semantic-text or native-path argument to a tmux command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandArg {
+    /// UTF-8 command text.
+    Text(String),
+    /// A filesystem path retaining its native bytes.
+    Path(PathBuf),
+}
+
+impl CommandArg {
+    /// Returns semantic text, or `None` for a path argument.
+    #[must_use]
+    pub fn as_text(&self) -> Option<&str> {
+        return match self {
+            Self::Text(text) => Some(text),
+            Self::Path(_) => None,
+        };
+    }
+
+    /// Returns this argument without converting native path bytes.
+    #[must_use]
+    pub fn as_os_str(&self) -> &OsStr {
+        return match self {
+            Self::Text(text) => OsStr::new(text),
+            Self::Path(path) => path.as_os_str(),
+        };
+    }
+
+    fn is_valid(&self) -> bool {
+        return !self.as_os_str().as_bytes().contains(&0);
+    }
+}
 
 /// A fluent builder for constructing a [`Command`].
 #[derive(Debug, Clone)]
 pub struct CommandBuilder {
     name: String,
-    args: Vec<String>,
+    args: Vec<CommandArg>,
 }
 
 impl CommandBuilder {
@@ -32,7 +66,7 @@ impl CommandBuilder {
     /// Appends a single argument to the builder.
     #[must_use]
     pub fn arg(mut self, arg: impl Into<String>) -> Self {
-        self.args.push(arg.into());
+        self.args.push(CommandArg::Text(arg.into()));
         return self;
     }
 
@@ -43,7 +77,17 @@ impl CommandBuilder {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.args.extend(args.into_iter().map(Into::into));
+        self.args.extend(
+            args.into_iter()
+                .map(|arg| return CommandArg::Text(arg.into())),
+        );
+        return self;
+    }
+
+    /// Appends a native path, validated when [`Self::build`] is called.
+    #[must_use]
+    pub fn arg_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.args.push(CommandArg::Path(path.into()));
         return self;
     }
 
@@ -60,7 +104,7 @@ impl CommandBuilder {
             });
         }
         for a in &self.args {
-            if !valid_string(a) {
+            if !a.is_valid() {
                 return Err(Error::InvalidArgument(
                     "command argument contains NUL byte".to_string(),
                 ));
@@ -73,13 +117,13 @@ impl CommandBuilder {
     }
 }
 
-/// An immutable, validated tmux command with literal string arguments.
+/// An immutable, validated tmux command with literal text and native path arguments.
 ///
 /// Arguments are safely escaped and not evaluated by a shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
     name: String,
-    args: Vec<String>,
+    args: Vec<CommandArg>,
 }
 
 impl Command {
@@ -134,7 +178,33 @@ impl Command {
                 "command argument contains NUL byte".to_string(),
             ));
         }
-        self.args.push(s.to_string());
+        self.args.push(CommandArg::Text(s.to_string()));
+        return Ok(self);
+    }
+
+    /// Appends a native path argument without Unicode conversion.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArgument`] if the path contains NUL.
+    pub fn arg_path(&mut self, path: impl AsRef<Path>) -> Result<&mut Self> {
+        let path = path.as_ref();
+        if path.as_os_str().as_bytes().contains(&0) {
+            return Err(Error::InvalidArgument(
+                "command path argument contains NUL byte".to_string(),
+            ));
+        }
+        self.args.push(CommandArg::Path(path.to_path_buf()));
+        return Ok(self);
+    }
+
+    pub(crate) fn arg_value(&mut self, arg: CommandArg) -> Result<&mut Self> {
+        if !arg.is_valid() {
+            return Err(Error::InvalidArgument(
+                "command argument contains NUL byte".to_string(),
+            ));
+        }
+        self.args.push(arg);
         return Ok(self);
     }
 
@@ -146,7 +216,7 @@ impl Command {
                     "command argument contains NUL byte".to_string(),
                 ));
             }
-            self.args.push(s.to_string());
+            self.args.push(CommandArg::Text(s.to_string()));
         }
         return Ok(());
     }
@@ -159,14 +229,14 @@ impl Command {
 
     /// Returns the slice of command arguments.
     #[must_use]
-    pub fn args(&self) -> &[String] {
+    pub fn args(&self) -> &[CommandArg] {
         return &self.args;
     }
 
     /// Returns true if this command has a valid name and arguments.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        return valid_command_name(&self.name) && self.args.iter().all(|a| return valid_string(a));
+        return valid_command_name(&self.name) && self.args.iter().all(CommandArg::is_valid);
     }
 
     /// Returns true if this command has a valid name and arguments.
@@ -177,12 +247,12 @@ impl Command {
 
     /// Formats the command into argv tokens with escaped trailing semicolons.
     #[must_use]
-    pub fn wire_args(&self) -> Vec<String> {
+    pub fn wire_args(&self) -> Vec<OsString> {
         let mut out = Vec::with_capacity(self.args.len().saturating_add(1));
-        out.push(self.name.clone());
+        out.push(OsString::from(&self.name));
 
         for a in &self.args {
-            out.push(escape_argv(a));
+            out.push(escape_argv(a.as_os_str()));
         }
         return out;
     }
@@ -193,21 +263,27 @@ impl Command {
     ///
     /// Returns an error if an argument cannot be represented safely in tmux command text.
     pub fn to_control_line(&self) -> Result<String> {
-        let mut tokens = Vec::with_capacity(self.args.len().saturating_add(1));
-        tokens.push(self.name.clone());
+        let mut out = String::new();
+        self.append_control_line(&mut out)?;
+        return Ok(out);
+    }
 
-        for a in &self.args {
-            if !a.is_empty()
-                && a.bytes()
-                    .all(|b| return b.is_ascii_alphanumeric() || b"-_./:@=+".contains(&b))
-            {
-                tokens.push(a.clone());
+    pub(crate) fn append_control_line(&self, out: &mut impl CommandTextSink) -> Result<()> {
+        out.append(&self.name)?;
+        for arg in &self.args {
+            out.append(" ")?;
+            if let Some(text) = arg.as_os_str().to_str().filter(|text| {
+                return !text.is_empty()
+                    && text.bytes().all(|byte| {
+                        return byte.is_ascii_alphanumeric() || b"-_./:@=+".contains(&byte);
+                    });
+            }) {
+                out.append(text)?;
             } else {
-                tokens.push(quote_command_text(a)?);
+                append_quoted_command_text(out, arg.as_os_str())?;
             }
         }
-
-        return Ok(tokens.join(" "));
+        return Ok(());
     }
 }
 
@@ -249,11 +325,11 @@ impl CommandSequence {
     /// tmux's argv parser treats a trailing `;` as a command separator and a trailing
     /// `\;` as a literal semicolon, so each argument is escaped by [`Command::wire_args`].
     #[must_use]
-    pub fn to_wire_args(&self) -> Vec<String> {
+    pub fn to_wire_args(&self) -> Vec<OsString> {
         let mut out = Vec::new();
         for (idx, cmd) in self.commands.iter().enumerate() {
             if idx > 0 {
-                out.push(";".to_string());
+                out.push(OsString::from(";"));
             }
             out.extend(cmd.wire_args());
         }
@@ -261,12 +337,19 @@ impl CommandSequence {
     }
 
     pub(crate) fn to_command_text(&self) -> Result<String> {
-        let commands = self
-            .commands
-            .iter()
-            .map(Command::to_control_line)
-            .collect::<Result<Vec<_>>>()?;
-        return Ok(commands.join(" ; "));
+        let mut out = String::new();
+        self.append_command_text(&mut out)?;
+        return Ok(out);
+    }
+
+    pub(crate) fn append_command_text(&self, out: &mut impl CommandTextSink) -> Result<()> {
+        for (index, command) in self.commands.iter().enumerate() {
+            if index != 0 {
+                out.append(" ; ")?;
+            }
+            command.append_control_line(out)?;
+        }
+        return Ok(());
     }
 }
 
@@ -314,60 +397,65 @@ pub struct CommandResult {
 }
 
 impl CommandResult {
-    // tmux has no distinct exit code for an absent daemon. Classify only its
-    // specific connection diagnostics; preserve all other command failures.
+    // tmux has no distinct exit code for an absent daemon.
     pub(crate) fn server_absent(&self) -> bool {
         if self.exit_code == Some(0) {
             return false;
         }
-        let stderr = String::from_utf8_lossy(&self.stderr);
-        let message = stderr.trim();
+        let message = self.stderr.trim_ascii();
+        return message.starts_with(b"no server running on ")
+            || (message.starts_with(b"error connecting to ")
+                && !Self::connection_permission_denied(message));
+    }
 
-        // Permission failures mean a daemon may exist but is not reachable by this user.
-        if message.contains("Permission denied") || message.contains("Operation not permitted") {
-            return false;
-        }
-        return message.starts_with("no server running on ")
-            || message.starts_with("error connecting to ");
+    fn connection_permission_denied(message: &[u8]) -> bool {
+        return message.starts_with(b"error connecting to ")
+            && (message.ends_with(b"(Permission denied)")
+                || message.ends_with(b"(Operation not permitted)"));
     }
 
     pub(crate) fn check_success(&self, command: &str) -> Result<()> {
         if self.exit_code == Some(0) {
             return Ok(());
         }
-        if self.server_absent() {
-            return Err(Error::NoServer);
-        }
-        let stderr = String::from_utf8_lossy(&self.stderr);
-        let message = stderr.trim();
-        const NOT_FOUND: [&str; 7] = [
-            "can't find pane:",
-            "can't find window:",
-            "can't find session:",
-            "can't find client:",
-            "no such session:",
-            "no such buffer:",
-            "no buffer ",
-        ];
-        if let Some(target) = NOT_FOUND
-            .iter()
-            .find_map(|prefix| return message.strip_prefix(prefix))
+        let message = self.stderr.trim_ascii();
+        let text = |value: &[u8]| return String::from_utf8_lossy(value.trim_ascii()).into_owned();
+        let source = if Self::connection_permission_denied(message) {
+            Error::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "tmux connection permission denied",
+            ))
+        } else if self.server_absent() {
+            Error::NoServer
+        } else if let Some(target) = [
+            b"can't find pane:".as_slice(),
+            b"can't find window:",
+            b"can't find session:",
+            b"can't find client:",
+            b"no such session:",
+            b"no such buffer:",
+            b"no buffer ",
+        ]
+        .iter()
+        .find_map(|prefix| return message.strip_prefix(*prefix))
         {
-            return Err(Error::NotFound(target.trim().to_string()));
-        }
-        if let Some(target) = message.strip_prefix("duplicate session: ") {
-            return Err(Error::AlreadyExists(target.trim().to_string()));
-        }
-        if let Some(target) = message.strip_prefix("multiple sessions: ") {
-            return Err(Error::AmbiguousTarget(target.trim().to_string()));
-        }
-        if let Some(target) = message.strip_prefix("ambiguous ") {
-            return Err(Error::AmbiguousTarget(target.trim().to_string()));
-        }
-        return Err(Error::CommandFailed {
+            Error::NotFound(text(target))
+        } else if let Some(target) = message.strip_prefix(b"duplicate session: ") {
+            Error::AlreadyExists(text(target))
+        } else if let Some(target) = message.strip_prefix(b"multiple sessions: ") {
+            Error::AmbiguousTarget(text(target))
+        } else if let Some(target) = message.strip_prefix(b"ambiguous ") {
+            Error::AmbiguousTarget(text(target))
+        } else if message == b"client is read-only" {
+            Error::TransportUnsupported("client is read-only".to_string())
+        } else {
+            Error::CommandFailed
+        };
+
+        return Err(Error::Command {
             command: command.to_string(),
-            exit_code: self.exit_code,
-            stderr: stderr.into_owned(),
+            result: Box::new(self.clone()),
+            source: Box::new(source),
         });
     }
 
@@ -521,7 +609,7 @@ pub fn parse_sequence(text: &str) -> Result<CommandSequence> {
 /// # Errors
 ///
 /// Returns an error if root flags, command syntax, or shell command arguments are invalid.
-pub fn parse_command_line(args: &[String]) -> Result<ParsedCommandLine> {
+pub fn parse_command_line(args: &[OsString]) -> Result<ParsedCommandLine> {
     let mut config = Config::default();
     let mut action = RootActionKind::Default;
     let mut shell_command = None;
@@ -534,68 +622,68 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommandLine> {
 
     while i < args.len() {
         let arg = match args.get(i) {
-            Some(s) => s.as_str(),
+            Some(s) => s.as_bytes(),
             None => break,
         };
 
-        if arg == "--" {
+        if arg == b"--" {
             cmd_start_idx = i.saturating_add(1);
             break;
         }
 
-        if !arg.starts_with('-') || arg == "-" {
+        let Some(flags) = arg
+            .strip_prefix(b"-")
+            .filter(|flags| return !flags.is_empty())
+        else {
             cmd_start_idx = i;
             break;
-        }
+        };
 
-        let flag_body = arg.strip_prefix('-').ok_or_else(|| {
-            return Error::InvalidArgument("invalid root flag".to_string());
-        })?;
-        let mut chars = flag_body.chars().peekable();
-
-        while let Some(c) = chars.next() {
+        let mut flags = flags.iter();
+        while let Some(&c) = flags.next() {
             match c {
-                '2' => config.colors_256 = true,
-                'l' => config.login_shell = true,
-                'u' => config.utf8 = Utf8Mode::Force,
-                'N' => start_policy = StartPolicy::ExistingOnly,
-                'v' => verbose_count = verbose_count.saturating_add(1),
-                'D' => action = RootActionKind::Foreground,
-                'h' => action = RootActionKind::Help,
-                'V' => action = RootActionKind::Version,
-                'C' => {
+                b'2' => config.colors_256 = true,
+                b'l' => config.login_shell = true,
+                b'u' => config.utf8 = Utf8Mode::Force,
+                b'N' => start_policy = StartPolicy::ExistingOnly,
+                b'v' => verbose_count = verbose_count.saturating_add(1),
+                b'D' => action = RootActionKind::Foreground,
+                b'h' => action = RootActionKind::Help,
+                b'V' => action = RootActionKind::Version,
+                b'C' => {
                     control_count = control_count.saturating_add(1);
                     action = RootActionKind::Control;
                 }
-                'L' => {
-                    let val = get_flag_value(&mut chars, args, &mut i)?;
-                    config.socket = Some(Socket::Name(val));
+                b'L' => {
+                    let val = get_flag_value(flags.as_slice(), args, &mut i)?;
+                    config.socket = Some(Socket::Name(flag_text(val)?.to_string()));
                     break;
                 }
-                'S' => {
-                    let val = get_flag_value(&mut chars, args, &mut i)?;
+                b'S' => {
+                    let val = get_flag_value(flags.as_slice(), args, &mut i)?;
                     config.socket = Some(Socket::Path(PathBuf::from(val)));
                     break;
                 }
-                'f' => {
-                    let val = get_flag_value(&mut chars, args, &mut i)?;
+                b'f' => {
+                    let val = get_flag_value(flags.as_slice(), args, &mut i)?;
                     config.config_file = Some(PathBuf::from(val));
                     break;
                 }
-                'c' => {
-                    let val = get_flag_value(&mut chars, args, &mut i)?;
-                    shell_command = Some(val);
+                b'c' => {
+                    let val = get_flag_value(flags.as_slice(), args, &mut i)?;
+                    shell_command = Some(flag_text(val)?.to_string());
                     action = RootActionKind::Shell;
                     break;
                 }
-                'T' => {
-                    let val = get_flag_value(&mut chars, args, &mut i)?;
-                    config.terminal_features = val.split(',').map(String::from).collect();
+                b'T' => {
+                    let val = get_flag_value(flags.as_slice(), args, &mut i)?;
+                    config.terminal_features =
+                        flag_text(val)?.split(',').map(String::from).collect();
                     break;
                 }
                 other => {
                     return Err(Error::InvalidArgument(format!(
-                        "unknown root flag: -{other}"
+                        "unknown root flag byte: {other:#04x}"
                     )));
                 }
             }
@@ -653,33 +741,45 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommandLine> {
     });
 }
 
-fn get_flag_value(
-    chars: &mut Peekable<Chars<'_>>,
-    args: &[String],
+fn get_flag_value<'args>(
+    remainder: &'args [u8],
+    args: &'args [OsString],
     idx: &mut usize,
-) -> Result<String> {
-    let remainder: String = chars.collect();
+) -> Result<&'args OsStr> {
     if !remainder.is_empty() {
-        return Ok(remainder);
+        return Ok(OsStr::from_bytes(remainder));
     }
 
     *idx = idx.saturating_add(1);
     match args.get(*idx) {
-        Some(val) if !val.is_empty() => return Ok(val.clone()),
+        Some(val) if !val.is_empty() => return Ok(val),
         Some(_) => return Err(Error::InvalidArgument("empty flag argument".to_string())),
         None => return Err(Error::InvalidArgument("missing flag argument".to_string())),
     }
 }
 
+fn flag_text(value: &OsStr) -> Result<&str> {
+    return value.to_str().ok_or_else(|| {
+        return Error::InvalidArgument(
+            "semantic root flag argument is not valid UTF-8".to_string(),
+        );
+    });
+}
+
 // Mirrors tmux's cmd_parse_from_arguments: an argument ending in an unescaped `;`
 // ends the current command, and a trailing `\;` is a literal semicolon.
-fn parse_command_tokens(tokens: &[String]) -> Result<CommandSequence> {
+fn parse_command_tokens(tokens: &[OsString]) -> Result<CommandSequence> {
     let mut cmds = Vec::new();
     let mut current_words: Vec<String> = Vec::new();
 
     for token in tokens {
+        let token = token.to_str().ok_or_else(|| {
+            return Error::InvalidArgument(
+                "semantic command argument is not valid UTF-8".to_string(),
+            );
+        })?;
         let (word, ends_command) = token.strip_suffix(';').map_or_else(
-            || return (token.clone(), false),
+            || return (token.to_string(), false),
             |prefix| {
                 return prefix.strip_suffix('\\').map_or_else(
                     || return (prefix.to_string(), true),
@@ -714,13 +814,21 @@ fn command_from_words(words: &[String]) -> Result<Command> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+
     use super::*;
 
     #[test]
     fn test_command_new_valid() {
         let cmd = Command::with_args("new-session", &["-d", "-s", "my-session"]).unwrap();
         assert_eq!(cmd.name(), "new-session");
-        assert_eq!(cmd.args(), &["-d", "-s", "my-session"]);
+        assert_eq!(
+            cmd.args()
+                .iter()
+                .map(CommandArg::as_text)
+                .collect::<Vec<_>>(),
+            [Some("-d"), Some("-s"), Some("my-session")]
+        );
         assert!(cmd.is_valid());
 
         let no_arg_cmd = Command::new("detach-client").unwrap();
@@ -732,12 +840,26 @@ mod tests {
             .arg("hello")
             .build()
             .unwrap();
-        assert_eq!(built.args(), &["-p", "hello"]);
+        assert_eq!(
+            built
+                .args()
+                .iter()
+                .map(CommandArg::as_text)
+                .collect::<Vec<_>>(),
+            [Some("-p"), Some("hello")]
+        );
         assert!(built.is_valid());
 
         let mut mut_cmd = Command::new("display-message").unwrap();
         mut_cmd.arg("-p").unwrap().arg("hello").unwrap();
-        assert_eq!(mut_cmd.args(), &["-p", "hello"]);
+        assert_eq!(
+            mut_cmd
+                .args()
+                .iter()
+                .map(CommandArg::as_text)
+                .collect::<Vec<_>>(),
+            [Some("-p"), Some("hello")]
+        );
     }
 
     #[test]
@@ -776,12 +898,81 @@ mod tests {
                 stderr: b"bad byte: \xff".to_vec(),
                 exit_code,
             };
-            assert!(
-                matches!(result.check_success("test"), Err(Error::CommandFailed {
-                command, exit_code: actual, stderr,
-            }) if command == "test" && actual == exit_code && stderr == "bad byte: \u{fffd}")
-            );
+            let error = result.check_success("test").unwrap_err();
+            assert!(matches!(error.root_cause(), Error::CommandFailed));
+            assert_eq!(error.command_result(), Some(&result));
+            assert_eq!(error.stderr(), Some(b"bad byte: \xff".as_slice()));
         }
+    }
+
+    #[test]
+    fn checked_result_classifies_diagnostics_without_losing_bytes() {
+        type DiagnosticCase<'diagnostic> = (&'diagnostic [u8], fn(&Error) -> bool);
+        let cases: &[DiagnosticCase<'_>] = &[
+            (b"no server running on /socket\n", |error| {
+                return matches!(error, Error::NoServer);
+            }),
+            (b"can't find session: Permission denied\xff\n", |error| {
+                return matches!(error, Error::NotFound(_));
+            }),
+            (
+                b"error connecting to /socket (Permission denied)\n",
+                |error| matches!(error, Error::Io(source) if source.kind() == ErrorKind::PermissionDenied),
+            ),
+            (b"client is read-only\n", |error| {
+                return matches!(error, Error::TransportUnsupported(_));
+            }),
+        ];
+        for (stderr, is_expected) in cases {
+            let result = CommandResult {
+                stdout: b"partial\xff".to_vec(),
+                stderr: stderr.to_vec(),
+                exit_code: Some(23),
+            };
+            let error = result.check_success("display-message").unwrap_err();
+            assert!(is_expected(error.root_cause()), "{error:?}");
+            assert_eq!(error.command_result(), Some(&result));
+            assert_eq!(error.stderr(), Some(*stderr));
+        }
+    }
+
+    #[test]
+    fn nested_envelopes_preserve_primary_outcome_and_results() {
+        use crate::error::{Effect, Outcome};
+        use crate::input::CaptureResult;
+
+        let command = CommandResult {
+            stdout: b"partial".to_vec(),
+            stderr: b"failure\xff".to_vec(),
+            exit_code: None,
+        };
+        let capture = CaptureResult {
+            output: b"screen".to_vec(),
+            title: "title".to_string(),
+        };
+        let error = Error::Cleanup {
+            primary: Box::new(Error::Capture {
+                result: Box::new(capture.clone()),
+                source: Box::new(Error::Command {
+                    command: "capture-pane".to_string(),
+                    result: Box::new(command.clone()),
+                    source: Box::new(
+                        Error::Timeout.into_operation("capture", Outcome::new(Effect::Unknown)),
+                    ),
+                }),
+            }),
+            cleanup: Box::new(Error::Closed),
+        };
+        assert!(matches!(error.root_cause(), Error::Timeout));
+        assert_eq!(error.effect(), Effect::Unknown);
+        assert_eq!(error.command_result(), Some(&command));
+        assert_eq!(error.capture_result(), Some(&capture));
+        assert_eq!(error.stderr(), Some(b"failure\xff".as_slice()));
+        let translated = error.replace_root_cause(Error::ClientChanged);
+        assert!(matches!(translated.root_cause(), Error::ClientChanged));
+        assert_eq!(translated.effect(), Effect::Unknown);
+        assert_eq!(translated.command_result(), Some(&command));
+        assert_eq!(translated.capture_result(), Some(&capture));
     }
 
     #[test]
@@ -802,15 +993,10 @@ mod tests {
 
     #[test]
     fn test_parse_command_line_flags() {
-        let args = vec![
-            "-2".to_string(),
-            "-u".to_string(),
-            "-L".to_string(),
-            "mysock".to_string(),
-            "-vv".to_string(),
-            "new-session".to_string(),
-            "-d".to_string(),
-        ];
+        let args: Vec<OsString> = ["-2", "-u", "-L", "mysock", "-vv", "new-session", "-d"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
         let parsed = parse_command_line(&args).unwrap();
         assert!(parsed.config.colors_256);
         assert_eq!(parsed.config.utf8, Utf8Mode::Force);
@@ -849,16 +1035,23 @@ mod tests {
 
     #[test]
     fn argv_split_matches_tmux_trailing_semicolon_rules() {
-        let args: Vec<String> = ["new-window;", "display", "-p", r"x\;", ";", "kill-pane"]
-            .iter()
-            .map(ToString::to_string)
+        let args: Vec<OsString> = ["new-window;", "display", "-p", r"x\;", ";", "kill-pane"]
+            .into_iter()
+            .map(OsString::from)
             .collect();
         let parsed = parse_command_line(&args).unwrap();
         let commands = parsed.commands.commands();
         assert_eq!(commands.len(), 3);
         assert_eq!(commands[0].name(), "new-window");
         assert!(commands[0].args().is_empty());
-        assert_eq!(commands[1].args(), ["-p", "x;"]);
+        assert_eq!(
+            commands[1]
+                .args()
+                .iter()
+                .map(CommandArg::as_text)
+                .collect::<Vec<_>>(),
+            [Some("-p"), Some("x;")]
+        );
         assert_eq!(commands[2].name(), "kill-pane");
     }
 
@@ -870,16 +1063,125 @@ mod tests {
         ] {
             let seq = parse_sequence(input).unwrap();
             assert_eq!(seq.len(), 1, "{input}");
-            assert_eq!(seq.commands()[0].args(), want.as_slice());
+            assert_eq!(
+                seq.commands()[0]
+                    .args()
+                    .iter()
+                    .map(CommandArg::as_text)
+                    .collect::<Vec<_>>(),
+                want.into_iter().map(Some).collect::<Vec<_>>()
+            );
         }
     }
 
     #[test]
     fn test_parse_command_line_control() {
-        let args = vec!["-CC".to_string(), "attach".to_string()];
+        let args = vec![OsString::from("-CC"), OsString::from("attach")];
         let parsed = parse_command_line(&args).unwrap();
         assert_eq!(parsed.action, RootActionKind::Control);
         assert!(parsed.control_no_echo);
         assert_eq!(parsed.commands.len(), 1);
+    }
+
+    #[test]
+    fn native_path_arguments_preserve_bytes_and_escape_trailing_semicolons() {
+        let path = Path::new(OsStr::from_bytes(b"/native/\xff\\;"));
+        let mut command = Command::new("load-buffer").unwrap();
+        command.arg_path(path).unwrap();
+        assert_eq!(command.args()[0].as_text(), None);
+        assert_eq!(command.args()[0].as_os_str().as_bytes(), b"/native/\xff\\;");
+        assert_eq!(command.wire_args()[1].as_bytes(), b"/native/\xff\\\\;");
+        assert_eq!(
+            command.to_control_line().unwrap(),
+            r#"load-buffer "/native/\377\134;""#
+        );
+        assert_eq!(
+            Command::builder("load-buffer")
+                .arg_path(path)
+                .build()
+                .unwrap(),
+            command
+        );
+
+        let invalid = Path::new(OsStr::from_bytes(b"/native/\0"));
+        assert!(matches!(
+            command.arg_path(invalid),
+            Err(Error::InvalidArgument(_))
+        ));
+        assert_eq!(command.args().len(), 1);
+        assert!(matches!(
+            Command::builder("load-buffer").arg_path(invalid).build(),
+            Err(Error::InvalidArgument(_))
+        ));
+    }
+
+    #[test]
+    fn command_sequence_appends_and_counts_native_control_text() {
+        let mut first = Command::new("load-buffer").unwrap();
+        first.arg("").unwrap().arg("a b").unwrap();
+        first
+            .arg_path(Path::new(OsStr::from_bytes(b"/native/\xff;")))
+            .unwrap();
+
+        let second = Command::with_args("display-message", &["$HOME", "plain"]).unwrap();
+        let sequence = CommandSequence::new(vec![first, second]);
+
+        let expected = r#"load-buffer "" "a b" "/native/\377;" ; display-message "\044HOME" plain"#;
+        assert_eq!(sequence.to_command_text().unwrap(), expected);
+        let mut destination = String::from("prefix:");
+        sequence.append_command_text(&mut destination).unwrap();
+        assert_eq!(destination, format!("prefix:{expected}"));
+        let mut size = 7usize;
+        sequence.append_command_text(&mut size).unwrap();
+        assert_eq!(size, 7 + expected.len());
+    }
+
+    #[test]
+    fn root_path_flags_preserve_attached_and_separate_native_bytes() {
+        for args in [
+            vec![
+                OsStr::from_bytes(b"-uS/native/\xff;").to_os_string(),
+                OsStr::from_bytes(b"-f/native/\xfe").to_os_string(),
+            ],
+            vec![
+                OsString::from("-uS"),
+                OsStr::from_bytes(b"/native/\xff;").to_os_string(),
+                OsString::from("-f"),
+                OsStr::from_bytes(b"/native/\xfe").to_os_string(),
+            ],
+        ] {
+            let parsed = parse_command_line(&args).unwrap();
+            assert_eq!(parsed.config.utf8, Utf8Mode::Force);
+            assert_eq!(
+                parsed.config.socket,
+                Some(Socket::Path(PathBuf::from(OsStr::from_bytes(
+                    b"/native/\xff;"
+                ))))
+            );
+            assert_eq!(
+                parsed.config.config_file,
+                Some(PathBuf::from(OsStr::from_bytes(b"/native/\xfe")))
+            );
+        }
+    }
+
+    #[test]
+    fn native_parser_rejects_non_utf8_semantics_and_non_ascii_flags() {
+        for args in [
+            vec![OsStr::from_bytes(b"-\xff").to_os_string()],
+            vec![OsStr::from_bytes(b"-L\xff").to_os_string()],
+            vec![OsStr::from_bytes(b"-c\xff").to_os_string()],
+            vec![OsStr::from_bytes(b"-T\xff").to_os_string()],
+            vec![OsStr::from_bytes(b"display-\xff").to_os_string()],
+            vec![
+                OsString::from("display-message"),
+                OsStr::from_bytes(b"\xff").to_os_string(),
+            ],
+        ] {
+            assert!(matches!(
+                parse_command_line(&args),
+                Err(Error::InvalidArgument(_))
+            ));
+        }
     }
 }

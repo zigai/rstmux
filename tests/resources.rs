@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rstmux::create::{NewSessionOptions, NewWindowOptions, Program};
+use rstmux::environment::{EnvironmentValue, GetEnvironmentOptions, ListEnvironmentOptions};
 use rstmux::error::Error;
 use rstmux::options::ArrayUpdate;
 use rstmux::testing::TmuxTestServer;
@@ -19,20 +20,28 @@ fn test_environment_global_set_get_list() {
     // Set and get
     env.set("RSTMUX_GLOBAL_VAR", "initial_val").unwrap();
     assert_eq!(
-        env.get("RSTMUX_GLOBAL_VAR").unwrap(),
+        env.get("RSTMUX_GLOBAL_VAR").unwrap().value,
         Some("initial_val".to_string())
     );
 
     // List
     let list = env.list().unwrap();
     assert_eq!(
-        list.get("RSTMUX_GLOBAL_VAR").cloned(),
-        Some(Some("initial_val".to_string()))
+        list.iter()
+            .find(|entry| return entry.name == "RSTMUX_GLOBAL_VAR")
+            .unwrap()
+            .value
+            .value
+            .as_deref(),
+        Some("initial_val")
     );
 
-    // Remove
-    env.remove("RSTMUX_GLOBAL_VAR").unwrap();
-    assert_eq!(env.get("RSTMUX_GLOBAL_VAR").unwrap(), None);
+    // Unset removes the entry from the table.
+    env.unset("RSTMUX_GLOBAL_VAR").unwrap();
+    assert_eq!(
+        env.get("RSTMUX_GLOBAL_VAR").unwrap(),
+        EnvironmentValue::default()
+    );
 
     return;
 }
@@ -60,15 +69,15 @@ fn test_environment_session_isolation() {
         .unwrap();
 
     assert_eq!(
-        sess1.environment().get("SHARED_ENV_VAR").unwrap(),
+        sess1.environment().get("SHARED_ENV_VAR").unwrap().value,
         Some("sess1_override".to_string())
     );
     assert_eq!(
-        sess2.environment().get("SHARED_ENV_VAR").unwrap(),
+        sess2.environment().get("SHARED_ENV_VAR").unwrap().value,
         Some("sess2_override".to_string())
     );
     assert_eq!(
-        global.get("SHARED_ENV_VAR").unwrap(),
+        global.get("SHARED_ENV_VAR").unwrap().value,
         Some("global_base".to_string())
     );
 
@@ -94,7 +103,7 @@ fn test_environment_special_characters() {
         let name = format!("SPECIAL_VAR_{i}");
         local.set(&name, val).unwrap();
         assert_eq!(
-            local.get(&name).unwrap().as_deref(),
+            local.get(&name).unwrap().value.as_deref(),
             Some(*val),
             "mismatch for value {val:?}"
         );
@@ -114,11 +123,42 @@ fn test_environment_hidden() {
         .set_hidden("SECRET_AUTH_TOKEN", "super_secret_value")
         .unwrap();
 
-    // In tmux, hidden variables can still be retrieved directly or queried
-    let val = local.get("SECRET_AUTH_TOKEN").unwrap();
-    if let Some(v) = val {
-        assert_eq!(v, "super_secret_value");
-    }
+    assert_eq!(
+        local.get("SECRET_AUTH_TOKEN").unwrap(),
+        EnvironmentValue::default()
+    );
+    assert_eq!(
+        local
+            .get_with("SECRET_AUTH_TOKEN", GetEnvironmentOptions { hidden: true })
+            .unwrap(),
+        EnvironmentValue {
+            value: Some("super_secret_value".to_string()),
+            unset: false,
+            hidden: true,
+        }
+    );
+    assert!(
+        !local
+            .list()
+            .unwrap()
+            .iter()
+            .any(|entry| return entry.name == "SECRET_AUTH_TOKEN")
+    );
+    let hidden = local
+        .list_with(ListEnvironmentOptions { hidden: true })
+        .unwrap();
+    assert_eq!(
+        hidden
+            .iter()
+            .find(|entry| return entry.name == "SECRET_AUTH_TOKEN")
+            .unwrap()
+            .value,
+        EnvironmentValue {
+            value: Some("super_secret_value".to_string()),
+            unset: false,
+            hidden: true,
+        }
+    );
 
     return;
 }
@@ -134,19 +174,43 @@ fn test_environment_remove_vs_unset() {
     global.set("CASCADE_VAR", "orig_global").unwrap();
 
     // 1. Initial state: not in session scope
-    assert_eq!(local.get("CASCADE_VAR").unwrap(), None);
+    assert_eq!(
+        local.get("CASCADE_VAR").unwrap(),
+        EnvironmentValue::default()
+    );
 
     // 2. Remove in session (-r): explicitly removes/hides from session children (-CASCADE_VAR)
     local.remove("CASCADE_VAR").unwrap();
     let list_after_remove = local.list().unwrap();
-    // In show-environment, a removed variable appears with - prefix, parsed as None
-    assert!(list_after_remove.contains_key("CASCADE_VAR"));
-    assert_eq!(list_after_remove.get("CASCADE_VAR").cloned(), Some(None));
+    assert_eq!(
+        local.get("CASCADE_VAR").unwrap(),
+        EnvironmentValue {
+            value: None,
+            unset: true,
+            hidden: false
+        }
+    );
+    assert_eq!(
+        list_after_remove
+            .iter()
+            .find(|entry| return entry.name == "CASCADE_VAR")
+            .unwrap()
+            .value,
+        EnvironmentValue {
+            value: None,
+            unset: true,
+            hidden: false
+        }
+    );
 
     // 3. Unset in session (-u): clears the removal directive completely
     local.unset("CASCADE_VAR").unwrap();
     let list_after_unset = local.list().unwrap();
-    assert!(!list_after_unset.contains_key("CASCADE_VAR"));
+    assert!(
+        !list_after_unset
+            .iter()
+            .any(|entry| return entry.name == "CASCADE_VAR")
+    );
 
     return;
 }
@@ -223,13 +287,21 @@ fn test_environment_non_identifier_names_round_trip() {
     ] {
         env.set(name, "() { :; }").unwrap();
         assert_eq!(
-            env.get(name).unwrap().as_deref(),
+            env.get(name).unwrap().value.as_deref(),
             Some("() { :; }"),
             "{name:?}"
         );
 
         env.remove(name).unwrap();
-        assert_eq!(env.get(name).unwrap(), None, "{name:?} after remove");
+        assert_eq!(
+            env.get(name).unwrap(),
+            EnvironmentValue {
+                value: None,
+                unset: true,
+                hidden: false
+            },
+            "{name:?} after remove"
+        );
     }
 }
 
@@ -340,7 +412,7 @@ fn test_concurrent_server_queries() {
                 let windows = sess.windows().unwrap();
                 assert!(!windows.is_empty());
 
-                let titles = sess.options().titles().unwrap();
+                let titles = sess.options().titles().unwrap().effective;
                 let _ = titles;
 
                 let env_map = sess.environment().list().unwrap();

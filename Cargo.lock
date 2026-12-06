@@ -320,6 +320,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "crossbeam-channel",
+ "getrandom",
  "parking_lot",
  "portable-pty",
  "rstmux",

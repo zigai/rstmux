@@ -3,9 +3,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::command::CommandArg;
 use crate::config::StartPolicy;
 use crate::error::{Error, Result};
-use crate::wire::{literal_format, path_to_str, valid_string};
+use crate::wire::{literal_format_path, valid_string};
 
 /// Split orientation for panes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -318,6 +319,10 @@ impl NewWindowOptions {
 }
 
 /// Options for splitting a pane via [`crate::handles::Pane::split`].
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "tmux split flags are independent options"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SplitOptions {
     /// Direction: Horizontal or Vertical.
@@ -338,9 +343,62 @@ pub struct SplitOptions {
     pub before: bool,
     /// Full-window span split (`-f` flag).
     pub full_span: bool,
+    /// Remove the original pane only after the split succeeds.
+    pub kill_target: bool,
+    /// Zoom the new pane (`-Z`).
+    pub zoom: bool,
+    /// Literal pane title (`-T`, tmux 3.8+).
+    pub title: Option<String>,
+    /// Literal exit message (`-m`, tmux 3.7+).
+    pub message: Option<String>,
+    /// Border line character set (`-B`, tmux 3.8+).
+    pub border_lines: Option<String>,
+    /// Pane style (`-s`, tmux 3.7+).
+    pub style: Option<String>,
+    /// Active border style (`-S`, tmux 3.7+).
+    pub active_border_style: Option<String>,
+    /// Inactive border style (`-R`, tmux 3.7+).
+    pub inactive_border_style: Option<String>,
 }
 
 impl SplitOptions {
+    pub(crate) fn validate(&self) -> Result<()> {
+        if matches!(
+            self.size,
+            Some(SplitSize::Cells(0) | SplitSize::Percent(0 | 101..))
+        ) {
+            return Err(Error::InvalidArgument("invalid split size".to_string()));
+        }
+        for value in [
+            &self.title,
+            &self.message,
+            &self.style,
+            &self.active_border_style,
+            &self.inactive_border_style,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !valid_string(value) {
+                return Err(Error::InvalidArgument(
+                    "split text contains NUL".to_string(),
+                ));
+            }
+        }
+
+        if let Some(lines) = self.border_lines.as_deref()
+            && !matches!(
+                lines,
+                "double" | "heavy" | "number" | "simple" | "single" | "spaces"
+            )
+        {
+            return Err(Error::InvalidArgument(
+                "invalid split border lines".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+
     /// Sets the split direction.
     #[must_use]
     pub const fn direction(mut self, dir: Direction) -> Self {
@@ -501,15 +559,9 @@ pub fn build_program_args(
     env: Option<&HashMap<String, String>>,
     tmux_env: Option<&HashMap<String, String>>,
     program: Option<&Program>,
-) -> Result<Vec<String>> {
+) -> Result<Vec<CommandArg>> {
+    let dir = dir.map(literal_format_path).transpose()?;
     let mut args = Vec::new();
-
-    if let Some(d) = dir {
-        let path_str = path_to_str(d, "directory")?;
-
-        args.push("-c".to_string());
-        args.push(literal_format(path_str));
-    }
 
     if let Some(tenv) = tmux_env {
         let mut sorted: Vec<_> = tenv.iter().collect();
@@ -529,17 +581,24 @@ pub fn build_program_args(
         let prog_argv = prog.argv()?;
         if let Some(penv) = env.filter(|penv| return !penv.is_empty()) {
             args.extend(wrap_program_env(prog, prog_argv, penv)?);
-            return Ok(args);
+        } else {
+            if !prog_argv.is_empty() {
+                args.push("--".to_string());
+            }
+            args.extend(prog_argv);
         }
-        if !prog_argv.is_empty() {
-            args.push("--".to_string());
-        }
-        args.extend(prog_argv);
     } else if env.is_some_and(|penv| return !penv.is_empty()) {
         return Err(Error::Unsupported(
             "Env requires explicit Exec or Shell Program".to_string(),
         ));
     }
 
-    return Ok(args);
+    let mut result = Vec::with_capacity(args.len() + usize::from(dir.is_some()) * 2);
+
+    if let Some(dir) = dir {
+        result.push(CommandArg::Text("-c".to_string()));
+        result.push(CommandArg::Path(dir));
+    }
+    result.extend(args.into_iter().map(CommandArg::Text));
+    return Ok(result);
 }

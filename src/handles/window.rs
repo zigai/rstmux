@@ -1,8 +1,10 @@
 //! Window handle operations and layout management.
 
+use crate::batch::{rename_args, resize_args};
 use crate::command::{Command, CommandSequence};
 use crate::create::{RespawnOptions, SplitOptions, build_program_args};
 use crate::error::{Error, ObjectKind, Result};
+use crate::guard::GuardSet;
 use crate::handles::inner::Handle;
 use crate::handles::window_link::{link_query, parse_link_index};
 use crate::handles::{Pane, PaneId, SessionId, WindowId, WindowLink};
@@ -11,9 +13,9 @@ use crate::layout::Layout;
 use crate::options::WindowOptions;
 use crate::query::QueryOptions;
 use crate::query::list_panes;
-use crate::records::{PaneInfo, WindowInfo, WindowLinkInfo};
-use crate::server::Server;
-use crate::wire::{literal_format, valid_string, valid_window_name};
+use crate::records::{ObservationOrigin, PaneInfo, WindowInfo, WindowLinkInfo};
+use crate::server::{Server, ServerIdentity};
+use crate::wire::valid_string;
 
 /// An opaque handle to a shared tmux window object.
 ///
@@ -37,6 +39,29 @@ impl Window {
     /// Wraps an already verified handle for another object on the same daemon.
     pub(crate) const fn from_handle(handle: Handle, id: WindowId) -> Self {
         return Self { handle, id };
+    }
+
+    pub(crate) fn batch_guards(&self, server: &Server) -> Result<GuardSet> {
+        if !self.handle.same_origin(server) {
+            return Err(Error::ServerChanged);
+        }
+        return Ok(self.handle.guards());
+    }
+
+    pub(crate) fn observed_identity(&self) -> &ServerIdentity {
+        return self.handle.origin();
+    }
+
+    pub(crate) fn same_origin(&self, server: &Server, identity: &ServerIdentity) -> bool {
+        return self.handle.origin() == identity
+            && self.handle.server().endpoint() == server.endpoint()
+            && self
+                .handle
+                .server()
+                .observation_generation()
+                .is_none_or(|generation| {
+                    return server.observation_generation() == Some(generation);
+                });
     }
 
     /// Returns the window's canonical identifier (e.g. `"@0"`).
@@ -122,7 +147,7 @@ impl Window {
     ///
     /// Returns an error if the window is missing, tmux fails, or the name is not valid UTF-8.
     pub fn name(&self) -> Result<String> {
-        let res = self.handle.act(
+        let res = self.handle.read(
             "display-message",
             &["-p", "-t", self.id.as_str(), "#{window_name}"],
         )?;
@@ -136,16 +161,8 @@ impl Window {
     /// Returns an error if the name would be normalized by tmux,
     /// the bound window changed, or tmux rejects the rename.
     pub fn rename(&self, new_name: &str) -> Result<()> {
-        if !valid_window_name(new_name) || new_name.is_empty() {
-            return Err(Error::InvalidArgument(format!(
-                "invalid window name: {new_name:?}"
-            )));
-        }
-
-        self.handle.act(
-            "rename-window",
-            &["-t", self.id.as_str(), "--", &literal_format(new_name)],
-        )?;
+        let args = rename_args(self.id.as_str(), new_name, true)?;
+        self.handle.act("rename-window", &args)?;
         return Ok(());
     }
 
@@ -212,16 +229,7 @@ impl Window {
     ///
     /// Returns an error if the window is stale or tmux rejects the requested dimensions.
     pub fn resize(&self, width: Option<usize>, height: Option<usize>) -> Result<()> {
-        let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
-        if let Some(w) = width {
-            args.push("-x".to_string());
-            args.push(w.to_string());
-        }
-        if let Some(h) = height {
-            args.push("-y".to_string());
-            args.push(h.to_string());
-        }
-
+        let args = resize_args(self.id.as_str(), width, height)?;
         self.handle.act("resize-window", &args)?;
         return Ok(());
     }
@@ -243,9 +251,8 @@ impl Window {
             opts.tmux_env.as_ref(),
             opts.program.as_ref(),
         )?;
-        args.extend(prog_args);
-
-        self.handle.act("respawn-window", &args)?;
+        self.handle
+            .act_values("respawn-window", &args, prog_args, None, false)?;
         return Ok(());
     }
 
@@ -298,10 +305,15 @@ impl Window {
     /// Returns an error if the window is unavailable, tmux fails, or pane records are malformed.
     pub fn panes(&self) -> Result<Vec<PaneInfo>> {
         let args = vec!["-t".to_string(), self.id.to_string()];
-        return list_panes(args, &[], |cmd| {
+        let origin = ObservationOrigin {
+            identity: self.handle.origin().clone(),
+            endpoint: self.handle.server().endpoint().clone(),
+            generation: self.handle.server().observation_generation(),
+        };
+        return list_panes(&origin, args, &[], |cmd| {
             return self
                 .handle
-                .act_sequence(&CommandSequence::new(vec![cmd.clone()]));
+                .read_sequence(&CommandSequence::new(vec![cmd.clone()]));
         });
     }
 
@@ -311,7 +323,7 @@ impl Window {
     ///
     /// Returns an error if the window is unavailable, tmux fails, or its active pane ID is invalid.
     pub fn active_pane(&self) -> Result<Pane> {
-        let res = self.handle.act(
+        let res = self.handle.read(
             "display-message",
             &["-p", "-t", self.id.as_str(), "#{pane_id}"],
         )?;
@@ -326,6 +338,8 @@ impl Window {
     ///
     /// Returns an error if the active pane cannot be found or the requested split fails.
     pub fn split(&self, opts: SplitOptions) -> Result<Pane> {
+        opts.validate()?;
+
         let pane = self.active_pane()?;
         return pane.split(opts);
     }

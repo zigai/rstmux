@@ -2,14 +2,13 @@
 
 use std::path::Path;
 
-use crate::command::{Command, RunOptions};
+use crate::command::{Command, CommandSequence, RunOptions};
 use crate::config::StartPolicy;
 use crate::error::{Error, Result};
-use crate::server::Server;
-use crate::wire::{
-    literal_format, parse_field, parse_optional_field, parse_records, path_to_str, record_format,
-    valid_string,
-};
+use crate::guard;
+use crate::read::ReadRequest;
+use crate::server::{Server, Transport};
+use crate::wire::{literal_format_path, valid_string};
 
 /// Identifies a tmux paste buffer by explicit name or the automatic most recent stack top.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -18,8 +17,17 @@ pub struct BufferRef {
 }
 
 // Control clients report buffer names in line-based notifications.
-fn valid_buffer_name(name: &str) -> bool {
+pub(crate) fn valid_buffer_name(name: &str) -> bool {
     return !name.is_empty() && valid_string(name) && !name.contains(['\r', '\n']);
+}
+
+fn validate_file_path(path: &Path) -> Result<()> {
+    if path.as_os_str().is_empty() || path == Path::new("-") {
+        return Err(Error::InvalidArgument(
+            "invalid buffer file path".to_string(),
+        ));
+    }
+    return Ok(());
 }
 
 impl BufferRef {
@@ -99,40 +107,13 @@ impl Server {
     /// Returns an error if the list command fails or buffer records have invalid
     /// sizes, timestamps, or encoding.
     pub fn buffers(&self) -> Result<Vec<BufferInfo>> {
-        let fields = ["buffer_name", "buffer_size", "buffer_created"];
-        let fmt = record_format(&fields);
-        let cmd = Command::with_args("list-buffers", &["-F", &fmt])?;
-
-        let res = self.run_checked(
-            &cmd,
-            RunOptions {
-                start: StartPolicy::ExistingOnly,
-                input: None,
-            },
-        )?;
-
-        let rows = parse_records(&res.stdout, fields.len())?;
-        let mut out = Vec::with_capacity(rows.len());
-
-        for row in rows {
-            let name = match row.first() {
-                Some(n) => n.clone(),
-                None => continue,
-            };
-
-            let size = parse_field::<usize>(row.get(1).map(String::as_str), "buffer_size")?;
-
-            let created =
-                parse_optional_field::<i64>(row.get(2).map(String::as_str), "buffer_created")?;
-
-            out.push(BufferInfo {
-                name,
-                size,
-                created,
-            });
-        }
-
-        return Ok(out);
+        return self
+            .read(ReadRequest {
+                buffers: true,
+                ..Default::default()
+            })?
+            .buffers
+            .ok_or_else(|| return Error::Record("missing buffers".to_string()));
     }
 
     /// Reads raw bytes from the specified buffer (or the most recent buffer).
@@ -142,6 +123,9 @@ impl Server {
     /// Returns [`Error::NotFound`] if tmux reports no buffer, or an error if
     /// the `show-buffer` command cannot be executed successfully.
     pub fn read_buffer(&self, buf: Option<&BufferRef>) -> Result<Vec<u8>> {
+        if self.transport() == Transport::Control {
+            return Err(Error::TransportUnsupported("buffer output".to_string()));
+        }
         let mut args = Vec::new();
 
         if let Some(b) = buf
@@ -152,13 +136,22 @@ impl Server {
         }
 
         let cmd = Command::with_args("show-buffer", &args)?;
-        let res = self.run_typed(
-            &cmd,
-            RunOptions {
-                start: StartPolicy::ExistingOnly,
-                input: None,
-            },
-        )?;
+        let opts = RunOptions {
+            start: StartPolicy::ExistingOnly,
+            input: None,
+        };
+        let res = if let Some(identity) = self.bound_identity() {
+            let guarded = guard::wrap_raw(&CommandSequence::new(vec![cmd.clone()]), identity)?;
+            let mut args = self.base_args(StartPolicy::ExistingOnly);
+            args.extend(guarded.wire_args());
+            let mut result = self
+                .execute_args(&args, None)
+                .map_err(|error| return error.relabel_command(cmd.name()))?;
+            guard::unwrap_raw(&mut result)?;
+            result
+        } else {
+            self.run_with(&cmd, opts)?
+        };
 
         if res.exit_code != Some(0) {
             let stderr = String::from_utf8_lossy(&res.stderr);
@@ -178,9 +171,14 @@ impl Server {
     /// Returns an error for empty data, an empty or NUL-containing name, or
     /// failure to send the bytes to tmux via `load-buffer`.
     pub fn write_buffer(&self, data: &[u8], name: Option<&str>) -> Result<()> {
+        if self.transport() == Transport::Control {
+            return Err(Error::TransportUnsupported(
+                "binary buffer input".to_string(),
+            ));
+        }
         if data.is_empty() {
-            return Err(Error::InvalidArgument(
-                "cannot write empty buffer".to_string(),
+            return Err(Error::Unsupported(
+                "zero-length buffer replacement is not representable in stock tmux".to_string(),
             ));
         }
 
@@ -248,10 +246,10 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// Returns an error for a non-UTF-8 or NUL-containing path, an empty or
+    /// Returns an error for a NUL-containing path, an empty or
     /// NUL-containing name, or a failed `load-buffer` command (including file read failure).
     pub fn load_buffer_file(&self, path: &Path, name: Option<&str>) -> Result<()> {
-        let path_str = path_to_str(path, "path")?;
+        validate_file_path(path)?;
 
         let mut args = Vec::new();
 
@@ -267,11 +265,11 @@ impl Server {
         }
 
         // tmux expands formats in buffer file paths; `--` keeps a leading dash literal.
-        let literal_path = literal_format(path_str);
+        let literal_path = literal_format_path(path)?;
 
         args.push("--");
-        args.push(&literal_path);
-        let cmd = Command::with_args("load-buffer", &args)?;
+        let mut cmd = Command::with_args("load-buffer", &args)?;
+        cmd.arg_path(literal_path)?;
         self.run_checked(
             &cmd,
             RunOptions {
@@ -287,10 +285,10 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// Returns an error for a non-UTF-8 or NUL-containing path, an empty or
+    /// Returns an error for a NUL-containing path, an empty or
     /// NUL-containing name, or a failed `save-buffer` command (including file write failure).
     pub fn save_buffer_file(&self, path: &Path, name: Option<&str>, append: bool) -> Result<()> {
-        let path_str = path_to_str(path, "path")?;
+        validate_file_path(path)?;
 
         let mut args = Vec::new();
 
@@ -309,11 +307,11 @@ impl Server {
         }
 
         // tmux expands formats in buffer file paths; `--` keeps a leading dash literal.
-        let literal_path = literal_format(path_str);
+        let literal_path = literal_format_path(path)?;
 
         args.push("--");
-        args.push(&literal_path);
-        let cmd = Command::with_args("save-buffer", &args)?;
+        let mut cmd = Command::with_args("save-buffer", &args)?;
+        cmd.arg_path(literal_path)?;
         self.run_checked(
             &cmd,
             RunOptions {

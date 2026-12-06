@@ -35,7 +35,7 @@ fn attach_pty_client(
     let pty_system = native_pty_system();
     let pair = pty_system.openpty(size).unwrap();
 
-    let binary = env::var("TMUX_TEST_BINARY").unwrap_or_else(|_| return "tmux".to_string());
+    let binary = env::var_os("TMUX_TEST_BINARY").unwrap_or_else(|| return "tmux".into());
     let mut cmd = CommandBuilder::new(binary);
     cmd.env("TERM", "xterm-256color");
 
@@ -84,6 +84,45 @@ fn stop_client(child: &mut (dyn portable_pty::Child + Send + Sync)) -> io::Resul
     }
     child.wait()?;
     return Ok(());
+}
+
+#[test]
+fn connection_bound_prepared_commands_cannot_escape_lifetime() {
+    let fixture = TmuxTestServer::new().unwrap();
+    let session = fixture.require_session("fixture").unwrap();
+    let connection = fixture
+        .open_control(session.id(), Default::default())
+        .unwrap();
+    let server = connection.subprocess_server();
+    let command = Command::with_args("rename-session", &["must-not-run"]).unwrap();
+
+    assert!(matches!(
+        server.prepare_attach(session.id(), AttachOptions::default()),
+        Err(Error::TransportUnsupported(_))
+    ));
+    assert!(matches!(
+        server.prepare_terminal(&command),
+        Err(Error::TransportUnsupported(_))
+    ));
+    assert!(matches!(
+        server.prepare_default_terminal(),
+        Err(Error::TransportUnsupported(_))
+    ));
+    assert!(matches!(
+        server.prepare_foreground_server(),
+        Err(Error::TransportUnsupported(_))
+    ));
+    assert!(matches!(
+        server.prepare_root_shell("exit 0"),
+        Err(Error::TransportUnsupported(_))
+    ));
+    assert!(matches!(
+        server.run_root_shell("exit 0"),
+        Err(Error::TransportUnsupported(_))
+    ));
+    connection.close().unwrap();
+    assert!(server.prepare_terminal(&command).is_err());
+    assert!(fixture.require_session("fixture").is_ok());
 }
 
 /// Verifies default attach options prepare an attach-session command with session ID and base args.
@@ -197,7 +236,7 @@ fn test_prepare_attach_client_flags() {
     let sess = server.require_session("fixture").unwrap();
 
     let opts = AttachOptions {
-        flags: vec!["waitexit".to_string(), "readonly".to_string()],
+        flags: vec!["waitexit".to_string(), "read-only".to_string()],
         ..Default::default()
     };
 
@@ -209,7 +248,7 @@ fn test_prepare_attach_client_flags() {
         .collect();
 
     assert!(args.contains(&"-f".to_string()));
-    assert!(args.contains(&"waitexit,readonly".to_string()));
+    assert!(args.contains(&"waitexit,read-only".to_string()));
 
     return;
 }
@@ -240,10 +279,10 @@ fn test_prepare_default_terminal() {
     let server = TmuxTestServer::new().unwrap();
     let mut prep = server.prepare_default_terminal().unwrap();
 
-    let args: Vec<String> = prep
+    let args: Vec<_> = prep
         .command_mut()
         .get_args()
-        .map(|s| return s.to_string_lossy().to_string())
+        .map(|s| return s.to_os_string())
         .collect();
 
     let expected = server.base_args(StartPolicy::AllowStart);
@@ -602,7 +641,7 @@ fn test_interactive_pty_master_hangup_teardown() {
         })
         .unwrap();
 
-    let binary = env::var("TMUX_TEST_BINARY").unwrap_or_else(|_| return "tmux".to_string());
+    let binary = env::var_os("TMUX_TEST_BINARY").unwrap_or_else(|| return "tmux".into());
     let mut cmd = CommandBuilder::new(binary);
     cmd.env("TERM", "xterm-256color");
 

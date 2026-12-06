@@ -28,6 +28,120 @@ fn test_control_mode_send_command() {
 }
 
 #[test]
+fn typed_control_operations_and_explicit_subprocess_lifetime() {
+    let fixture = TmuxTestServer::new().unwrap();
+    let session = fixture.require_session("fixture").unwrap();
+    let connection = fixture
+        .open_control(session.id(), ControlOptions::default())
+        .unwrap();
+    let typed = connection.server();
+    assert_eq!(typed.transport(), rstmux::Transport::Control);
+    let pane = typed
+        .panes()
+        .unwrap()
+        .remove(0)
+        .handle(typed.clone())
+        .unwrap();
+    pane.set_title("control-title").unwrap();
+    assert_eq!(pane.info().unwrap().title, "control-title");
+    let raw = Command::new("display-message").unwrap();
+    assert!(matches!(
+        typed.run(&raw).unwrap_err().root_cause(),
+        rstmux::Error::TransportUnsupported(_)
+    ));
+    assert!(matches!(
+        pane.capture(Default::default()).unwrap_err().root_cause(),
+        rstmux::Error::TransportUnsupported(_)
+    ));
+    typed
+        .global_environment()
+        .set("RSTMUX_CONTROL_VALUE", "present")
+        .unwrap();
+    typed
+        .global_session_options()
+        .set_user("@control_value", "present")
+        .unwrap();
+    assert!(matches!(
+        typed
+            .global_environment()
+            .get("RSTMUX_CONTROL_VALUE")
+            .unwrap_err()
+            .root_cause(),
+        rstmux::Error::TransportUnsupported(_)
+    ));
+    assert!(matches!(
+        typed
+            .global_session_options()
+            .user("@control_value")
+            .unwrap_err()
+            .root_cause(),
+        rstmux::Error::TransportUnsupported(_)
+    ));
+    let subprocess = connection.subprocess_server();
+    assert_eq!(
+        subprocess
+            .global_environment()
+            .get("RSTMUX_CONTROL_VALUE")
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("present")
+    );
+    assert_eq!(
+        subprocess
+            .global_session_options()
+            .user("@control_value")
+            .unwrap()
+            .effective
+            .as_deref(),
+        Some("present")
+    );
+    assert_eq!(
+        subprocess.probe().unwrap().identity,
+        *pane.info().unwrap().identity()
+    );
+    connection.close().unwrap();
+    assert!(subprocess.probe().is_err());
+}
+
+#[test]
+fn read_only_control_client_completes_reads_and_rejects_mutations() {
+    let fixture = TmuxTestServer::new().unwrap();
+    let session = fixture.require_session("fixture").unwrap();
+    let original = fixture.panes().unwrap().remove(0);
+    let connection = fixture
+        .open_control(
+            session.id(),
+            ControlOptions {
+                client_flags: vec!["read-only".to_string()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let typed = connection.server();
+    match typed.panes() {
+        Ok(mut panes) => {
+            let pane = panes.remove(0).handle(typed).unwrap();
+            let error = pane.set_title("must-not-change").unwrap_err();
+            assert!(matches!(
+                error.root_cause(),
+                rstmux::Error::TransportUnsupported(_)
+            ));
+            assert_eq!(error.effect(), rstmux::Effect::NotSent);
+            assert_eq!(fixture.panes().unwrap().remove(0).title, original.title);
+        }
+        Err(error) => {
+            assert!(matches!(
+                error.root_cause(),
+                rstmux::Error::TransportUnsupported(_)
+            ));
+        }
+    }
+
+    connection.close().unwrap();
+}
+
+#[test]
 fn test_control_mode_event_streaming() {
     let server = TmuxTestServer::new().unwrap();
     let sess = server.require_session("fixture").unwrap();
@@ -94,19 +208,57 @@ fn test_control_mode_event_streaming() {
 #[test]
 fn test_control_new_session() {
     let server = TmuxTestServer::new().unwrap();
-
-    let conn = server
+    let (conn, session) = server
         .open_control_new_session(ControlNewSessionOptions {
             name: Some("ctrl-new-sess".to_string()),
+            tmux_env: Some([("RSTMUX_STARTUP".to_string(), "native-value".to_string())].into()),
             ..Default::default()
         })
         .unwrap();
 
     assert!(!conn.is_closed());
+    assert_eq!(
+        session.id().as_str(),
+        server
+            .require_session("ctrl-new-sess")
+            .unwrap()
+            .id()
+            .as_str()
+    );
+    assert_eq!(
+        conn.subprocess_server()
+            .require_session("ctrl-new-sess")
+            .unwrap()
+            .environment()
+            .get("RSTMUX_STARTUP")
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("native-value")
+    );
 
     let cmd = Command::with_args("display-message", &["-p", "-F", "#{session_name}"]).unwrap();
     let res = conn.send_command(&cmd).unwrap();
     assert_eq!(res.stdout_string().unwrap().trim(), "ctrl-new-sess");
 
     conn.close().unwrap();
+}
+
+#[test]
+fn no_echo_control_preserves_carriage_returns() {
+    let server = TmuxTestServer::new().unwrap();
+    let session = server.require_session("fixture").unwrap();
+    let connection = server
+        .open_control(
+            session.id(),
+            ControlOptions {
+                no_echo: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let command = Command::with_args("display-message", &["-p", "one\rtwo"]).unwrap();
+    let result = connection.send_command(&command).unwrap();
+    assert_eq!(result.stdout, b"one\rtwo\n");
+    connection.close().unwrap();
 }

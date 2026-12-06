@@ -7,7 +7,7 @@ use crate::command::{Command, CommandResult, RunOptions};
 use crate::config::StartPolicy;
 use crate::error::{Error, Result};
 use crate::server::Server;
-use crate::wire::path_to_str;
+use crate::wire::literal_format;
 
 /// Options for sourcing a configuration file or text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -145,11 +145,9 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// Returns an error for a path with NUL or invalid UTF-8, a missing file unless
+    /// Returns an error for a path with NUL, a missing file unless
     /// `opts.quiet` is set, or a tmux parse or execution failure.
     pub fn source_file(&self, path: &Path, opts: SourceOptions) -> Result<()> {
-        let path_str = path_to_str(path, "path")?;
-
         let mut args = Vec::new();
 
         if opts.parse_only {
@@ -162,9 +160,8 @@ impl Server {
             args.push("-v");
         }
         args.push("--");
-        args.push(path_str);
-
-        let cmd = Command::with_args("source-file", &args)?;
+        let mut cmd = Command::with_args("source-file", &args)?;
+        cmd.arg_path(path)?;
         self.run_checked(
             &cmd,
             RunOptions {
@@ -254,7 +251,9 @@ impl Server {
         if mode == ShellMode::Background {
             args.push("-b");
         }
-        args.push(script);
+
+        let script = literal_format(script);
+        args.extend(["--", script.as_str()]);
 
         let cmd = Command::with_args("run-shell", &args)?;
         return self.run_checked(

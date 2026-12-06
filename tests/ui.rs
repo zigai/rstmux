@@ -2,16 +2,20 @@
 
 use std::env;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
-use rstmux::clients::{DisplayPanesOptions, PopupOptions, PromptOptions, RefreshOptions};
+use rstmux::clients::{
+    DisplayPanesOptions, Menu, MenuItem, MenuOptions, PopupOptions, PromptOptions, RefreshOptions,
+};
 use rstmux::config::StartPolicy;
 use rstmux::control::ControlOptions;
 use rstmux::create::Program;
 use rstmux::handles::Client;
+use rstmux::input::Key;
 use rstmux::testing::TmuxTestServer;
 
 struct PtyClient {
@@ -19,6 +23,7 @@ struct PtyClient {
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
     reader: thread::JoinHandle<()>,
+    output: Receiver<Vec<u8>>,
 }
 
 impl PtyClient {
@@ -35,7 +40,7 @@ impl PtyClient {
                 pixel_height: 0,
             })
             .unwrap();
-        let binary = env::var("TMUX_TEST_BINARY").unwrap_or_else(|_| return "tmux".to_string());
+        let binary = env::var_os("TMUX_TEST_BINARY").unwrap_or_else(|| return "tmux".into());
         let mut cmd = CommandBuilder::new(binary);
         cmd.env("TERM", "xterm-256color");
 
@@ -52,10 +57,19 @@ impl PtyClient {
         drop(pair.slave);
 
         let mut output = pair.master.try_clone_reader().unwrap();
+        let (sender, receiver) = mpsc::channel();
         let reader = thread::spawn(move || {
             let mut buffer = [0u8; 4096];
+
             while let Ok(size) = output.read(&mut buffer) {
                 if size == 0 {
+                    break;
+                }
+                if let Some(chunk) = buffer.get(..size) {
+                    if sender.send(chunk.to_vec()).is_err() {
+                        break;
+                    }
+                } else {
                     break;
                 }
             }
@@ -82,8 +96,26 @@ impl PtyClient {
             client,
             master: pair.master,
             child,
+            output: receiver,
             reader,
         };
+    }
+
+    fn wait_for_output(&self, text: &str) -> Result<Vec<u8>, mpsc::RecvTimeoutError> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+
+        let mut output = Vec::new();
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let chunk = self.output.recv_timeout(remaining)?;
+            output.extend_from_slice(&chunk);
+            if output
+                .windows(text.len())
+                .any(|window| return window == text.as_bytes())
+            {
+                return Ok(output);
+            }
+        }
     }
 
     #[expect(
@@ -226,6 +258,94 @@ fn client_popup_uses_start_directory_and_prompt_targets_the_client() {
             },
         )
         .unwrap();
+    pty.close();
+}
+
+#[test]
+fn prompt_treats_commas_and_formats_as_literal_text() {
+    let server = TmuxTestServer::new().unwrap();
+    let session = server.require_session("fixture").unwrap();
+    let pty = PtyClient::attach(&server, session.id().as_str());
+
+    pty.client
+        .prompt(
+            "Name, 世界 #{session_name}: ",
+            PromptOptions {
+                default_text: Some("initial,世界 #{session_name}".to_string()),
+                template: Some("set-option -g @prompt_result '%%'".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    pty.wait_for_output("Name, 世界 #{session_name}: ").unwrap();
+    let mut writer = pty.master.take_writer().unwrap();
+    writer.write_all(b"\r").unwrap();
+    writer.flush().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let value = server
+            .global_session_options()
+            .user("@prompt_result")
+            .unwrap();
+        if let Some(value) = value.effective {
+            assert_eq!(value, "initial,世界 #{session_name}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "prompt did not submit");
+        thread::yield_now();
+    }
+
+    pty.close();
+}
+
+#[test]
+fn menu_selected_style_accepts_native_style_and_preserves_selection() {
+    let server = TmuxTestServer::new().unwrap();
+    let session = server.require_session("fixture").unwrap();
+    let pty = PtyClient::attach(&server, session.id().as_str());
+    let menu = Menu::new(
+        "Styled menu",
+        vec![MenuItem::entry(
+            "Choose",
+            Some(Key::new("x").unwrap()),
+            Some("set-option -g @menu_result chosen".to_string()),
+        )],
+    );
+    let client = pty.client.clone();
+    let running = thread::spawn(move || {
+        return client.menu(
+            &menu,
+            MenuOptions {
+                selected_style: Some("fg=black,bg=yellow".to_string()),
+                border_style: Some("fg=green".to_string()),
+                ..Default::default()
+            },
+            Instant::now() + Duration::from_secs(3),
+        );
+    });
+    let output = pty.wait_for_output("Choose").unwrap();
+    assert!(
+        output
+            .windows(b"\x1b[30m\x1b[43m Choose".len())
+            .any(|part| return part == b"\x1b[30m\x1b[43m Choose"),
+        "selected menu item did not use black on yellow: {:?}",
+        String::from_utf8_lossy(&output)
+    );
+    let mut writer = pty.master.take_writer().unwrap();
+    writer.write_all(b"x").unwrap();
+    writer.flush().unwrap();
+
+    running.join().unwrap().unwrap();
+    assert_eq!(
+        server
+            .global_session_options()
+            .user("@menu_result")
+            .unwrap()
+            .effective
+            .as_deref(),
+        Some("chosen")
+    );
     pty.close();
 }
 

@@ -157,6 +157,8 @@ pub enum Event {
         session_id: Option<SessionId>,
         /// Associated window ID.
         window_id: Option<WindowId>,
+        /// Window index within the associated session, when reported.
+        window_index: Option<usize>,
         /// Associated pane ID.
         pane_id: Option<PaneId>,
         /// Value string.
@@ -231,6 +233,110 @@ pub enum Event {
 }
 
 impl Event {
+    /// Queue accounting follows tmux event classes, including fixed per-event overhead.
+    pub(crate) fn queued_bytes(&self) -> usize {
+        macro_rules! size {
+            ($base:expr $(, $field:expr)* $(,)?) => {{
+                let total: usize = $base;
+                $(let total = total.saturating_add($field);)*
+                total
+            }};
+        }
+        let fields = match self {
+            Self::Output { data, .. } | Self::ExtendedOutput { data, .. } => size!(96, data.len()),
+            Self::LayoutChange {
+                layout,
+                visible_layout,
+                flags,
+                ..
+            } => size!(
+                96,
+                layout.as_str().len(),
+                visible_layout
+                    .as_ref()
+                    .map_or(0, |layout| return layout.as_str().len()),
+                flags.len()
+            ),
+            Self::ClientDetached { client, .. } => size!(96, client.as_str().len()),
+            Self::ClientSessionChanged {
+                client,
+                session_id,
+                name,
+                ..
+            } => size!(
+                96,
+                client.as_str().len(),
+                1,
+                session_id.as_str().len(),
+                1,
+                name.len()
+            ),
+            Self::SessionChanged {
+                session_id, name, ..
+            }
+            | Self::SessionRenamed {
+                session_id, name, ..
+            } => size!(96, session_id.as_str().len(), 1, name.len()),
+            Self::SessionWindowChanged {
+                session_id,
+                window_id,
+                ..
+            } => size!(96, session_id.as_str().len(), 1, window_id.as_str().len()),
+            Self::WindowRenamed {
+                window_id, name, ..
+            }
+            | Self::UnlinkedWindowRenamed {
+                window_id, name, ..
+            } => size!(96, window_id.as_str().len(), 1, name.len()),
+            Self::WindowAdd { window_id, .. }
+            | Self::WindowClose { window_id, .. }
+            | Self::UnlinkedWindowAdd { window_id, .. }
+            | Self::UnlinkedWindowClose { window_id, .. } => size!(96, window_id.as_str().len()),
+            Self::SessionsChanged { .. } => 96,
+            Self::SubscriptionChanged {
+                name,
+                session_id,
+                window_id,
+                window_index,
+                pane_id,
+                value,
+                ..
+            } => {
+                let index_bytes = window_index.map_or(1, |index| {
+                    if index == 0 {
+                        return 1;
+                    }
+                    return index.ilog10() as usize + 1;
+                });
+                size!(
+                    128,
+                    name.len(),
+                    name.len(),
+                    4,
+                    session_id.as_ref().map_or(1, |id| return id.as_str().len()),
+                    window_id.as_ref().map_or(1, |id| return id.as_str().len()),
+                    index_bytes,
+                    pane_id.as_ref().map_or(1, |id| return id.as_str().len()),
+                    value.len()
+                )
+            }
+            Self::Continue { pane_id, .. }
+            | Self::Pause { pane_id, .. }
+            | Self::PaneModeChanged { pane_id, .. } => size!(64, pane_id.as_str().len()),
+            Self::WindowPaneChanged {
+                window_id, pane_id, ..
+            } => size!(64, window_id.as_str().len(), pane_id.as_str().len()),
+            Self::ConfigError { error, .. } => size!(64, error.len()),
+            Self::Message { message, .. } => size!(64, message.len()),
+            Self::PasteBufferChanged { name, .. } | Self::PasteBufferDeleted { name, .. } => {
+                size!(64, name.len())
+            }
+            Self::Exit { reason, .. } => size!(64, reason.as_ref().map_or(0, String::len)),
+            Self::Unknown { payload, .. } => size!(64, payload.len()),
+        };
+        return fields.saturating_add(self.raw_name().len());
+    }
+
     pub(crate) const fn pane_id(&self) -> Option<&PaneId> {
         match self {
             Self::Continue { pane_id, .. }

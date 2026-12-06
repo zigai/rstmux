@@ -103,12 +103,12 @@ fn test_security_user_option_command_injection() {
     let evil_payload = format!("#{{run-shell:touch {}}}", marker_file.display());
 
     // Setting user option
-    opts.set_user("evil_opt", &evil_payload).unwrap();
+    opts.set_user("@evil_opt", &evil_payload).unwrap();
 
     // Reading it back must yield the literal string
-    let retrieved = opts.user("evil_opt").unwrap();
+    let retrieved = opts.user("@evil_opt").unwrap();
     assert_eq!(
-        retrieved.as_deref(),
+        retrieved.effective.as_deref(),
         Some(evil_payload.as_str()),
         "user option must preserve literal text"
     );

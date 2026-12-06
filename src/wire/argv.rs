@@ -1,8 +1,9 @@
 //! Argument validation, escaping, and quoting for tmux commands.
 
-#[cfg(unix)]
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::str::from_utf8;
 
 use crate::error::{Error, Result};
 
@@ -10,20 +11,27 @@ use crate::error::{Error, Result};
 ///
 /// It is NOT shell quoting. Already-present backslashes are preserved.
 #[must_use]
-pub(crate) fn escape_argv(s: &str) -> String {
-    if let Some(prefix) = s.strip_suffix(';') {
-        let mut out = String::with_capacity(s.len() + 1);
-        out.push_str(prefix);
-        out.push_str(r"\;");
+pub(crate) fn escape_argv(s: impl AsRef<OsStr>) -> OsString {
+    let s = s.as_ref();
+    if let Some(prefix) = s.as_bytes().strip_suffix(b";") {
+        let mut out = OsString::from_vec(prefix.to_vec());
+        out.push(r"\;");
         return out;
     }
-    return s.to_string();
+    return s.to_os_string();
 }
 
 /// Checks whether a string is valid for tmux arguments (contains no embedded NUL bytes).
 #[must_use]
 pub(crate) fn valid_string(s: &str) -> bool {
     return !s.contains('\0');
+}
+
+pub(crate) fn valid_session_name(name: &str) -> bool {
+    return !name.is_empty()
+        && !name
+            .bytes()
+            .any(|byte| return byte < b' ' || byte == 0x7f || matches!(byte, b':' | b'.' | b'\\'));
 }
 
 pub(crate) fn valid_window_name(s: &str) -> bool {
@@ -45,16 +53,6 @@ pub(crate) fn path_contains_nul(path: &Path) -> bool {
     }
 }
 
-/// Validates that a path is free of NUL bytes and valid UTF-8, returning a string slice.
-pub(crate) fn path_to_str<'path>(path: &'path Path, field: &'static str) -> Result<&'path str> {
-    if path_contains_nul(path) {
-        return Err(Error::InvalidArgument(format!("{field} contains NUL")));
-    }
-    return path
-        .to_str()
-        .ok_or_else(|| return Error::InvalidArgument(format!("{field} is not valid UTF-8")));
-}
-
 /// Checks whether a command name consists of valid tmux command characters.
 #[must_use]
 pub(crate) fn valid_command_name(s: &str) -> bool {
@@ -73,6 +71,26 @@ pub(crate) fn literal_format(s: &str) -> String {
     return s.replace('#', "#{a:35}");
 }
 
+/// Protects literal path bytes from tmux format expansion.
+pub(crate) fn literal_format_path(path: &Path) -> Result<PathBuf> {
+    if path_contains_nul(path) {
+        return Err(Error::InvalidArgument("path contains NUL".to_string()));
+    }
+    let bytes = path.as_os_str().as_bytes();
+    if !bytes.contains(&b'#') {
+        return Ok(path.to_path_buf());
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    for &byte in bytes {
+        if byte == b'#' {
+            out.extend_from_slice(b"#{a:35}");
+        } else {
+            out.push(byte);
+        }
+    }
+    return Ok(PathBuf::from(OsString::from_vec(out)));
+}
+
 // Printable ASCII passes through inside double quotes except the bytes tmux's parser
 // interprets there: `"` and `\` delimit and escape, `$` and `` ` `` expand, and `~`
 // expands at the start of a word even when quoted. Everything else is octal-escaped.
@@ -80,31 +98,84 @@ const fn is_safe_quote_byte(b: u8) -> bool {
     return matches!(b, 0x20..=0x7e) && !matches!(b, b'"' | b'\\' | b'$' | b'`' | b'~');
 }
 
-/// Quotes and escapes a string for safe inclusion in tmux command text.
-///
-/// Non-safe characters are escaped using octal notation `\ooo`. Embedded NUL bytes return an error.
-pub(crate) fn quote_command_text(s: &str) -> Result<String> {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
+/// A shared destination for command serialization and exact encoded-size counting.
+pub(crate) trait CommandTextSink {
+    fn append(&mut self, text: &str) -> Result<()>;
+    fn append_octal(&mut self, byte: u8) -> Result<()>;
+}
 
-    for &b in s.as_bytes() {
-        if b == 0 {
+impl CommandTextSink for String {
+    fn append(&mut self, text: &str) -> Result<()> {
+        self.push_str(text);
+        return Ok(());
+    }
+
+    fn append_octal(&mut self, byte: u8) -> Result<()> {
+        self.push('\\');
+        for shift in [6, 3, 0] {
+            self.push(char::from(b'0' + ((byte >> shift) & 7)));
+        }
+        return Ok(());
+    }
+}
+
+impl CommandTextSink for usize {
+    fn append(&mut self, text: &str) -> Result<()> {
+        *self = self.checked_add(text.len()).ok_or_else(|| {
+            return Error::InvalidArgument("encoded command text length overflow".to_string());
+        })?;
+        return Ok(());
+    }
+
+    fn append_octal(&mut self, _byte: u8) -> Result<()> {
+        *self = self.checked_add(4).ok_or_else(|| {
+            return Error::InvalidArgument("encoded command text length overflow".to_string());
+        })?;
+        return Ok(());
+    }
+}
+
+/// Appends a quoted native argument, copying safe ASCII spans without conversion.
+pub(crate) fn append_quoted_command_text(out: &mut impl CommandTextSink, s: &OsStr) -> Result<()> {
+    let bytes = s.as_bytes();
+
+    out.append("\"")?;
+    let mut start = 0;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if is_safe_quote_byte(byte) {
+            continue;
+        }
+        if byte == 0 {
             return Err(Error::InvalidArgument(
                 "NUL in tmux command text".to_string(),
             ));
         }
-
-        if is_safe_quote_byte(b) {
-            out.push(b as char);
-        } else {
-            out.push('\\');
-            for shift in [6, 3, 0] {
-                out.push(char::from(b'0' + ((b >> shift) & 7)));
-            }
-        }
+        let span = bytes.get(start..index).ok_or_else(|| {
+            return Error::InvalidArgument("invalid command quote span".to_string());
+        })?;
+        out.append(from_utf8(span).map_err(|source| {
+            return Error::invalid_argument_source("non-ASCII command quote span", source);
+        })?)?;
+        out.append_octal(byte)?;
+        start = index + 1;
     }
 
-    out.push('"');
+    let span = bytes.get(start..).ok_or_else(|| {
+        return Error::InvalidArgument("invalid command quote span".to_string());
+    })?;
+    out.append(from_utf8(span).map_err(|source| {
+        return Error::invalid_argument_source("non-ASCII command quote span", source);
+    })?)?;
+    return out.append("\"");
+}
+
+#[cfg(test)]
+/// Quotes and escapes a string for safe inclusion in tmux command text.
+///
+/// Non-safe characters are escaped using octal notation `\ooo`. Embedded NUL bytes return an error.
+pub(crate) fn quote_command_text(s: impl AsRef<OsStr>) -> Result<String> {
+    let mut out = String::new();
+    append_quoted_command_text(&mut out, s.as_ref())?;
     return Ok(out);
 }
 
@@ -112,6 +183,33 @@ pub(crate) fn quote_command_text(s: &str) -> Result<String> {
 mod tests {
     use super::*;
     use crate::wire::parse_words;
+    use std::fmt::Write;
+
+    #[test]
+    fn quoted_native_bytes_match_counted_output() {
+        let bytes: Vec<u8> = (1..=255).collect();
+
+        let mut expected = String::from("\"");
+        for &byte in &bytes {
+            if (0x20..=0x7e).contains(&byte) && !b"\"\\$`~".contains(&byte) {
+                expected.push(char::from(byte));
+            } else {
+                assert!(write!(&mut expected, "\\{byte:03o}").is_ok());
+            }
+        }
+
+        expected.push('"');
+        let mut result = String::new();
+        let mut count = 0usize;
+        let input = OsStr::from_bytes(&bytes);
+        append_quoted_command_text(&mut result, input).unwrap();
+        append_quoted_command_text(&mut count, input).unwrap();
+        assert_eq!(result, expected);
+        assert_eq!(count, expected.len());
+        assert!(
+            append_quoted_command_text(&mut String::new(), OsStr::from_bytes(b"x\0y")).is_err()
+        );
+    }
 
     #[test]
     fn test_escape_argv() {
@@ -170,5 +268,23 @@ mod tests {
             assert!(!quoted.contains('~'), "{quoted}");
             assert_eq!(parse_words(&quoted).unwrap(), vec![text]);
         }
+    }
+
+    #[test]
+    fn native_paths_preserve_bytes_in_argv_and_command_text() {
+        let path = OsStr::from_bytes(b"/native/\xff\\;");
+        assert_eq!(escape_argv(path).as_bytes(), b"/native/\xff\\\\;");
+        assert_eq!(quote_command_text(path).unwrap(), r#""/native/\377\134;""#);
+        assert!(quote_command_text(OsStr::from_bytes(b"bad\0path")).is_err());
+    }
+
+    #[test]
+    fn literal_path_formats_preserve_non_utf8_bytes() {
+        let path = Path::new(OsStr::from_bytes(b"/native/\xff#{pane_id}#"));
+        assert_eq!(
+            literal_format_path(path).unwrap().as_os_str().as_bytes(),
+            b"/native/\xff#{a:35}{pane_id}#{a:35}"
+        );
+        assert!(literal_format_path(Path::new(OsStr::from_bytes(b"x\0#"))).is_err());
     }
 }

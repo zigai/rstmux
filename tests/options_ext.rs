@@ -5,8 +5,11 @@
 //! array options with sparse indices, and environment variable scopes.
 
 use rstmux::command::{Command, CommandSequence};
+use rstmux::environment::GetEnvironmentOptions;
 use rstmux::error::Error;
-use rstmux::options::{ArrayUpdate, ListOptionOptions, SetOptionOptions};
+use rstmux::options::{
+    ArrayUpdate, ListOptionOptions, Scope, SetOptionOptions, UnsetOptionOptions,
+};
 use rstmux::testing::TmuxTestServer;
 
 /// Tests option inheritance from global session scope down to session scope.
@@ -18,12 +21,14 @@ fn test_option_inheritance_global_to_session() {
     // Set user option in global session scope
     server
         .global_session_options()
-        .set_user("inherited_probe", "global_val")
+        .set_user("@inherited_probe", "global_val")
         .unwrap();
 
     // Read through session options; should inherit the global value
-    let val = sess.options().user("inherited_probe").unwrap();
-    assert_eq!(val.as_deref(), Some("global_val"));
+    let val = sess.options().user("@inherited_probe").unwrap();
+    assert_eq!(val.effective.as_deref(), Some("global_val"));
+    assert_eq!(val.local, None);
+    assert_eq!(val.origin, None);
 }
 
 /// Tests that local session options override global options, and unsetting restores inheritance.
@@ -35,23 +40,27 @@ fn test_option_local_override_and_inheritance() {
     // Set global default
     server
         .global_session_options()
-        .set_user("override_probe", "global_default")
+        .set_user("@override_probe", "global_default")
         .unwrap();
 
     // Local session override
     sess.options()
-        .set_user("override_probe", "local_override")
+        .set_user("@override_probe", "local_override")
         .unwrap();
 
-    let val_local = sess.options().user("override_probe").unwrap();
-    assert_eq!(val_local.as_deref(), Some("local_override"));
+    let val_local = sess.options().user("@override_probe").unwrap();
+    assert_eq!(val_local.effective.as_deref(), Some("local_override"));
+    assert_eq!(val_local.local.as_deref(), Some("local_override"));
+    assert_eq!(val_local.origin, Some(Scope::Session));
 
     // Unset local session option
     sess.options().unset("@override_probe").unwrap();
 
     // After unsetting, should fall back to global default
-    let val_restored = sess.options().user("override_probe").unwrap();
-    assert_eq!(val_restored.as_deref(), Some("global_default"));
+    let val_restored = sess.options().user("@override_probe").unwrap();
+    assert_eq!(val_restored.effective.as_deref(), Some("global_default"));
+    assert_eq!(val_restored.local, None);
+    assert_eq!(val_restored.origin, None);
 }
 
 /// Tests cascading unset (-U) on window-scoped options restoring inheritance from global window.
@@ -72,28 +81,34 @@ fn test_option_cascade_unset_from_window() {
     // Set global window option
     server
         .global_window_options()
-        .set_user("win_cascade_probe", "global_win_val")
+        .set_user("@win_cascade_probe", "global_win_val")
         .unwrap();
 
     // Window inherits global window option
-    let val_init = win.options().user("win_cascade_probe").unwrap();
-    assert_eq!(val_init.as_deref(), Some("global_win_val"));
+    let val_init = win.options().user("@win_cascade_probe").unwrap();
+    assert_eq!(val_init.effective.as_deref(), Some("global_win_val"));
 
     // Set local window override
     win.options()
-        .set_user("win_cascade_probe", "local_win_val")
+        .set_user("@win_cascade_probe", "local_win_val")
         .unwrap();
     assert_eq!(
-        win.options().user("win_cascade_probe").unwrap().as_deref(),
+        win.options()
+            .user("@win_cascade_probe")
+            .unwrap()
+            .effective
+            .as_deref(),
         Some("local_win_val")
     );
 
     // Unset with cascade: true (-U flag)
-    win.options().unset("@win_cascade_probe", true).unwrap();
+    win.options()
+        .unset_with("@win_cascade_probe", UnsetOptionOptions { cascade: true })
+        .unwrap();
 
     // Should fall back to global window option
-    let val_after = win.options().user("win_cascade_probe").unwrap();
-    assert_eq!(val_after.as_deref(), Some("global_win_val"));
+    let val_after = win.options().user("@win_cascade_probe").unwrap();
+    assert_eq!(val_after.effective.as_deref(), Some("global_win_val"));
 }
 
 /// Tests listing options with the inherited flag (-A) showing inherited entries.
@@ -105,7 +120,7 @@ fn test_option_list_with_inherited_flag() {
     // Query options with inherited flag
     let entries_inherited = sess
         .options()
-        .list(ListOptionOptions {
+        .list_with(ListOptionOptions {
             inherited: true,
             hooks: false,
         })
@@ -119,7 +134,7 @@ fn test_option_list_with_inherited_flag() {
     // Query options without inherited flag
     let entries_local = sess
         .options()
-        .list(ListOptionOptions {
+        .list_with(ListOptionOptions {
             inherited: false,
             hooks: false,
         })
@@ -141,7 +156,7 @@ fn test_option_list_with_hooks_flag() {
     // Query options with hooks: true
     let entries = sess
         .options()
-        .list(ListOptionOptions {
+        .list_with(ListOptionOptions {
             inherited: false,
             hooks: true,
         })
@@ -162,7 +177,7 @@ fn test_option_format_expansion() {
 
     // Set option expanding #{session_windows}
     sess.options()
-        .set(
+        .set_with(
             "@fmt_test",
             SetOptionOptions {
                 value: Some("#{session_windows}".to_string()),
@@ -172,9 +187,9 @@ fn test_option_format_expansion() {
         )
         .unwrap();
 
-    let val = sess.options().user("fmt_test").unwrap();
+    let val = sess.options().user("@fmt_test").unwrap();
     // Fixture session has 1 window, so the expanded format should be "1"
-    assert_eq!(val.as_deref(), Some("1"));
+    assert_eq!(val.effective.as_deref(), Some("1"));
 }
 
 /// Tests string appending (-a) to an existing option value.
@@ -184,11 +199,11 @@ fn test_option_append_string() {
     let sess = server.require_session("fixture").unwrap();
 
     // Set initial value
-    sess.options().set_user("append_probe", "hello").unwrap();
+    sess.options().set_user("@append_probe", "hello").unwrap();
 
     // Append to value
     sess.options()
-        .set(
+        .set_with(
             "@append_probe",
             SetOptionOptions {
                 value: Some(" world".to_string()),
@@ -198,8 +213,8 @@ fn test_option_append_string() {
         )
         .unwrap();
 
-    let val = sess.options().user("append_probe").unwrap();
-    assert_eq!(val.as_deref(), Some("hello world"));
+    let val = sess.options().user("@append_probe").unwrap();
+    assert_eq!(val.effective.as_deref(), Some("hello world"));
 }
 
 /// Tests the `only_if_unset` flag (-o) which succeeds if unset but prevents overwriting if already set.
@@ -210,7 +225,7 @@ fn test_option_only_if_unset() {
 
     // Set initially with only_if_unset: true
     sess.options()
-        .set(
+        .set_with(
             "@nounset_test",
             SetOptionOptions {
                 value: Some("initial_val".to_string()),
@@ -220,11 +235,11 @@ fn test_option_only_if_unset() {
         )
         .unwrap();
 
-    let val1 = sess.options().user("nounset_test").unwrap();
-    assert_eq!(val1.as_deref(), Some("initial_val"));
+    let val1 = sess.options().user("@nounset_test").unwrap();
+    assert_eq!(val1.effective.as_deref(), Some("initial_val"));
 
     // Attempting to set with only_if_unset: true when already set should fail or prevent overwrite
-    drop(sess.options().set(
+    drop(sess.options().set_with(
         "@nounset_test",
         SetOptionOptions {
             value: Some("replacement_val".to_string()),
@@ -234,8 +249,8 @@ fn test_option_only_if_unset() {
     ));
 
     // Value must still be the original "initial_val"
-    let val2 = sess.options().user("nounset_test").unwrap();
-    assert_eq!(val2.as_deref(), Some("initial_val"));
+    let val2 = sess.options().user("@nounset_test").unwrap();
+    assert_eq!(val2.effective.as_deref(), Some("initial_val"));
 }
 
 /// Tests toggling a boolean option without specifying an explicit value.
@@ -246,7 +261,7 @@ fn test_option_toggle_without_value() {
 
     // Set monitor-activity to "on" explicitly
     sess.options()
-        .set(
+        .set_with(
             "monitor-activity",
             SetOptionOptions {
                 value: Some("on".to_string()),
@@ -255,13 +270,17 @@ fn test_option_toggle_without_value() {
         )
         .unwrap();
     assert_eq!(
-        sess.options().get("monitor-activity").unwrap().as_deref(),
+        sess.options()
+            .get("monitor-activity")
+            .unwrap()
+            .effective
+            .as_deref(),
         Some("on")
     );
 
     // Toggle to off by passing value: None
     sess.options()
-        .set(
+        .set_with(
             "monitor-activity",
             SetOptionOptions {
                 value: None,
@@ -270,13 +289,17 @@ fn test_option_toggle_without_value() {
         )
         .unwrap();
     assert_eq!(
-        sess.options().get("monitor-activity").unwrap().as_deref(),
+        sess.options()
+            .get("monitor-activity")
+            .unwrap()
+            .effective
+            .as_deref(),
         Some("off")
     );
 
     // Toggle back to on
     sess.options()
-        .set(
+        .set_with(
             "monitor-activity",
             SetOptionOptions {
                 value: None,
@@ -285,7 +308,11 @@ fn test_option_toggle_without_value() {
         )
         .unwrap();
     assert_eq!(
-        sess.options().get("monitor-activity").unwrap().as_deref(),
+        sess.options()
+            .get("monitor-activity")
+            .unwrap()
+            .effective
+            .as_deref(),
         Some("on")
     );
 }
@@ -298,7 +325,7 @@ fn test_array_options_sparse_indexing() {
 
     // Set sparse array entries
     sess.options()
-        .set(
+        .set_with(
             "command-alias[110]",
             SetOptionOptions {
                 value: Some("val_10".to_string()),
@@ -308,7 +335,7 @@ fn test_array_options_sparse_indexing() {
         .unwrap();
 
     sess.options()
-        .set(
+        .set_with(
             "command-alias[150]",
             SetOptionOptions {
                 value: Some("val_50".to_string()),
@@ -345,9 +372,11 @@ fn test_array_options_update_array() {
         },
     ];
 
-    sess.options()
+    let result = sess
+        .options()
         .update_array("command-alias", &updates)
         .unwrap();
+    assert_eq!(result.applied, vec![0, 1]);
 
     let entries = sess.options().array("command-alias").unwrap();
     assert!(
@@ -375,6 +404,34 @@ fn test_array_options_update_array() {
     assert!(entries_after.iter().any(|e| return e.index == 140));
 }
 
+#[test]
+fn invalid_array_update_does_not_apply_earlier_steps() {
+    let server = TmuxTestServer::new().unwrap();
+    let session = server.require_session("fixture").unwrap();
+    let options = session.options();
+    let updates = [
+        ArrayUpdate {
+            index: 200,
+            value: Some("first=display-message first".into()),
+        },
+        ArrayUpdate {
+            index: 201,
+            value: Some("invalid\0value".into()),
+        },
+    ];
+    assert!(matches!(
+        options.update_array("command-alias", &updates),
+        Err(Error::InvalidArgument(_))
+    ));
+    assert!(
+        !options
+            .array("command-alias")
+            .unwrap()
+            .iter()
+            .any(|entry| return entry.index == 200)
+    );
+}
+
 /// Tests environment variable lifecycle: set, get, unset, and remove.
 #[test]
 fn test_environment_variables_lifecycle() {
@@ -385,15 +442,16 @@ fn test_environment_variables_lifecycle() {
     // Set variable
     env.set("TEST_PORT_VAR", "my_secret_val").unwrap();
     let val = env.get("TEST_PORT_VAR").unwrap();
-    assert_eq!(val.as_deref(), Some("my_secret_val"));
+    assert_eq!(val.value.as_deref(), Some("my_secret_val"));
+    assert!(!val.unset);
 
-    // Unset variable (marks as unset)
+    // Unset deletes the entry; remove marks it for removal from child environments.
     env.unset("TEST_PORT_VAR").unwrap();
     let val_unset = env.get("TEST_PORT_VAR").unwrap();
-    assert_eq!(val_unset, None);
-
-    // Remove variable completely
+    assert_eq!(val_unset.value, None);
+    assert!(!val_unset.unset);
     env.remove("TEST_PORT_VAR").unwrap();
+    assert!(env.get("TEST_PORT_VAR").unwrap().unset);
 }
 
 /// Tests hidden environment variables (-h flag) in global environment scope.
@@ -403,8 +461,12 @@ fn test_environment_hidden_variables() {
     let env = server.global_environment();
 
     env.set_hidden("RSTMUX_HIDDEN_ENV", "classified").unwrap();
-    let val = env.get("RSTMUX_HIDDEN_ENV").unwrap();
-    assert_eq!(val.as_deref(), Some("classified"));
+    assert_eq!(env.get("RSTMUX_HIDDEN_ENV").unwrap().value, None);
+    let val = env
+        .get_with("RSTMUX_HIDDEN_ENV", GetEnvironmentOptions { hidden: true })
+        .unwrap();
+    assert_eq!(val.value.as_deref(), Some("classified"));
+    assert!(val.hidden);
 }
 
 /// Tests listing environment variables and finding set entries.
@@ -417,13 +479,19 @@ fn test_environment_list_entries() {
     env.set("RSTMUX_LIST_A", "val_a").unwrap();
     env.set("RSTMUX_LIST_B", "val_b").unwrap();
 
-    let map = env.list().unwrap();
+    let entries = env.list().unwrap();
     assert_eq!(
-        map.get("RSTMUX_LIST_A").and_then(|v| return v.as_deref()),
+        entries
+            .iter()
+            .find(|entry| return entry.name == "RSTMUX_LIST_A")
+            .and_then(|entry| return entry.value.value.as_deref()),
         Some("val_a")
     );
     assert_eq!(
-        map.get("RSTMUX_LIST_B").and_then(|v| return v.as_deref()),
+        entries
+            .iter()
+            .find(|entry| return entry.name == "RSTMUX_LIST_B")
+            .and_then(|entry| return entry.value.value.as_deref()),
         Some("val_b")
     );
 }
@@ -436,25 +504,28 @@ fn test_typed_options_boundary_values() {
 
     // Server escape-time at 0 ms
     server.options().set_escape_time(0).unwrap();
-    assert_eq!(server.options().escape_time().unwrap(), Some(0));
+    assert_eq!(server.options().escape_time().unwrap().effective, Some(0));
 
     // Server buffer-limit
     server.options().set_buffer_limit(10).unwrap();
-    assert_eq!(server.options().buffer_limit().unwrap(), Some(10));
+    assert_eq!(server.options().buffer_limit().unwrap().effective, Some(10));
 
     // Session mouse flag toggle
     sess.options().set_mouse(true).unwrap();
-    assert_eq!(sess.options().mouse().unwrap(), Some(true));
+    assert_eq!(sess.options().mouse().unwrap().effective, Some(true));
     sess.options().set_mouse(false).unwrap();
-    assert_eq!(sess.options().mouse().unwrap(), Some(false));
+    assert_eq!(sess.options().mouse().unwrap().effective, Some(false));
 
     // Session history-limit
     sess.options().set_history_limit(2000).unwrap();
-    assert_eq!(sess.options().history_limit().unwrap(), Some(2000));
+    assert_eq!(
+        sess.options().history_limit().unwrap().effective,
+        Some(2000)
+    );
 
     // Session titles flag
     sess.options().set_titles(true).unwrap();
-    assert_eq!(sess.options().titles().unwrap(), Some(true));
+    assert_eq!(sess.options().titles().unwrap().effective, Some(true));
 }
 
 /// Tests schema validation: invalid option names, NUL characters, and empty names are rejected.
@@ -464,15 +535,17 @@ fn test_options_validation_invalid_inputs() {
     let sess = server.require_session("fixture").unwrap();
 
     // Empty option name
-    let err_empty = sess.options().set("", SetOptionOptions::default());
+    let err_empty = sess.options().set_with("", SetOptionOptions::default());
     assert!(matches!(err_empty, Err(Error::InvalidArgument(_))));
 
     // Option name with embedded NUL
-    let err_nul_name = sess.options().set("opt\0name", SetOptionOptions::default());
+    let err_nul_name = sess
+        .options()
+        .set_with("opt\0name", SetOptionOptions::default());
     assert!(matches!(err_nul_name, Err(Error::InvalidArgument(_))));
 
     // Option value with embedded NUL
-    let err_nul_val = sess.options().set(
+    let err_nul_val = sess.options().set_with(
         "@valid_name",
         SetOptionOptions {
             value: Some("val\0embedded".to_string()),

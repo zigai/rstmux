@@ -3,18 +3,20 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use crate::command::CommandArg;
+use crate::control::PaneOutputSetting;
 use crate::create::{Program, Size, build_program_args};
 use crate::error::{Error, Result};
 use crate::input::Key;
-use crate::wire::{literal_format, path_to_str, valid_string};
+use crate::wire::{literal_format, literal_format_path, valid_string};
 
 /// Status flag assigned to an attached client terminal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ClientFlag(pub String);
 
 impl ClientFlag {
-    /// Read-only client terminal (`readonly`).
-    pub const READ_ONLY: &'static str = "readonly";
+    /// Read-only client terminal (`read-only`).
+    pub const READ_ONLY: &'static str = "read-only";
     /// Suspended client terminal (`suspended`).
     pub const SUSPENDED: &'static str = "suspended";
     /// Wait for exit client (`waitexit`).
@@ -116,6 +118,8 @@ pub struct MenuOptions {
     pub y: Option<String>,
     /// Menu style specification (`-s` flag).
     pub style: Option<String>,
+    /// Selected menu item style specification (`-H` flag).
+    pub selected_style: Option<String>,
     /// Border style specification (`-S` flag).
     pub border_style: Option<String>,
     /// Border line style (`-b` flag, e.g. "single", "double", "heavy", "simple", "rounded").
@@ -179,7 +183,7 @@ pub struct PromptOptions {
 }
 
 /// Options for refreshing a client terminal via `refresh-client`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RefreshOptions {
     /// Refresh status line (`-S` flag).
     pub status: bool,
@@ -197,6 +201,10 @@ pub struct RefreshOptions {
     pub size: Option<Size>,
     /// Request clipboard update from terminal (`-l` flag).
     pub clipboard: bool,
+    /// Native client flag updates (`-f`).
+    pub flags: Vec<String>,
+    /// Pane output policy updates (`-A`).
+    pub pane_actions: Vec<PaneOutputSetting>,
 }
 
 /// Options for displaying pane numbers via `display-panes`.
@@ -239,6 +247,7 @@ pub(crate) fn menu_args(menu: &Menu, opts: &MenuOptions) -> Result<Vec<String>> 
     push_text_option(&mut args, "-y", opts.y.as_ref())?;
     push_text_option(&mut args, "-s", opts.style.as_ref())?;
     push_text_option(&mut args, "-S", opts.border_style.as_ref())?;
+    push_text_option(&mut args, "-H", opts.selected_style.as_ref())?;
     push_text_option(&mut args, "-b", opts.border_lines.as_ref())?;
 
     for item in &menu.items {
@@ -250,7 +259,7 @@ pub(crate) fn menu_args(menu: &Menu, opts: &MenuOptions) -> Result<Vec<String>> 
 /// Builds `display-popup` flags and program after the caller's target flag.
 ///
 /// The start directory uses `-d`; `-c` names the target client for this command.
-pub(crate) fn popup_args(opts: &PopupOptions) -> Result<Vec<String>> {
+pub(crate) fn popup_args(opts: &PopupOptions) -> Result<Vec<CommandArg>> {
     let mut args = Vec::new();
 
     if opts.no_border {
@@ -287,11 +296,11 @@ pub(crate) fn popup_args(opts: &PopupOptions) -> Result<Vec<String>> {
         args.push("-T".to_string());
         args.push(literal_format(title));
     }
-    if let Some(dir) = &opts.dir {
-        let dir_str = path_to_str(dir, "directory")?;
+    let mut args: Vec<CommandArg> = args.into_iter().map(CommandArg::Text).collect();
 
-        args.push("-d".to_string());
-        args.push(literal_format(dir_str));
+    if let Some(dir) = &opts.dir {
+        args.push(CommandArg::Text("-d".to_string()));
+        args.push(CommandArg::Path(literal_format_path(dir)?));
     }
     args.extend(build_program_args(
         None,
@@ -307,9 +316,15 @@ pub(crate) fn prompt_args(prompt_text: &str, opts: &PromptOptions) -> Result<Vec
     if !valid_string(prompt_text) {
         return Err(Error::InvalidArgument("prompt contains NUL".to_string()));
     }
+    if opts.single_char && opts.numeric {
+        return Err(Error::InvalidArgument(
+            "prompt cannot be both single-character and numeric".to_string(),
+        ));
+    }
     // Without -b the prompt blocks the invoking client until a user answers it.
     let mut args = vec![
         "-b".to_string(),
+        "-l".to_string(),
         "-p".to_string(),
         literal_format(prompt_text),
     ];
@@ -329,6 +344,11 @@ pub(crate) fn prompt_args(prompt_text: &str, opts: &PromptOptions) -> Result<Vec
         args.push(literal_format(default_text));
     }
     if let Some(template) = &opts.template {
+        if !valid_string(template) {
+            return Err(Error::InvalidArgument(
+                "prompt template contains NUL".to_string(),
+            ));
+        }
         args.push("--".to_string());
         args.push(template.clone());
     }

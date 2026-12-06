@@ -2,25 +2,41 @@
 
 use std::collections::HashMap;
 use std::env;
+use std::ffi::OsString;
 use std::fs;
+use std::io::{self, Write};
 use std::ops::Deref;
 use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
 use crate::command::{Command, RunOptions};
-use crate::config::{Config, Limits, LogLevel, Socket, StartPolicy, Utf8Mode};
+use crate::config::{Config, Socket, StartPolicy};
 use crate::create::{NewSessionOptions, Program, Size};
-use crate::error::Result;
-use crate::server::Server;
+use crate::error::{Error, Result};
+use crate::executor::OperationBudget;
+use crate::server::{Server, ServerIdentity};
+
+mod ownership;
+
+use ownership::OwnedProcess;
 
 /// An isolated, real tmux daemon fixture with an initial session named `"fixture"`.
 ///
-/// Automatically kills the daemon and removes the socket on [`Drop`].
+/// Call [`Self::close`] to observe cleanup failures. Drop performs bounded best-effort
+/// cleanup and retains the private directory if process exit cannot be established.
 #[derive(Debug)]
 pub struct TmuxTestServer {
     server: Server,
-    _dir: TempDir,
+    dir: Option<TempDir>,
+    directory: PathBuf,
+    token: String,
+    baseline: Option<ownership::Baseline>,
+    processes: Vec<OwnedProcess>,
+    identity: Option<ServerIdentity>,
+    removed: bool,
 }
 
 impl TmuxTestServer {
@@ -31,44 +47,86 @@ impl TmuxTestServer {
     /// Returns an I/O error if the directory or configuration file cannot be created,
     /// or a tmux error if the initial session cannot start.
     pub fn new() -> Result<Self> {
-        let dir = TempDir::new()?;
-        let socket_path = dir.path().join("s");
-        let config_file = dir.path().join("tmux.conf");
+        let mut environment: HashMap<OsString, OsString> = HashMap::new();
+        for name in [
+            "PATH", "HOME", "SHELL", "TERM", "LANG", "LC_ALL", "LC_CTYPE",
+        ] {
+            if let Some(value) = env::var_os(name) {
+                environment.insert(name.into(), value);
+            }
+        }
 
+        environment
+            .entry("SHELL".into())
+            .or_insert_with(|| return "/bin/sh".into());
+        environment
+            .entry("TERM".into())
+            .or_insert_with(|| return "xterm-256color".into());
+        let binary = env::var_os("TMUX_TEST_BINARY")
+            .map_or_else(|| return PathBuf::from("tmux"), PathBuf::from);
+        // Resolve binary/configuration errors before starting any daemon.
+        let validated = Server::new(Config {
+            binary,
+            env: Some(environment),
+            ..Config::default()
+        })?;
+        let cache = match env::var_os("XDG_CACHE_HOME").filter(|value| return !value.is_empty()) {
+            Some(path) => PathBuf::from(path),
+            None => PathBuf::from(env::var_os("HOME").ok_or_else(|| {
+                return io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "fixture cache requires HOME or XDG_CACHE_HOME",
+                );
+            })?)
+            .join(".cache"),
+        };
+        let cache = if cache.is_absolute() {
+            cache
+        } else {
+            env::current_dir()?.join(cache)
+        };
+        let cache = cache.join("rstmux-tests");
+        fs::create_dir_all(&cache)?;
+        let dir = tempfile::Builder::new().prefix("f").tempdir_in(cache)?;
+        let directory = dir.path().to_path_buf();
+        let config_file = directory.join("c");
         fs::write(&config_file, b"")?;
 
-        let mut env = HashMap::new();
-
-        if let Ok(p) = env::var("PATH") {
-            env.insert("PATH".to_string(), p);
-        }
-        env.insert("HOME".to_string(), dir.path().display().to_string());
-        env.insert("SHELL".to_string(), "/bin/sh".to_string());
-        env.insert("TERM".to_string(), "xterm-256color".to_string());
-        env.insert("LC_ALL".to_string(), "C.UTF-8".to_string());
-        let binary = env::var("TMUX_TEST_BINARY")
-            .ok()
-            .map_or_else(|| return PathBuf::from("tmux"), PathBuf::from);
-
-        let config = Config {
-            binary,
-            socket: Some(Socket::Path(socket_path)),
-            config_file: Some(config_file),
-            env: Some(env),
-            dir: Some(dir.path().to_path_buf()),
-            limits: Limits::default(),
-            utf8: Utf8Mode::Default,
-            colors_256: false,
-            terminal_features: Vec::new(),
-            log_level: LogLevel::None,
-            login_shell: false,
+        // A pre-token snapshot distinguishes unrelated pre-existing processes
+        // whose environments this user is not permitted to inspect.
+        let baseline = ownership::Baseline::snapshot().ok();
+        let mut random = [0_u8; 16];
+        getrandom::fill(&mut random).map_err(io::Error::other)?;
+        let token = random
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let mut config = validated.frozen_config().clone();
+        config.socket = Some(Socket::Path(directory.join("s")));
+        config.config_file = Some(config_file);
+        config.dir = Some(directory.clone());
+        config
+            .env
+            .as_mut()
+            .ok_or_else(|| {
+                return Error::Inconsistent(
+                    "fixture configuration has no frozen environment".into(),
+                );
+            })?
+            .insert("TMUX_FIXTURE_ID".into(), token.clone().into());
+        let server = Server::new(config)?;
+        let mut fixture = Self {
+            server,
+            dir: Some(dir),
+            directory,
+            token,
+            baseline,
+            processes: Vec::new(),
+            identity: None,
+            removed: false,
         };
 
-        let server = Server::new(config)?;
-        // Owning the fixture before starting tmux lets Drop stop a daemon whose
-        // initial session could not be created.
-        let fixture = Self { server, _dir: dir };
-        fixture.server.new_session(
+        let startup = fixture.server.new_session(
             NewSessionOptions::default()
                 .name("fixture")
                 .program(Program::exec("/bin/sh"))
@@ -76,9 +134,183 @@ impl TmuxTestServer {
                     width: 100,
                     height: 30,
                 }),
-        )?;
-
+        );
+        if let Err(primary) = startup {
+            return match fixture.close() {
+                Ok(()) => Err(primary),
+                Err(cleanup) => Err(Error::Cleanup {
+                    primary: Box::new(primary),
+                    cleanup: Box::new(cleanup),
+                }),
+            };
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let acquisition = OperationBudget::until(fixture.server.limits(), deadline)
+            .and_then(|budget| return fixture.server.probe_budget(&budget))
+            .map(|info| {
+                fixture.identity = Some(info.identity);
+                // Unavailable ownership evidence must not authorize cleanup.
+                drop(fixture.capture(deadline));
+            });
+        if let Err(primary) = acquisition {
+            return match fixture.close() {
+                Ok(()) => Err(primary),
+                Err(cleanup) => Err(Error::Cleanup {
+                    primary: Box::new(primary),
+                    cleanup: Box::new(cleanup),
+                }),
+            };
+        }
         return Ok(fixture);
+    }
+
+    /// Stops fixture-owned processes and removes the private directory.
+    ///
+    /// Cleanup waits up to five seconds for graceful exit, then up to two seconds
+    /// for proven-owned stragglers. An unsuccessful call retains ownership evidence
+    /// and the directory so a later call can finish cleanup.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ShutdownIncomplete`] when ownership or process exit cannot
+    /// be established, or an I/O error when directory removal fails.
+    pub fn close(&mut self) -> Result<()> {
+        if self.removed {
+            return Ok(());
+        }
+        let graceful = Instant::now() + Duration::from_secs(5);
+
+        if self.graceful(graceful) {
+            return self.remove_directory();
+        }
+        let force = Instant::now() + Duration::from_secs(2);
+        self.force(force)?;
+        return self.remove_directory();
+    }
+
+    fn capture(&mut self, deadline: Instant) -> Result<bool> {
+        self.processes
+            .retain(|process| return process.is_alive().unwrap_or(true));
+        let baseline = self.baseline.as_ref().ok_or(Error::ShutdownIncomplete)?;
+        let sweep = ownership::sweep(baseline, &self.token, deadline)?;
+        let mut complete = sweep.complete;
+        for process in sweep.processes {
+            let mut duplicate = false;
+            self.processes.retain(|known| {
+                if known.pid() != process.pid() {
+                    return true;
+                }
+                match known.is_alive() {
+                    Ok(true) => {
+                        duplicate = true;
+                        return true;
+                    }
+                    Ok(false) => return false,
+                    Err(_) => {
+                        complete = false;
+                        return true;
+                    }
+                }
+            });
+            if !duplicate {
+                self.processes.push(process);
+            }
+        }
+
+        return Ok(complete);
+    }
+
+    fn request_shutdown(&mut self, deadline: Instant) -> Result<bool> {
+        let budget = OperationBudget::until(self.server.limits(), deadline)?;
+        let info = match self.server.probe_budget(&budget) {
+            Ok(info) => info,
+            Err(error) if matches!(error.root_cause(), Error::NoServer) => return Ok(true),
+            Err(_) => return Ok(false),
+        };
+        // A private pathname alone is not ownership evidence.
+        #[cfg(target_os = "linux")]
+        if !self.processes.iter().any(|process| {
+            return process.pid() == info.identity.pid && matches!(process.is_alive(), Ok(true));
+        }) {
+            match ownership::acquire(info.identity.pid, &self.token) {
+                Ok(Some(process)) => self.processes.push(process),
+                Ok(None) => return Ok(false),
+                // If proc or pidfds are unavailable, the initial daemon can
+                // still receive an identity-guarded socket shutdown. No PID
+                // signal or successful cleanup is inferred from this fallback.
+                Err(_) if self.identity.as_ref() == Some(&info.identity) => {}
+                Err(_) => return Ok(false),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        if self.identity.as_ref() != Some(&info.identity) {
+            return Ok(false);
+        }
+        self.identity = Some(info.identity.clone());
+        let bound = self.server.with_bound_identity(info.identity);
+        let command = Command::new("kill-server")?;
+        let result = bound.run_typed_budget(
+            &command,
+            RunOptions {
+                start: StartPolicy::ExistingOnly,
+                input: None,
+            },
+            &budget,
+        );
+
+        // Exit and replacement are resolved by the next ownership sweep/probe.
+        if let Ok(result) = result {
+            drop(result.check_success("kill-server"));
+        }
+        return Ok(false);
+    }
+
+    fn graceful(&mut self, deadline: Instant) -> bool {
+        while Instant::now() < deadline {
+            let complete = self.capture(deadline).unwrap_or(false);
+            let absent = self.request_shutdown(deadline).unwrap_or(false);
+
+            if complete && absent && self.processes.is_empty() {
+                return true;
+            }
+            Self::pause(deadline);
+        }
+        return false;
+    }
+
+    fn force(&mut self, deadline: Instant) -> Result<()> {
+        while Instant::now() < deadline {
+            let complete = self.capture(deadline).unwrap_or(false);
+            for process in &self.processes {
+                process.kill()?;
+            }
+            let absent = self.request_shutdown(deadline).unwrap_or(false);
+
+            if complete && absent && self.processes.is_empty() {
+                return Ok(());
+            }
+            Self::pause(deadline);
+        }
+        return Err(Error::ShutdownIncomplete);
+    }
+
+    fn pause(deadline: Instant) {
+        if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            thread::sleep(remaining.min(Duration::from_millis(20)));
+        }
+    }
+
+    fn remove_directory(&mut self) -> Result<()> {
+        match fs::remove_dir_all(&self.directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        if let Some(dir) = self.dir.take() {
+            let _retained = dir.keep();
+        }
+        self.removed = true;
+        return Ok(());
     }
 
     /// Returns a reference to the underlying [`Server`].
@@ -98,16 +330,26 @@ impl Deref for TmuxTestServer {
 
 impl Drop for TmuxTestServer {
     fn drop(&mut self) {
-        // The socket lives in this fixture's private directory, so whatever daemon
-        // answers on it belongs to the fixture; no PID can be reused onto it.
-        if let Ok(command) = Command::new("kill-server") {
-            // The daemon may already have exited; Drop has no error channel for cleanup.
-            drop(self.server.run_with(
-                &command,
-                RunOptions {
-                    start: StartPolicy::ExistingOnly,
-                    input: None,
-                },
+        if self.removed {
+            return;
+        }
+        // Unlike explicit close, Drop has one two-second total budget. Reserve
+        // most of it for pidfd termination even when a stopped daemon cannot reply.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let graceful = Instant::now() + Duration::from_millis(200);
+        let cleaned = self.graceful(graceful) || self.force(deadline).is_ok();
+
+        if cleaned && self.remove_directory().is_ok() {
+            return;
+        }
+        if let Some(dir) = self.dir.take() {
+            let path = dir.keep();
+            // Drop is the terminal, best-effort diagnostic boundary; a broken
+            // stderr must not panic or undo retention of the private directory.
+            drop(writeln!(
+                io::stderr(),
+                "rstmux fixture cleanup incomplete; retained {}",
+                path.display()
             ));
         }
     }

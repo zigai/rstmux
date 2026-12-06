@@ -1,13 +1,45 @@
 //! Global and session-scoped tmux environment variable management.
 
-use std::collections::HashMap;
-
 use crate::command::{Command, RunOptions};
 use crate::config::StartPolicy;
 use crate::error::{Error, Result};
 use crate::handles::SessionId;
 use crate::server::Server;
 use crate::wire::valid_string;
+
+/// An environment value, distinguishing missing entries from removal directives.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnvironmentValue {
+    /// Present values include the empty string; missing and removed entries have no value.
+    pub value: Option<String>,
+    /// Whether tmux explicitly strips this variable from child environments.
+    pub unset: bool,
+    /// Whether the read selected the hidden environment table.
+    pub hidden: bool,
+}
+
+/// One environment entry in the order returned by tmux.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvironmentEntry {
+    /// Variable name.
+    pub name: String,
+    /// Value and removal state.
+    pub value: EnvironmentValue,
+}
+
+/// Options for reading a single environment variable.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GetEnvironmentOptions {
+    /// Select hidden environment variables explicitly.
+    pub hidden: bool,
+}
+
+/// Options for listing environment variables.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ListEnvironmentOptions {
+    /// Include hidden environment variables.
+    pub hidden: bool,
+}
 
 /// Scope target for tmux environment variables (`set-environment` / `show-environment`).
 #[derive(Debug, Clone)]
@@ -35,75 +67,65 @@ impl EnvironmentScope {
         };
     }
 
-    /// Retrieves the value of an environment variable.
-    ///
-    /// Returns `Ok(Some(val))` if set, `Ok(None)` if unset or removed, or an error.
+    /// Retrieves a normal environment variable, preserving missing, removed, and empty states.
     ///
     /// # Errors
     ///
-    /// Fails for an invalid variable name, a tmux command or daemon failure, or invalid UTF-8
-    /// in the response.
-    pub fn get(&self, name: &str) -> Result<Option<String>> {
+    /// Fails for an invalid name, a tmux failure, invalid UTF-8, or malformed output.
+    pub fn get(&self, name: &str) -> Result<EnvironmentValue> {
+        return self.get_with(name, GetEnvironmentOptions::default());
+    }
+
+    /// Retrieves an environment variable with an explicit hidden-table selection.
+    ///
+    /// # Errors
+    ///
+    /// Fails for an invalid name, a tmux failure, invalid UTF-8, or malformed output.
+    pub fn get_with(&self, name: &str, opts: GetEnvironmentOptions) -> Result<EnvironmentValue> {
         if !valid_stored_name(name) {
             return Err(Error::InvalidArgument(format!(
                 "invalid env name: {name:?}"
             )));
         }
-
-        let mut args = Vec::new();
-
-        if let Some(s) = &self.session_id {
-            args.push("-t".to_string());
-            args.push(s.to_string());
-        } else {
-            args.push("-g".to_string());
+        if !self.server.support().scalar_reads {
+            return Err(Error::TransportUnsupported("environment reads".to_string()));
         }
-        args.push("--".to_string());
-        args.push(name.to_string());
+        let mut args = self.base_args();
 
-        let mut out = String::new();
-
-        for hidden in [false, true] {
-            if hidden {
-                args.insert(0, "-h".to_string());
-            }
-            let cmd = Command::with_args("show-environment", &args)?;
-            let res = self.server.run_typed(
-                &cmd,
-                RunOptions {
-                    start: StartPolicy::ExistingOnly,
-                    input: None,
-                },
-            )?;
-            if res.exit_code != Some(0)
-                && String::from_utf8_lossy(&res.stderr).trim()
-                    == format!("unknown variable: {name}")
-            {
-                continue;
-            }
-            res.check_success(cmd.name())?;
-            out = res.into_stdout_string()?;
-
-            if !out.is_empty() {
-                break;
-            }
+        if opts.hidden {
+            args.push("-h".to_string());
         }
-
-        if out.is_empty() {
-            return Ok(None);
+        args.extend(["-s".to_string(), "--".to_string(), name.to_string()]);
+        let cmd = Command::with_args("show-environment", &args)?;
+        let res = self.server.run_typed(
+            &cmd,
+            RunOptions {
+                start: StartPolicy::ExistingOnly,
+                input: None,
+            },
+        )?;
+        if res.exit_code != Some(0)
+            && res.stdout.is_empty()
+            && res.stderr == format!("unknown variable: {name}\n").as_bytes()
+        {
+            return Ok(EnvironmentValue {
+                hidden: opts.hidden,
+                ..EnvironmentValue::default()
+            });
         }
-
-        let stripped = out.strip_suffix('\n').unwrap_or(&out);
-        let stripped = stripped.strip_suffix('\r').unwrap_or(stripped);
-
-        if stripped.strip_prefix('-') == Some(name) {
-            return Ok(None);
+        res.check_success(cmd.name())?;
+        let entries = parse_shell_environment(&res.stdout_string()?, opts.hidden)?;
+        let mut entries = entries.into_iter();
+        let Some(entry) = entries.next() else {
+            return Ok(EnvironmentValue {
+                hidden: opts.hidden,
+                ..EnvironmentValue::default()
+            });
+        };
+        if entry.name != name || entries.next().is_some() {
+            return Err(environment_protocol_error());
         }
-
-        if let Some((_, val)) = stripped.split_once('=') {
-            return Ok(Some(val.to_string()));
-        }
-        return Ok(Some(String::new()));
+        return Ok(entry.value);
     }
 
     /// Sets an environment variable in this scope.
@@ -112,36 +134,7 @@ impl EnvironmentScope {
     ///
     /// Fails for an invalid name, a value containing NUL, or a tmux command or daemon failure.
     pub fn set(&self, name: &str, value: &str) -> Result<()> {
-        if !valid_stored_name(name) {
-            return Err(Error::InvalidArgument(format!(
-                "invalid env name: {name:?}"
-            )));
-        }
-        if !valid_string(value) {
-            return Err(Error::InvalidArgument("value contains NUL".to_string()));
-        }
-
-        let mut args = Vec::new();
-
-        if let Some(s) = &self.session_id {
-            args.push("-t".to_string());
-            args.push(s.to_string());
-        } else {
-            args.push("-g".to_string());
-        }
-        args.push("--".to_string());
-        args.push(name.to_string());
-        args.push(value.to_string());
-
-        let cmd = Command::with_args("set-environment", &args)?;
-        self.server.run_checked(
-            &cmd,
-            RunOptions {
-                start: StartPolicy::ExistingOnly,
-                input: None,
-            },
-        )?;
-        return Ok(());
+        return self.change(name, Some(value), None);
     }
 
     /// Sets a hidden environment variable (`-h` flag).
@@ -150,125 +143,46 @@ impl EnvironmentScope {
     ///
     /// Fails for an invalid name, a value containing NUL, or a tmux command or daemon failure.
     pub fn set_hidden(&self, name: &str, value: &str) -> Result<()> {
-        if !valid_stored_name(name) {
-            return Err(Error::InvalidArgument(format!(
-                "invalid env name: {name:?}"
-            )));
-        }
-        if !valid_string(value) {
-            return Err(Error::InvalidArgument("value contains NUL".to_string()));
-        }
-
-        let mut args = vec!["-h".to_string()];
-        if let Some(s) = &self.session_id {
-            args.push("-t".to_string());
-            args.push(s.to_string());
-        } else {
-            args.push("-g".to_string());
-        }
-        args.push("--".to_string());
-        args.push(name.to_string());
-        args.push(value.to_string());
-
-        let cmd = Command::with_args("set-environment", &args)?;
-        self.server.run_checked(
-            &cmd,
-            RunOptions {
-                start: StartPolicy::ExistingOnly,
-                input: None,
-            },
-        )?;
-        return Ok(());
+        return self.change(name, Some(value), Some("-h"));
     }
 
-    /// Marks an environment variable as unset (`set-environment -u`).
+    /// Deletes an environment variable from this table (`set-environment -u`).
     ///
     /// # Errors
     ///
     /// Fails for an invalid name or a tmux command or daemon failure.
     pub fn unset(&self, name: &str) -> Result<()> {
-        if !valid_stored_name(name) {
-            return Err(Error::InvalidArgument(format!(
-                "invalid env name: {name:?}"
-            )));
-        }
-
-        let mut args = vec!["-u".to_string()];
-        if let Some(s) = &self.session_id {
-            args.push("-t".to_string());
-            args.push(s.to_string());
-        } else {
-            args.push("-g".to_string());
-        }
-        args.push("--".to_string());
-        args.push(name.to_string());
-
-        let cmd = Command::with_args("set-environment", &args)?;
-        self.server.run_checked(
-            &cmd,
-            RunOptions {
-                start: StartPolicy::ExistingOnly,
-                input: None,
-            },
-        )?;
-        return Ok(());
+        return self.change(name, None, Some("-u"));
     }
 
-    /// Removes an environment variable from the table completely (`set-environment -r`).
+    /// Marks an environment variable for removal from child environments (`set-environment -r`).
     ///
     /// # Errors
     ///
     /// Fails for an invalid name or a tmux command or daemon failure.
     pub fn remove(&self, name: &str) -> Result<()> {
-        if !valid_stored_name(name) {
-            return Err(Error::InvalidArgument(format!(
-                "invalid env name: {name:?}"
-            )));
-        }
-
-        let mut args = vec!["-r".to_string()];
-        if let Some(s) = &self.session_id {
-            args.push("-t".to_string());
-            args.push(s.to_string());
-        } else {
-            args.push("-g".to_string());
-        }
-        args.push("--".to_string());
-        args.push(name.to_string());
-
-        let cmd = Command::with_args("set-environment", &args)?;
-        self.server.run_checked(
-            &cmd,
-            RunOptions {
-                start: StartPolicy::ExistingOnly,
-                input: None,
-            },
-        )?;
-        return Ok(());
+        return self.change(name, None, Some("-r"));
     }
 
-    /// Lists all environment variables in this scope.
-    ///
-    /// Variables marked for removal from the child environment map to `None`.
+    /// Lists normal environment entries in tmux order.
     ///
     /// # Errors
     ///
-    /// Fails if tmux cannot list the variables, or if its output is invalid UTF-8 or
-    /// malformed shell-quoted environment data.
-    pub fn list(&self) -> Result<HashMap<String, Option<String>>> {
-        let mut args = Vec::new();
+    /// Fails on a tmux failure, invalid UTF-8, or malformed shell-quoted output.
+    pub fn list(&self) -> Result<Vec<EnvironmentEntry>> {
+        return self.list_with(ListEnvironmentOptions::default());
+    }
 
-        if let Some(s) = &self.session_id {
-            args.push("-t".to_string());
-            args.push(s.to_string());
-        } else {
-            args.push("-g".to_string());
+    /// Lists environment entries with explicit hidden-table selection, in tmux order.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a tmux failure, invalid UTF-8, or malformed shell-quoted output.
+    pub fn list_with(&self, opts: ListEnvironmentOptions) -> Result<Vec<EnvironmentEntry>> {
+        if !self.server.support().scalar_reads {
+            return Err(Error::TransportUnsupported("environment reads".to_string()));
         }
-        // Plain output cannot distinguish an embedded newline from the next entry;
-        // `-s` quotes every value unambiguously.
-        args.push("-s".to_string());
-
-        let cmd = Command::with_args("show-environment", &args)?;
+        let cmd = self.list_command(opts)?;
         let res = self.server.run_checked(
             &cmd,
             RunOptions {
@@ -276,8 +190,61 @@ impl EnvironmentScope {
                 input: None,
             },
         )?;
+        return parse_shell_environment(&res.stdout_string()?, opts.hidden);
+    }
 
-        return parse_shell_environment(&res.stdout_string()?);
+    pub(crate) fn list_command(&self, opts: ListEnvironmentOptions) -> Result<Command> {
+        let mut args = self.base_args();
+
+        if opts.hidden {
+            args.push("-h".to_string());
+        }
+        args.push("-s".to_string());
+        return Command::with_args("show-environment", &args);
+    }
+
+    fn base_args(&self) -> Vec<String> {
+        return self.session_id.as_ref().map_or_else(
+            || return vec!["-g".to_string()],
+            |session| return vec!["-t".to_string(), session.to_string()],
+        );
+    }
+
+    pub(crate) fn change_command(
+        &self,
+        name: &str,
+        value: Option<&str>,
+        flag: Option<&str>,
+    ) -> Result<Command> {
+        if !valid_stored_name(name) {
+            return Err(Error::InvalidArgument(format!(
+                "invalid env name: {name:?}"
+            )));
+        }
+        if value.is_some_and(|value| return !valid_string(value)) {
+            return Err(Error::InvalidArgument("value contains NUL".to_string()));
+        }
+        let mut args = self.base_args();
+
+        if let Some(flag) = flag {
+            args.push(flag.to_string());
+        }
+        args.extend(["--".to_string(), name.to_string()]);
+        if let Some(value) = value {
+            args.push(value.to_string());
+        }
+        return Command::with_args("set-environment", &args);
+    }
+
+    fn change(&self, name: &str, value: Option<&str>, flag: Option<&str>) -> Result<()> {
+        self.server.run_checked(
+            &self.change_command(name, value, flag)?,
+            RunOptions {
+                start: StartPolicy::ExistingOnly,
+                input: None,
+            },
+        )?;
+        return Ok(());
     }
 }
 
@@ -296,8 +263,11 @@ fn environment_protocol_error() -> Error {
 }
 
 // Decodes `show-environment -s` records: `NAME="escaped"; export NAME;` or `unset NAME;`.
-fn parse_shell_environment(mut rest: &str) -> Result<HashMap<String, Option<String>>> {
-    let mut map = HashMap::new();
+pub(crate) fn parse_shell_environment(
+    mut rest: &str,
+    hidden: bool,
+) -> Result<Vec<EnvironmentEntry>> {
+    let mut entries = Vec::new();
     while !rest.is_empty() {
         if let Some(after) = rest.strip_prefix("unset ") {
             let (name, tail) = after
@@ -306,7 +276,14 @@ fn parse_shell_environment(mut rest: &str) -> Result<HashMap<String, Option<Stri
             if !valid_stored_name(name) {
                 return Err(environment_protocol_error());
             }
-            map.insert(name.to_string(), None);
+            entries.push(EnvironmentEntry {
+                name: name.to_string(),
+                value: EnvironmentValue {
+                    value: None,
+                    unset: true,
+                    hidden,
+                },
+            });
             rest = tail;
             continue;
         }
@@ -321,10 +298,17 @@ fn parse_shell_environment(mut rest: &str) -> Result<HashMap<String, Option<Stri
         rest = tail
             .strip_prefix(&format!("; export {name};\n"))
             .ok_or_else(environment_protocol_error)?;
-        map.insert(name.to_string(), Some(value));
+        entries.push(EnvironmentEntry {
+            name: name.to_string(),
+            value: EnvironmentValue {
+                value: Some(value),
+                unset: false,
+                hidden,
+            },
+        });
     }
 
-    return Ok(map);
+    return Ok(entries);
 }
 
 fn unescape_shell_value(text: &str) -> Result<(String, &str)> {
@@ -363,18 +347,53 @@ mod tests {
 
     #[test]
     fn shell_environment_keeps_embedded_newlines_and_escapes() {
-        let parsed = parse_shell_environment(concat!(
-            "A=\"a\nFORGED=1\"; export A;\n",
-            "B=\"q\\\"\\$\\`\\\\ x'y\"; export B;\n",
-            "unset C;\n",
-            "E=\"\"; export E;\n",
-        ))
+        let parsed = parse_shell_environment(
+            concat!(
+                "A=\"a\nFORGED=1\"; export A;\n",
+                "B=\"q\\\"\\$\\`\\\\ x'y\"; export B;\n",
+                "unset C;\n",
+                "E=\"\"; export E;\n",
+            ),
+            false,
+        )
         .unwrap();
-        assert_eq!(parsed.len(), 4);
-        assert_eq!(parsed["A"].as_deref(), Some("a\nFORGED=1"));
-        assert_eq!(parsed["B"].as_deref(), Some("q\"$`\\ x'y"));
-        assert_eq!(parsed["C"], None);
-        assert_eq!(parsed["E"].as_deref(), Some(""));
+        assert_eq!(
+            parsed,
+            vec![
+                EnvironmentEntry {
+                    name: "A".to_string(),
+                    value: EnvironmentValue {
+                        value: Some("a\nFORGED=1".to_string()),
+                        unset: false,
+                        hidden: false,
+                    },
+                },
+                EnvironmentEntry {
+                    name: "B".to_string(),
+                    value: EnvironmentValue {
+                        value: Some("q\"$`\\ x'y".to_string()),
+                        unset: false,
+                        hidden: false,
+                    },
+                },
+                EnvironmentEntry {
+                    name: "C".to_string(),
+                    value: EnvironmentValue {
+                        value: None,
+                        unset: true,
+                        hidden: false,
+                    },
+                },
+                EnvironmentEntry {
+                    name: "E".to_string(),
+                    value: EnvironmentValue {
+                        value: Some(String::new()),
+                        unset: false,
+                        hidden: false,
+                    },
+                },
+            ]
+        );
     }
 
     #[test]
@@ -385,7 +404,10 @@ mod tests {
             "unset C",
             "=\"x\"; export ;\n",
         ] {
-            assert!(parse_shell_environment(text).is_err(), "accepted {text:?}");
+            assert!(
+                parse_shell_environment(text, false).is_err(),
+                "accepted {text:?}"
+            );
         }
     }
 }

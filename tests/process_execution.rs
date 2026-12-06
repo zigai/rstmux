@@ -1,9 +1,11 @@
 //! Process configuration, deadlines, and operational error propagation.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::{Permissions, set_permissions, write};
 use std::io::{self, ErrorKind};
 use std::num::ParseIntError;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
@@ -55,14 +57,114 @@ fn scripted_server(script: &str, limits: Limits) -> Result<(TempDir, Server)> {
     let server = Server::new(Config {
         binary,
         env: Some(HashMap::from([(
-            "RSTMUX_PROCESS_TEST".to_string(),
-            "preserved".to_string(),
+            "RSTMUX_PROCESS_TEST".into(),
+            "preserved".into(),
         )])),
         dir: Some(directory.path().to_path_buf()),
         limits,
         ..Config::default()
     })?;
     return Ok((directory, server));
+}
+
+#[test]
+fn native_socket_config_and_command_paths_reach_the_process() {
+    let (directory, _) = scripted_server("exit 0", Limits::default()).unwrap();
+    let binary = directory.path().join("argv-probe");
+    write(&binary, b"#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+    set_permissions(&binary, Permissions::from_mode(0o700)).unwrap();
+    wait_until_executable(&binary).unwrap();
+
+    let socket = directory
+        .path()
+        .join(OsString::from_vec(b"sock,\xff".to_vec()));
+    let config_file = directory
+        .path()
+        .join(OsString::from_vec(b"conf,\xfe".to_vec()));
+    let path = PathBuf::from(OsString::from_vec(b"file,\xfd".to_vec()));
+    let server = Server::new(
+        Config::new()
+            .binary(binary)
+            .socket_path(&socket)
+            .config_file(&config_file)
+            .env(HashMap::new()),
+    )
+    .unwrap();
+    let mut command = Command::new("source-file").unwrap();
+    command.arg_path(&path).unwrap();
+    let output = server.run(&command).unwrap();
+    let lines: Vec<_> = output.stdout.split(|byte| return *byte == b'\n').collect();
+    assert!(lines.contains(&socket.as_os_str().as_bytes()));
+    assert!(lines.contains(&config_file.as_os_str().as_bytes()));
+    assert!(lines.contains(&path.as_os_str().as_bytes()));
+}
+
+#[test]
+fn explicit_environment_controls_binary_resolution() {
+    let (directory, _) = scripted_server("exit 0", Limits::default()).unwrap();
+    let missing = Server::new(Config::new().binary("tmux").env(HashMap::new())).unwrap_err();
+    assert!(matches!(&missing, Error::Io(error) if error.kind() == ErrorKind::NotFound));
+    let binary = directory.path().join("selected");
+    write(&binary, b"#!/bin/sh\nprintf chosen").unwrap();
+    set_permissions(&binary, Permissions::from_mode(0o700)).unwrap();
+    wait_until_executable(&binary).unwrap();
+
+    let environment = HashMap::from([("PATH".into(), directory.path().as_os_str().to_owned())]);
+    let server = Server::new(Config::new().binary("selected").env(environment)).unwrap();
+    assert_eq!(
+        server
+            .run(&Command::new("display-message").unwrap())
+            .unwrap()
+            .stdout,
+        b"chosen"
+    );
+    set_permissions(&binary, Permissions::from_mode(0o600)).unwrap();
+    let error = Server::new(Config::new().binary(&binary).env(HashMap::new())).unwrap_err();
+    assert!(matches!(&error, Error::Io(error) if error.kind() == ErrorKind::PermissionDenied));
+}
+
+#[test]
+fn daemon_version_requires_numeric_support_or_openbsd_evidence() {
+    for (version, evidence, supported) in [
+        ("3.5", "1", false),
+        ("3.6", "", true),
+        ("openbsd-7.8", "", false),
+        ("openbsd-7.8", "1", true),
+    ] {
+        let record = format!(
+            "TRST1:5:1:1,1:1,4:/tmp,{}:{version},{}:{evidence},",
+            version.len(),
+            evidence.len(),
+        );
+        let (directory, server) =
+            scripted_server(&format!("printf '%s\\n' '{record}'"), Limits::default()).unwrap();
+        let result = server.probe();
+        if supported {
+            assert_eq!(result.unwrap().version.raw, version);
+        } else {
+            assert!(matches!(
+                result.unwrap_err().root_cause(),
+                Error::Unsupported(_)
+            ));
+        }
+
+        drop(directory);
+    }
+}
+
+#[test]
+fn identity_probe_preserves_non_utf8_socket_bytes() {
+    let (_directory, server) = scripted_server(
+        "printf 'TRST1:5:1:1,1:1,6:/tmp/\\377,3:3.8,1:1,\\n'",
+        Limits::default(),
+    )
+    .unwrap();
+    let info = server.probe().unwrap();
+    assert_eq!(
+        info.identity.socket_path.as_os_str().as_bytes(),
+        b"/tmp/\xff"
+    );
+    assert_eq!(info.raw[2], b"/tmp/\xff");
 }
 
 #[test]
@@ -124,9 +226,16 @@ fn operational_failures_are_not_reported_as_absence() {
             server.has_session("fixture").map(|_| ()),
             server.probe().map(|_| ()),
         ] {
-            assert!(matches!(result, Err(Error::CommandFailed {
-                exit_code: Some(code), stderr, ..
-            }) if code == exit_code && stderr.contains("Permission denied")));
+            let error = result.unwrap_err();
+            assert!(
+                matches!(error.root_cause(), Error::Io(source) if source.kind() == ErrorKind::PermissionDenied)
+            );
+            let output = error.command_result().unwrap();
+            assert_eq!(output.exit_code, Some(exit_code));
+            assert_eq!(
+                output.stderr,
+                b"error connecting to test.sock (Permission denied)\n"
+            );
         }
 
         drop(directory);
@@ -150,10 +259,13 @@ fn session_queries_distinguish_missing_session_from_missing_server() {
     let server =
         Server::new(Config::new().socket_path(directory.path().join("missing.sock"))).unwrap();
     assert!(matches!(
-        server.has_session("fixture"),
-        Err(Error::NoServer)
+        server.has_session("fixture").unwrap_err().root_cause(),
+        Error::NoServer
     ));
-    assert!(matches!(server.probe(), Err(Error::NoServer)));
+    assert!(matches!(
+        server.probe().unwrap_err().root_cause(),
+        Error::NoServer
+    ));
 }
 
 #[test]
@@ -172,7 +284,7 @@ fn auxiliary_process_paths_obey_command_timeout() {
         server.version().map(|_| ()),
         server.usage().map(|_| ()),
     ] {
-        assert!(matches!(result, Err(Error::Timeout)));
+        assert!(matches!(result.unwrap_err().root_cause(), Error::Timeout));
     }
 
     assert!(start.elapsed() < Duration::from_secs(1));
@@ -204,14 +316,10 @@ fn malformed_query_numbers_are_protocol_errors() {
             .iter()
             .map(|value| return format!("{}:{value},", value.len()))
             .collect();
-        let script = if expected_field == "buffer_size" {
-            format!("printf '%s\\n' 'TRST1:{}:{record}'", fields.len())
-        } else {
-            format!(
-                "printf '%s\\n' 'TRST1:4:1:1,1:1,4:/tmp,3:3.8,' 'TRST1:{}:{record}'",
-                fields.len()
-            )
-        };
+        let script = format!(
+            "printf '%s\\n' 'TRST1:5:1:1,1:1,4:/tmp,3:3.8,1:1,' 'TRST1:{}:{record}' 'TRST1:0:'",
+            fields.len()
+        );
         let (_directory, server) = scripted_server(&script, Limits::default()).unwrap();
         let result = match expected_field {
             "session_created" => server.sessions().map(|_| ()),
@@ -227,11 +335,14 @@ fn malformed_query_numbers_are_protocol_errors() {
 
 #[test]
 fn optional_record_numbers_allow_absence_but_reject_invalid_values() {
-    let (_directory, server) =
-        scripted_server("printf '%s\\n' 'TRST1:3:4:test,1:0,0:,'", Limits::default()).unwrap();
+    let (_directory, server) = scripted_server(
+        "printf '%s\\n' 'TRST1:5:1:1,1:1,4:/tmp,3:3.8,1:1,' 'TRST1:3:4:test,1:0,0:,' 'TRST1:0:'",
+        Limits::default(),
+    )
+    .unwrap();
     assert_eq!(server.buffers().unwrap().first().unwrap().created, None);
     let (_directory, server) = scripted_server(
-        "printf '%s\\n' 'TRST1:3:4:test,1:0,3:bad,'",
+        "printf '%s\\n' 'TRST1:5:1:1,1:1,4:/tmp,3:3.8,1:1,' 'TRST1:3:4:test,1:0,3:bad,' 'TRST1:0:'",
         Limits::default(),
     )
     .unwrap();

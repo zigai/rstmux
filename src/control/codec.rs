@@ -138,10 +138,17 @@ fn field_str<'bytes>(bytes: &'bytes [u8], field: &str) -> Result<&'bytes str> {
 // UTF-8 is replaced rather than failing the connection.
 pub(crate) const SUBSCRIPTION_VALUE_PREFIX: &str = "RSTMUX-SUB-1:";
 
-fn subscription_value(bytes: &[u8]) -> String {
+fn subscription_value(bytes: &[u8]) -> Result<(Option<SessionId>, String)> {
     let value = text(bytes);
-    let Some(encoded) = value.strip_prefix(SUBSCRIPTION_VALUE_PREFIX) else {
-        return value;
+    let (session, encoded) = if let Some(tagged) = value.strip_prefix("RSTMUX-SUB-SESSION-1:") {
+        let (session, encoded) = tagged.split_once(':').ok_or_else(|| {
+            return Error::Protocol("invalid subscription session tag".to_string());
+        })?;
+        (Some(SessionId::new(session)?), encoded)
+    } else if let Some(encoded) = value.strip_prefix(SUBSCRIPTION_VALUE_PREFIX) {
+        (None, encoded)
+    } else {
+        return Ok((None, value));
     };
 
     let mut decoded = String::with_capacity(encoded.len());
@@ -164,7 +171,7 @@ fn subscription_value(bytes: &[u8]) -> String {
         }
     }
     decoded.push_str(rest);
-    return decoded;
+    return Ok((session, decoded));
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -355,14 +362,18 @@ fn parse_notification(body: &[u8], received: SystemTime) -> Result<Event> {
             let (name, rest) = next_field(meta);
             let (session, rest) = next_field(rest);
             let (window, rest) = next_field(rest);
-            let (_window_index, rest) = next_field(rest);
+            let (window_index, rest) = next_field(rest);
             let (pane, _) = next_field(rest);
+            let (target_session, value) = subscription_value(value)?;
             return Ok(Event::SubscriptionChanged {
                 name: text(name),
-                session_id: optional_id(session, session_id)?,
+                session_id: target_session.or(optional_id(session, session_id)?),
                 window_id: optional_id(window, window_id)?,
+                window_index: field_str(window_index, "window index")?
+                    .parse::<usize>()
+                    .ok(),
                 pane_id: optional_id(pane, pane_id)?,
-                value: subscription_value(value),
+                value,
                 received,
             });
         }

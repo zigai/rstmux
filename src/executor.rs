@@ -1,21 +1,226 @@
 //! Subprocess execution runner with concurrency throttling, timeouts, and byte limits.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{Error as IoError, ErrorKind, Read, Write};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::{Child, Command as StdCommand, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 use parking_lot::{Condvar, Mutex};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::Errno;
+use rustix::pipe::{PipeFlags, pipe_with};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::command::CommandResult;
 use crate::config::Limits;
 use crate::error::{Error, Result};
+
+/// One operation's resources, shared across retries, chunks, and concurrent workers.
+///
+/// Clones share both charges and cancellation. Input counts encoded bytes, not argv
+/// terminators; callers estimating chunk sizes must include those separately.
+#[derive(Debug, Clone)]
+pub(crate) struct OperationBudget {
+    inner: Arc<BudgetInner>,
+}
+
+#[derive(Debug)]
+struct BudgetInner {
+    deadline: Instant,
+    remaining: Mutex<RemainingBytes>,
+    cancelled: AtomicBool,
+    wake_reader: OwnedFd,
+    wake_writer: Mutex<Option<OwnedFd>>,
+    admissions: Mutex<Vec<Weak<Semaphore>>>,
+}
+
+#[derive(Debug)]
+struct RemainingBytes {
+    input: usize,
+    stdout: usize,
+    stderr: usize,
+}
+
+impl OperationBudget {
+    pub(crate) fn new(limits: Limits) -> Result<Self> {
+        let deadline = Instant::now()
+            .checked_add(limits.command_timeout)
+            .ok_or_else(timed_out)?;
+        return Self::until(limits, deadline);
+    }
+
+    pub(crate) fn new_with_stdout_limit(limits: Limits, stdout_limit: usize) -> Result<Self> {
+        let budget = Self::new(limits)?;
+        budget.inner.remaining.lock().stdout = stdout_limit;
+        return Ok(budget);
+    }
+
+    pub(crate) fn until(limits: Limits, deadline: Instant) -> Result<Self> {
+        let (wake_reader, wake_writer) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)
+            .map_err(|error| return Error::Io(error.into()))?;
+        return Ok(Self {
+            inner: Arc::new(BudgetInner {
+                deadline,
+                remaining: Mutex::new(RemainingBytes {
+                    input: limits.input_bytes,
+                    stdout: limits.output_bytes,
+                    stderr: limits.output_bytes,
+                }),
+                cancelled: AtomicBool::new(false),
+                wake_reader,
+                wake_writer: Mutex::new(Some(wake_writer)),
+                admissions: Mutex::new(Vec::new()),
+            }),
+        });
+    }
+
+    pub(crate) fn deadline(&self) -> Instant {
+        return self.inner.deadline;
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        return self.inner.cancelled.load(Ordering::Acquire);
+    }
+
+    /// Cancellation is sticky. Never read the wake pipe: EOF wakes every poller.
+    pub(crate) fn cancel(&self) {
+        if self.inner.cancelled.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let writer = self.inner.wake_writer.lock().take();
+        drop(writer);
+
+        // Do not hold cancellation or byte-counter locks while acquiring a
+        // semaphore lock. Its lock pairs notification with the wait transition.
+        let admissions = self.inner.admissions.lock().clone();
+        for admission in admissions {
+            if let Some(semaphore) = admission.upgrade() {
+                let _permits = semaphore.permits.lock();
+                semaphore.cond.notify_all();
+            }
+        }
+    }
+
+    pub(crate) fn remaining(&self) -> Result<Duration> {
+        if self.is_cancelled() {
+            return Err(Error::Io(IoError::new(
+                ErrorKind::Interrupted,
+                "operation canceled",
+            )));
+        }
+        return self
+            .deadline()
+            .checked_duration_since(Instant::now())
+            .filter(|remaining| return !remaining.is_zero())
+            .ok_or_else(timed_out);
+    }
+
+    pub(crate) fn remaining_input(&self) -> usize {
+        return self.inner.remaining.lock().input;
+    }
+
+    /// Atomically charges an entire request before admission or dispatch.
+    pub(crate) fn charge_input(&self, bytes: usize) -> Result<()> {
+        self.remaining()?;
+        let mut remaining = self.inner.remaining.lock();
+        remaining.input = remaining
+            .input
+            .checked_sub(bytes)
+            .ok_or(Error::InputLimit)?;
+        return Ok(());
+    }
+
+    /// Charges retained output before the caller allocates or copies it.
+    pub(crate) fn charge_stdout(&self, bytes: usize) -> Result<()> {
+        self.remaining()?;
+        let mut remaining = self.inner.remaining.lock();
+        remaining.stdout = remaining
+            .stdout
+            .checked_sub(bytes)
+            .ok_or(Error::OutputLimit)?;
+        return Ok(());
+    }
+
+    pub(crate) fn charge_stderr(&self, bytes: usize) -> Result<()> {
+        self.remaining()?;
+        let mut remaining = self.inner.remaining.lock();
+        remaining.stderr = remaining
+            .stderr
+            .checked_sub(bytes)
+            .ok_or(Error::OutputLimit)?;
+        return Ok(());
+    }
+
+    fn retain_output(&self, output: &mut Vec<u8>, bytes: &[u8], stderr: bool) -> Result<()> {
+        let retained = {
+            let mut remaining = self.inner.remaining.lock();
+            let available = if stderr {
+                &mut remaining.stderr
+            } else {
+                &mut remaining.stdout
+            };
+            let retained = bytes.len().min(*available);
+            *available -= retained;
+            retained
+        };
+        if let Some(bytes) = bytes.get(..retained) {
+            output.extend_from_slice(bytes);
+        }
+        if retained != bytes.len() {
+            return Err(Error::OutputLimit);
+        }
+        return Ok(());
+    }
+
+    /// Also usable by startup/queue workers; cancellation wakes every waiter.
+    pub(crate) fn wait_for_io(&self, fds: &[Option<(BorrowedFd<'_>, PollFlags)>]) -> Result<()> {
+        let mut timeout = self.remaining()?;
+        let mut poll_fds: Vec<PollFd<'_>> = fds
+            .iter()
+            .flatten()
+            .map(|&(fd, flags)| return PollFd::from_borrowed_fd(fd, flags))
+            .collect();
+        if poll_fds.is_empty() {
+            // No child-status descriptor exists portably.
+            timeout = timeout.min(Duration::from_millis(2));
+        }
+        poll_fds.push(PollFd::from_borrowed_fd(
+            self.inner.wake_reader.as_fd(),
+            PollFlags::IN,
+        ));
+        let timeout = Timespec::try_from(timeout).ok();
+        match poll(&mut poll_fds, timeout.as_ref()) {
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(error) => return Err(Error::Io(error.into())),
+        }
+        self.remaining()?;
+        return Ok(());
+    }
+}
+
+struct AdmissionRegistration<'budget> {
+    budget: &'budget OperationBudget,
+    semaphore: Weak<Semaphore>,
+}
+
+impl Drop for AdmissionRegistration<'_> {
+    fn drop(&mut self) {
+        let mut admissions = self.budget.inner.admissions.lock();
+        if let Some(index) = admissions
+            .iter()
+            .position(|semaphore| return semaphore.ptr_eq(&self.semaphore))
+        {
+            admissions.swap_remove(index);
+        }
+    }
+}
 
 /// Simple counting semaphore for concurrency throttling using standard library primitives.
 #[derive(Debug)]
@@ -32,10 +237,29 @@ impl Semaphore {
         };
     }
 
+    #[cfg(test)]
     fn acquire(&self, deadline: Instant) -> Result<SemaphoreGuard<'_>> {
+        return self.acquire_inner(deadline, None);
+    }
+
+    fn acquire_budget(self: &Arc<Self>, budget: &OperationBudget) -> Result<SemaphoreGuard<'_>> {
+        let semaphore = Arc::downgrade(self);
+        budget.inner.admissions.lock().push(Weak::clone(&semaphore));
+        let _registration = AdmissionRegistration { budget, semaphore };
+        return self.acquire_inner(budget.deadline(), Some(budget));
+    }
+
+    fn acquire_inner(
+        &self,
+        deadline: Instant,
+        budget: Option<&OperationBudget>,
+    ) -> Result<SemaphoreGuard<'_>> {
         let mut count = self.permits.lock();
 
         while *count == 0 {
+            if let Some(budget) = budget {
+                budget.remaining()?;
+            }
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or_else(timed_out)?;
@@ -44,6 +268,9 @@ impl Semaphore {
             }
         }
 
+        if let Some(budget) = budget {
+            budget.remaining()?;
+        }
         if Instant::now() >= deadline {
             return Err(timed_out());
         }
@@ -73,10 +300,10 @@ impl Drop for SemaphoreGuard<'_> {
 #[derive(Debug)]
 pub(crate) struct Runner {
     binary: PathBuf,
-    env: Option<HashMap<String, String>>,
+    env: Option<HashMap<OsString, OsString>>,
     dir: Option<PathBuf>,
     limits: Limits,
-    sem: Semaphore,
+    sem: Arc<Semaphore>,
 }
 
 impl Runner {
@@ -84,7 +311,7 @@ impl Runner {
     #[must_use]
     pub(crate) fn new(
         binary: PathBuf,
-        env: Option<HashMap<String, String>>,
+        env: Option<HashMap<OsString, OsString>>,
         dir: Option<PathBuf>,
         limits: Limits,
     ) -> Self {
@@ -98,11 +325,11 @@ impl Runner {
             env,
             dir,
             limits,
-            sem: Semaphore::new(permits),
+            sem: Arc::new(Semaphore::new(permits)),
         };
     }
 
-    pub(crate) fn prepare(&self, args: &[String]) -> StdCommand {
+    pub(crate) fn prepare(&self, args: &[OsString]) -> StdCommand {
         let mut cmd = StdCommand::new(&self.binary);
         cmd.args(args);
 
@@ -124,29 +351,46 @@ impl Runner {
     }
 
     /// Executes a tmux command with bounded, concurrent pipe I/O.
-    pub(crate) fn execute(&self, args: &[String], input: Option<&[u8]>) -> Result<CommandResult> {
-        let deadline = Instant::now()
-            .checked_add(self.limits.command_timeout)
-            .ok_or_else(timed_out)?;
-        return self.execute_until(args, input, deadline);
+    pub(crate) fn execute(&self, args: &[OsString], input: Option<&[u8]>) -> Result<CommandResult> {
+        let budget = OperationBudget::new(self.limits)?;
+        return self.execute_with_budget(args, input, &budget);
     }
 
+    #[cfg(test)]
     pub(crate) fn execute_until(
         &self,
-        args: &[String],
+        args: &[OsString],
         input: Option<&[u8]>,
         deadline: Instant,
     ) -> Result<CommandResult> {
-        let _guard = self.sem.acquire(deadline)?;
-        let arg_bytes = args
-            .iter()
-            .map(String::len)
-            .fold(0_usize, usize::saturating_add);
-        let input_bytes = input.map_or(0, <[u8]>::len);
+        let budget = OperationBudget::until(self.limits, deadline)?;
+        return self.execute_with_budget(args, input, &budget);
+    }
 
-        if arg_bytes.saturating_add(input_bytes) > self.limits.input_bytes {
-            return Err(Error::InputLimit);
-        }
+    /// Reuses one operation's deadline and cumulative limits across subprocesses.
+    pub(crate) fn execute_with_budget(
+        &self,
+        args: &[OsString],
+        input: Option<&[u8]>,
+        budget: &OperationBudget,
+    ) -> Result<CommandResult> {
+        let bytes = args.iter().try_fold(
+            self.binary
+                .as_os_str()
+                .as_bytes()
+                .len()
+                .checked_add(input.map_or(0, <[u8]>::len))
+                .ok_or(Error::InputLimit)?,
+            |bytes, arg| {
+                return bytes
+                    .checked_add(arg.as_bytes().len())
+                    .ok_or(Error::InputLimit);
+            },
+        )?;
+        budget.charge_input(bytes)?;
+        let _guard = self.sem.acquire_budget(budget)?;
+        budget.remaining()?;
+
         let mut cmd = self.prepare(args);
         cmd.stdin(if input.is_some() {
             Stdio::piped()
@@ -156,21 +400,44 @@ impl Runner {
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
         let mut child = cmd.spawn()?;
-        let result = self.collect_output(&mut child, input.unwrap_or(&[]), deadline);
+        let mut output = CommandResult {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            exit_code: None,
+        };
+        let result = self.collect_output(&mut child, input.unwrap_or(&[]), budget, &mut output);
 
-        // All pipes are closed before terminating/reaping the child on failure.
-        if result.is_err() {
-            terminate(&mut child)?;
+        // collect_output owns the pipes, so they close before child cleanup.
+        if let Err(primary) = result {
+            let source = match terminate(&mut child) {
+                Ok(()) => primary,
+                Err(cleanup) => Error::Cleanup {
+                    primary: Box::new(primary),
+                    cleanup: Box::new(cleanup),
+                },
+            };
+            output.exit_code = child
+                .try_wait()
+                .ok()
+                .flatten()
+                .and_then(|status| return status.code());
+            return Err(Error::Command {
+                command: self.binary.display().to_string(),
+                result: Box::new(output),
+                source: Box::new(source),
+            });
         }
-        return result;
+
+        return Ok(output);
     }
 
     fn collect_output(
         &self,
         child: &mut Child,
         input: &[u8],
-        deadline: Instant,
-    ) -> Result<CommandResult> {
+        budget: &OperationBudget,
+        output: &mut CommandResult,
+    ) -> Result<()> {
         let mut stdin = child.stdin.take();
         let mut stdout_pipe = child.stdout.take();
         let mut stderr_pipe = child.stderr.take();
@@ -185,15 +452,14 @@ impl Runner {
             set_nonblocking(pipe)?;
         }
         let mut written = 0;
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
+        let CommandResult { stdout, stderr, .. } = output;
 
         loop {
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or_else(timed_out)?;
-            let mut progress = read_pipe(&mut stdout_pipe, &mut stdout, self.limits.output_bytes)?;
-            progress |= read_pipe(&mut stderr_pipe, &mut stderr, self.limits.output_bytes)?;
+            budget.remaining()?;
+            let mut progress = read_pipe_with_budget(&mut stdout_pipe, stdout, budget, false)?;
+            progress |= read_pipe_with_budget(&mut stderr_pipe, stderr, budget, true)?;
+            budget.remaining()?;
+
             progress |= write_pipe(&mut stdin, input, &mut written)?;
 
             if stdout_pipe.is_none()
@@ -201,27 +467,21 @@ impl Runner {
                 && stdin.is_none()
                 && let Some(status) = child.try_wait()?
             {
-                return Ok(CommandResult {
-                    stdout,
-                    stderr,
-                    exit_code: status.code(),
-                });
+                output.exit_code = status.code();
+                return Ok(());
             }
             if !progress {
-                wait_for_io(
-                    &[
-                        stdout_pipe
-                            .as_ref()
-                            .map(|pipe| return (pipe.as_fd(), PollFlags::IN)),
-                        stderr_pipe
-                            .as_ref()
-                            .map(|pipe| return (pipe.as_fd(), PollFlags::IN)),
-                        stdin
-                            .as_ref()
-                            .map(|pipe| return (pipe.as_fd(), PollFlags::OUT)),
-                    ],
-                    remaining,
-                )?;
+                budget.wait_for_io(&[
+                    stdout_pipe
+                        .as_ref()
+                        .map(|pipe| return (pipe.as_fd(), PollFlags::IN)),
+                    stderr_pipe
+                        .as_ref()
+                        .map(|pipe| return (pipe.as_fd(), PollFlags::IN)),
+                    stdin
+                        .as_ref()
+                        .map(|pipe| return (pipe.as_fd(), PollFlags::OUT)),
+                ])?;
             }
         }
     }
@@ -259,6 +519,40 @@ pub(crate) fn set_nonblocking(pipe: &impl AsFd) -> Result<()> {
     let flags = fcntl_getfl(pipe).map_err(|error| return Error::Io(error.into()))?;
     return fcntl_setfl(pipe, flags | OFlags::NONBLOCK)
         .map_err(|error| return Error::Io(error.into()));
+}
+
+fn read_pipe_with_budget(
+    pipe: &mut Option<impl Read>,
+    output: &mut Vec<u8>,
+    budget: &OperationBudget,
+    stderr: bool,
+) -> Result<bool> {
+    let Some(reader) = pipe else {
+        return Ok(false);
+    };
+
+    let mut buffer = [0_u8; 8192];
+
+    match reader.read(&mut buffer) {
+        Ok(0) => {
+            *pipe = None;
+            return Ok(true);
+        }
+        Ok(count) => {
+            let bytes = buffer.get(..count).ok_or_else(|| {
+                return Error::Io(IoError::new(
+                    ErrorKind::InvalidData,
+                    "reader reported more bytes than buffer capacity",
+                ));
+            })?;
+            budget.retain_output(output, bytes, stderr)?;
+            return Ok(true);
+        }
+        Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+            return Ok(false);
+        }
+        Err(error) => return Err(Error::Io(error)),
+    }
 }
 
 // One bounded read per iteration keeps continuous output from starving cancellation or other pipes.
@@ -350,7 +644,7 @@ mod tests {
     fn test_runner_command_execution_success() {
         let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, Limits::default());
         let res = runner
-            .execute(&["-c".to_string(), "echo 'runner ok'".to_string()], None)
+            .execute(&["-c".into(), "echo 'runner ok'".into()], None)
             .unwrap();
         assert_eq!(res.exit_code, Some(0));
         assert_eq!(res.stdout_str().unwrap().trim(), "runner ok");
@@ -361,7 +655,7 @@ mod tests {
         let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, Limits::default());
         let input_bytes = b"binary\x00data\xff";
         let res = runner
-            .execute(&["-c".to_string(), "cat".to_string()], Some(input_bytes))
+            .execute(&["-c".into(), "cat".into()], Some(input_bytes))
             .unwrap();
         assert_eq!(res.stdout, input_bytes);
     }
@@ -371,10 +665,7 @@ mod tests {
         let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, Limits::default());
         let input = vec![b'x'; 256 * 1024];
         let result = runner
-            .execute(
-                &["-c".to_string(), "exec tee /dev/stderr".to_string()],
-                Some(&input),
-            )
+            .execute(&["-c".into(), "exec tee /dev/stderr".into()], Some(&input))
             .unwrap();
         assert_eq!(result.exit_code, Some(0));
         assert_eq!(result.stdout, input);
@@ -388,11 +679,8 @@ mod tests {
             ..Limits::default()
         };
         let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, limits);
-        let res = runner.execute(
-            &["-c".to_string(), "echo 'too much output'".to_string()],
-            None,
-        );
-        assert!(matches!(res, Err(Error::OutputLimit)));
+        let res = runner.execute(&["-c".into(), "echo 'too much output'".into()], None);
+        assert!(matches!(res.unwrap_err().root_cause(), Error::OutputLimit));
     }
 
     #[test]
@@ -402,7 +690,7 @@ mod tests {
             ..Limits::default()
         };
         let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, limits);
-        let res = runner.execute(&["-c".to_string(), "cat".to_string()], Some(b"12345"));
+        let res = runner.execute(&["-c".into(), "cat".into()], Some(b"12345"));
         assert!(matches!(res, Err(Error::InputLimit)));
     }
 
@@ -413,7 +701,7 @@ mod tests {
             ..Limits::default()
         };
         let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, limits);
-        let res = runner.execute(&["-c".to_string(), "x".repeat(32)], None);
+        let res = runner.execute(&["-c".into(), "x".repeat(32).into()], None);
         assert!(matches!(res, Err(Error::InputLimit)));
     }
 
@@ -444,8 +732,8 @@ mod tests {
         let input = vec![b'x'; 256 * 1024];
         for input in [None, Some(input.as_slice())] {
             let start = Instant::now();
-            let res = runner.execute(&["-c".to_string(), "exec sleep 2".to_string()], input);
-            assert!(matches!(res, Err(Error::Timeout)));
+            let res = runner.execute(&["-c".into(), "exec sleep 2".into()], input);
+            assert!(matches!(res.unwrap_err().root_cause(), Error::Timeout));
             assert!(start.elapsed() < Duration::from_secs(1));
         }
     }
@@ -455,10 +743,12 @@ mod tests {
         let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, Limits::default());
         let input = vec![b'x'; 256 * 1024];
         let result = runner.execute(
-            &["-c".to_string(), "exec 0<&-; exec sleep 2".to_string()],
+            &["-c".into(), "exec 0<&-; exec sleep 2".into()],
             Some(&input),
         );
-        assert!(matches!(result, Err(Error::Io(error)) if error.kind() == ErrorKind::BrokenPipe));
+        assert!(
+            matches!(result.unwrap_err().root_cause(), Error::Io(error) if error.kind() == ErrorKind::BrokenPipe)
+        );
     }
 
     #[test]
@@ -471,7 +761,7 @@ mod tests {
         let runner = Runner::new(PathBuf::from("/bin/sh"), None, None, limits);
         let start = Instant::now();
         let _permit = runner.sem.acquire(start + limits.command_timeout).unwrap();
-        let result = runner.execute(&["-c".to_string(), "printf unexpected".to_string()], None);
+        let result = runner.execute(&["-c".into(), "printf unexpected".into()], None);
         assert!(matches!(result, Err(Error::Timeout)));
         assert!(start.elapsed() < Duration::from_secs(1));
     }
@@ -489,15 +779,15 @@ mod tests {
             },
         );
         let result = runner.execute(
-            &[
-                "-c".to_string(),
-                "printf 'too much' >&2; exec sleep 2".to_string(),
-            ],
+            &["-c".into(), "printf 'too much' >&2; exec sleep 2".into()],
             None,
         );
-        assert!(matches!(result, Err(Error::OutputLimit)));
+        assert!(matches!(
+            result.unwrap_err().root_cause(),
+            Error::OutputLimit
+        ));
         let result = runner
-            .execute(&["-c".to_string(), "printf ok".to_string()], None)
+            .execute(&["-c".into(), "printf ok".into()], None)
             .unwrap();
         assert_eq!(result.stdout, b"ok");
     }
@@ -506,7 +796,7 @@ mod tests {
     fn test_runner_custom_env_and_dir() {
         let temp_dir = tempfile::tempdir().unwrap();
         let mut env = HashMap::new();
-        env.insert("TEST_RUNNER_ENV".to_string(), "my_env_val".to_string());
+        env.insert("TEST_RUNNER_ENV".into(), "my_env_val".into());
 
         let runner = Runner::new(
             PathBuf::from("/bin/sh"),
@@ -516,10 +806,7 @@ mod tests {
         );
 
         let res = runner
-            .execute(
-                &["-c".to_string(), "echo \"$TEST_RUNNER_ENV\"".to_string()],
-                None,
-            )
+            .execute(&["-c".into(), "echo \"$TEST_RUNNER_ENV\"".into()], None)
             .unwrap();
         assert_eq!(res.stdout_str().unwrap().trim(), "my_env_val");
         assert_eq!(runner.limits(), Limits::default());

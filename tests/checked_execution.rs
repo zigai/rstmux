@@ -16,16 +16,23 @@ use rstmux::{Error, Server, SessionId};
 fn rejected_option_value_is_an_error_but_raw_status_is_inspectable() {
     let fixture = TmuxTestServer::new().unwrap();
     let session = fixture.require_session("fixture").unwrap();
-    let result = session.options().set(
+    let result = session.options().set_with(
         "mouse",
         SetOptionOptions {
             value: Some("not-a-boolean".to_string()),
             ..Default::default()
         },
     );
-    assert!(matches!(result, Err(Error::CommandFailed {
-        command, exit_code: Some(1), stderr,
-    }) if command == "set-option" && stderr.contains("bad value")));
+    let error = result.unwrap_err();
+    assert!(matches!(error.root_cause(), Error::CommandFailed));
+    let command = error.command_result().unwrap();
+    assert_eq!(command.exit_code, Some(1));
+    assert!(
+        command
+            .stderr
+            .windows(b"bad value".len())
+            .any(|part| return part == b"bad value")
+    );
 
     let command = Command::with_args(
         "set-option",
@@ -52,13 +59,19 @@ fn scoped_operations_report_missing_targets() {
         environment.unset("RSTMUX_TEST"),
         environment.remove("RSTMUX_TEST"),
     ] {
-        assert!(matches!(result, Err(Error::NotFound(_))));
+        assert!(matches!(
+            result.unwrap_err().root_cause(),
+            Error::NotFound(_)
+        ));
     }
     assert!(matches!(
-        environment.get("RSTMUX_TEST"),
-        Err(Error::NotFound(_))
+        environment.get("RSTMUX_TEST").unwrap_err().root_cause(),
+        Error::NotFound(_)
     ));
-    assert!(matches!(environment.list(), Err(Error::NotFound(_))));
+    assert!(matches!(
+        environment.list().unwrap_err().root_cause(),
+        Error::NotFound(_)
+    ));
 
     let hooks = HookScope::session(fixture.server().clone(), missing);
     let sequence = CommandSequence::new(vec![Command::new("display-message").unwrap()]);
@@ -67,23 +80,34 @@ fn scoped_operations_report_missing_targets() {
         hooks.append("after-split-window", &sequence),
         hooks.unset("after-split-window"),
     ] {
-        assert!(matches!(result, Err(Error::NotFound(_))), "{result:?}");
+        assert!(matches!(
+            result.unwrap_err().root_cause(),
+            Error::NotFound(_)
+        ));
     }
-    assert!(matches!(hooks.list(), Err(Error::NotFound(_))));
+    assert!(matches!(
+        hooks.list().unwrap_err().root_cause(),
+        Error::NotFound(_)
+    ));
 }
 
 #[test]
 fn missing_values_remain_optional() {
     let fixture = TmuxTestServer::new().unwrap();
     assert_eq!(
-        fixture.global_environment().get("RSTMUX_MISSING").unwrap(),
+        fixture
+            .global_environment()
+            .get("RSTMUX_MISSING")
+            .unwrap()
+            .value,
         None
     );
     assert_eq!(
         fixture
             .global_session_options()
-            .user("rstmux-missing")
-            .unwrap(),
+            .user("@rstmux-missing")
+            .unwrap()
+            .effective,
         None
     );
 }
@@ -93,20 +117,33 @@ fn unavailable_server_is_not_a_successful_operation_or_lookup() {
     let directory = tempfile::tempdir().unwrap();
     let server =
         Server::new(Config::new().socket_path(directory.path().join("missing.sock"))).unwrap();
-    assert!(matches!(server.signal("channel"), Err(Error::NoServer)));
-    assert!(matches!(server.unlock("channel"), Err(Error::NoServer)));
     assert!(matches!(
-        server.find_session("missing"),
-        Err(Error::NoServer)
+        server.signal("channel").unwrap_err().root_cause(),
+        Error::NoServer
     ));
     assert!(matches!(
-        server.require_session("missing"),
-        Err(Error::NoServer)
+        server.unlock("channel").unwrap_err().root_cause(),
+        Error::NoServer
     ));
-    assert!(matches!(server.buffers(), Err(Error::NoServer)));
     assert!(matches!(
-        server.global_session_options().get("mouse"),
-        Err(Error::NoServer)
+        server.find_session("missing").unwrap_err().root_cause(),
+        Error::NoServer
+    ));
+    assert!(matches!(
+        server.require_session("missing").unwrap_err().root_cause(),
+        Error::NoServer
+    ));
+    assert!(matches!(
+        server.buffers().unwrap_err().root_cause(),
+        Error::NoServer
+    ));
+    assert!(matches!(
+        server
+            .global_session_options()
+            .get("mouse")
+            .unwrap_err()
+            .root_cause(),
+        Error::NoServer
     ));
 }
 
@@ -149,16 +186,18 @@ fn nested_commands_preserve_argument_boundaries() {
     assert_eq!(
         fixture
             .global_session_options()
-            .user("first")
+            .user("@first")
             .unwrap()
+            .effective
             .as_deref(),
         Some(value)
     );
     assert_eq!(
         fixture
             .global_session_options()
-            .user("second")
+            .user("@second")
             .unwrap()
+            .effective
             .as_deref(),
         Some("")
     );
@@ -171,8 +210,9 @@ fn nested_commands_preserve_argument_boundaries() {
     assert_eq!(
         fixture
             .global_session_options()
-            .user("branch")
+            .user("@branch")
             .unwrap()
+            .effective
             .as_deref(),
         Some(value)
     );
@@ -182,8 +222,9 @@ fn nested_commands_preserve_argument_boundaries() {
     assert_eq!(
         fixture
             .global_session_options()
-            .user("branch")
+            .user("@branch")
             .unwrap()
+            .effective
             .as_deref(),
         Some("")
     );

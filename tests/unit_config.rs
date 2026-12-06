@@ -284,7 +284,7 @@ fn test_server_base_args_flag_emission() {
 
     // StartPolicy::AllowStart omits -N
     let args_start = server.base_args(StartPolicy::AllowStart);
-    assert!(!args_start.contains(&"-N".to_string()));
+    assert!(!args_start.contains(&"-N".into()));
 }
 
 /// Tests that `UTF8Mode::Omit` suppresses -u and `LogLevel::Verbose` emits -v.
@@ -298,9 +298,9 @@ fn test_server_base_args_utf8_omit_and_verbose() {
     let server = Server::new(cfg).unwrap();
     let args = server.base_args(StartPolicy::AllowStart);
 
-    assert!(!args.contains(&"-u".to_string()));
-    assert!(args.contains(&"-v".to_string()));
-    assert!(!args.contains(&"-vv".to_string()));
+    assert!(!args.contains(&"-u".into()));
+    assert!(args.contains(&"-v".into()));
+    assert!(!args.contains(&"-vv".into()));
 }
 
 /// Tests endpoint resolution from process environment variables (TMUX and `TMUX_TMPDIR`).
@@ -309,12 +309,12 @@ fn test_server_endpoint_resolution_from_env() {
     // 1. TMUX in env resolves socket_path
     let mut cfg = Config::new();
     cfg.env = Some(HashMap::from([(
-        "TMUX".to_string(),
-        "/tmp/from-env.sock,123,0".to_string(),
+        "TMUX".into(),
+        "/tmp/from-env.sock,123,0".into(),
     )]));
-    let server = Server::new(cfg).unwrap();
+    let endpoint = rstmux::resolve_endpoint(&cfg).unwrap();
     assert_eq!(
-        server.endpoint().socket,
+        endpoint.socket,
         Some(Socket::Path(PathBuf::from("/tmp/from-env.sock")))
     );
 
@@ -322,12 +322,12 @@ fn test_server_endpoint_resolution_from_env() {
     let mut cfg_override = Config::new();
     cfg_override.socket = Some(Socket::Path(PathBuf::from("/tmp/explicit.sock")));
     cfg_override.env = Some(HashMap::from([(
-        "TMUX".to_string(),
-        "/tmp/from-env.sock,123,0".to_string(),
+        "TMUX".into(),
+        "/tmp/from-env.sock,123,0".into(),
     )]));
-    let server_override = Server::new(cfg_override).unwrap();
+    let endpoint_override = rstmux::resolve_endpoint(&cfg_override).unwrap();
     assert_eq!(
-        server_override.endpoint().socket,
+        endpoint_override.socket,
         Some(Socket::Path(PathBuf::from("/tmp/explicit.sock")))
     );
 
@@ -335,14 +335,33 @@ fn test_server_endpoint_resolution_from_env() {
     let mut cfg_tmpdir = Config::new();
     cfg_tmpdir.socket = Some(Socket::Name("work".to_string()));
     cfg_tmpdir.env = Some(HashMap::from([(
-        "TMUX_TMPDIR".to_string(),
-        "/var/run/tmux".to_string(),
+        "TMUX_TMPDIR".into(),
+        "/var/run/tmux".into(),
     )]));
-    let server_tmpdir = Server::new(cfg_tmpdir).unwrap();
-    assert_eq!(
-        server_tmpdir.endpoint().temp_dir,
-        PathBuf::from("/var/run/tmux")
-    );
+    let endpoint_tmpdir = rstmux::resolve_endpoint(&cfg_tmpdir).unwrap();
+    assert_eq!(endpoint_tmpdir.temp_dir, PathBuf::from("/var/run/tmux"));
+}
+
+#[test]
+fn endpoint_resolution_uses_only_the_configured_environment() {
+    let empty = Config::new().env(HashMap::new());
+    let endpoint = rstmux::resolve_endpoint(&empty).unwrap();
+    assert_eq!(endpoint.socket, Some(Socket::Name("default".to_string())));
+    assert_eq!(endpoint.temp_dir, PathBuf::from("/tmp"));
+
+    for (value, expected) in [
+        ("/tmp/a,b/socket,1", "/tmp/a,b/socket"),
+        ("/tmp/a,b/socket,1,7", "/tmp/a,b/socket"),
+    ] {
+        let config = Config::new().env(HashMap::from([("TMUX".into(), value.into())]));
+        assert_eq!(
+            rstmux::resolve_endpoint(&config).unwrap().socket_path(),
+            PathBuf::from(expected)
+        );
+    }
+
+    let malformed = Config::new().env(HashMap::from([("TMUX".into(), "relative,1".into())]));
+    assert!(rstmux::resolve_endpoint(&malformed).is_err());
 }
 
 /// Tests that `Server::new` performs pure validation and immediately rejects invalid configurations.

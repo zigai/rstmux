@@ -30,7 +30,8 @@ fn test_interactive_pty_terminal_and_menu() {
         .unwrap();
 
     // 2. Build the command that attaches to the session
-    let mut cmd = CommandBuilder::new("tmux");
+    let binary = env::var_os("TMUX_TEST_BINARY").unwrap_or_else(|| return "tmux".into());
+    let mut cmd = CommandBuilder::new(binary);
     cmd.env("TERM", "xterm-256color");
 
     if let Ok(p) = env::var("PATH") {
@@ -115,8 +116,11 @@ fn test_interactive_pty_terminal_and_menu() {
     thread::sleep(Duration::from_millis(150));
 
     // 5. Verify the option was set on the server
-    let res = server.global_session_options().user("menu_result").unwrap();
-    assert_eq!(res.as_deref(), Some("opt2"));
+    let res = server
+        .global_session_options()
+        .user("@menu_result")
+        .unwrap();
+    assert_eq!(res.effective.as_deref(), Some("opt2"));
 
     // Cleanup: detach client and kill PTY process
     client.detach().unwrap();

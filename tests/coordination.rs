@@ -89,8 +89,11 @@ fn test_source_file_and_source_text() {
         .source_file(temp.path(), SourceOptions::default())
         .unwrap();
 
-    let val = server.global_session_options().user("sourced_opt").unwrap();
-    assert_eq!(val.as_deref(), Some("42"));
+    let val = server
+        .global_session_options()
+        .user("@sourced_opt")
+        .unwrap();
+    assert_eq!(val.effective.as_deref(), Some("42"));
 
     // Test source_text via stdin
     server
@@ -100,8 +103,11 @@ fn test_source_file_and_source_text() {
         )
         .unwrap();
 
-    let val2 = server.global_session_options().user("dynamic_opt").unwrap();
-    assert_eq!(val2.as_deref(), Some("hello dynamic"));
+    let val2 = server
+        .global_session_options()
+        .user("@dynamic_opt")
+        .unwrap();
+    assert_eq!(val2.effective.as_deref(), Some("hello dynamic"));
 }
 
 #[test]
@@ -113,13 +119,13 @@ fn test_if_format() {
 
     // Condition is true (non-zero / non-empty)
     server.if_format("1", &then_cmd, Some(&else_cmd)).unwrap();
-    let val = server.global_session_options().user("if_result").unwrap();
-    assert_eq!(val.as_deref(), Some("then"));
+    let val = server.global_session_options().user("@if_result").unwrap();
+    assert_eq!(val.effective.as_deref(), Some("then"));
 
     // Condition is false (0 or empty)
     server.if_format("0", &then_cmd, Some(&else_cmd)).unwrap();
-    let val2 = server.global_session_options().user("if_result").unwrap();
-    assert_eq!(val2.as_deref(), Some("else"));
+    let val2 = server.global_session_options().user("@if_result").unwrap();
+    assert_eq!(val2.effective.as_deref(), Some("else"));
 }
 
 #[test]
@@ -135,4 +141,16 @@ fn test_run_shell() {
             .unwrap()
             .contains("shell execution test")
     );
+}
+
+#[test]
+fn run_shell_preserves_shell_and_tmux_format_syntax() {
+    let server = TmuxTestServer::new().unwrap();
+    let result = server
+        .run_shell(
+            "x=/a/b; printf '%s' \"${x##*/} #{session_name}\"",
+            ShellMode::Foreground,
+        )
+        .unwrap();
+    assert_eq!(result.stdout, b"b #{session_name}\n");
 }

@@ -1,3 +1,5 @@
+//! Embeds build version, commit, and dirty-state metadata.
+
 use std::{env, error::Error, io, process::Command};
 
 fn git(args: &[&str]) -> Result<String, Box<dyn Error>> {

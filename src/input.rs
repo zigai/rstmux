@@ -1,7 +1,8 @@
 //! Keyboard keys, input options, terminal capture, and copy-mode actions.
 
+use crate::buffers::valid_buffer_name;
+use crate::command::Command;
 use crate::error::{Error, Result};
-use crate::wire::valid_string;
 use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
@@ -343,11 +344,16 @@ pub struct CaptureOptions {
     pub trim_empty_cells: bool,
     /// Selects which terminal screen buffer to capture.
     pub screen: CaptureScreen,
+    /// Captures only when the alternate screen is active (`-F` flag).
+    pub alternate_screen_only: bool,
+    /// Skips title collection in multi-pane capture; single-pane title capture ignores this.
+    pub omit_title: bool,
     /// Target buffer name to store captured text into (`-b` flag).
     pub buffer: Option<String>,
-    /// Truncates captured output to at most this many bytes.
+    /// Fails if captured output exceeds this many bytes, retaining partial output in the error.
     ///
-    /// Must not exceed [`crate::Limits::output_bytes`], which still bounds the capture itself.
+    /// `None` uses [`crate::Limits::output_bytes`]; zero explicitly allows no bytes.
+    /// Must not exceed the configured output limit.
     pub max_bytes: Option<usize>,
     /// Escapes non-printable characters as octal `\xxx` (`-C` flag).
     pub escape_non_printable: bool,
@@ -410,6 +416,9 @@ impl CaptureOptions {
         if self.escape_non_printable {
             args.push("-C".to_string());
         }
+        if self.alternate_screen_only {
+            args.push("-F".to_string());
+        }
 
         match self.screen {
             CaptureScreen::AlternateScreen => args.push("-a".to_string()),
@@ -418,8 +427,11 @@ impl CaptureOptions {
         }
 
         if let Some(buf) = &self.buffer {
-            if !valid_string(buf) {
-                return Err(Error::InvalidArgument("invalid buffer name".to_string()));
+            if !valid_buffer_name(buf) {
+                return Err(Error::InvalidName {
+                    kind: "buffer",
+                    value: buf.clone(),
+                });
             }
             args.push("-b".to_string());
             args.push(buf.clone());
@@ -429,6 +441,30 @@ impl CaptureOptions {
 
         return Ok(args);
     }
+}
+
+/// Validates byte-returning capture without performing any I/O.
+pub(crate) fn validate_byte_capture(opts: &CaptureOptions, output_limit: usize) -> Result<usize> {
+    if opts.buffer.is_some() {
+        return Err(Error::InvalidArgument(
+            "byte capture cannot target a buffer; use capture_to_buffer".to_string(),
+        ));
+    }
+    let max = opts.max_bytes.unwrap_or(output_limit);
+
+    if max > output_limit {
+        return Err(Error::InvalidArgument(
+            "max_bytes may only tighten the configured output limit".to_string(),
+        ));
+    }
+    return Ok(max);
+}
+
+/// Builds the same native capture command for single and multi-pane capture.
+pub(crate) fn capture_command(target: &str, opts: &CaptureOptions) -> Result<Command> {
+    let mut args = vec!["-t".to_string(), target.to_string()];
+    args.extend(opts.to_args()?);
+    return Command::with_args("capture-pane", &args);
 }
 
 /// Options for sending keys via [`crate::handles::Pane::send_keys`].

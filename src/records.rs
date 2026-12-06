@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use crate::config::Endpoint;
 use crate::error::{Error, Result};
 use crate::guard::ClientCheck;
 use crate::handles::inner::Handle;
@@ -10,7 +11,29 @@ use crate::handles::{
     Client, ClientName, Pane, PaneId, Session, SessionId, Window, WindowId, WindowLink,
 };
 use crate::layout::Layout;
-use crate::server::Server;
+use crate::server::{Server, ServerIdentity};
+
+/// Provenance retained by an observation independently of any later endpoint probe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ObservationOrigin {
+    pub(crate) identity: ServerIdentity,
+    pub(crate) endpoint: Endpoint,
+    pub(crate) generation: Option<u64>,
+}
+
+impl ObservationOrigin {
+    fn handle(&self, server: Server) -> Result<Handle> {
+        if server.endpoint() != &self.endpoint
+            || server
+                .bound_identity()
+                .is_some_and(|identity| return identity != &self.identity)
+            || server.observation_generation() != self.generation
+        {
+            return Err(Error::ServerChanged);
+        }
+        return Ok(Handle::new(server, self.identity.clone()));
+    }
+}
 
 /// Copy-mode selection bounds and coordinates.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -32,6 +55,7 @@ pub struct SelectionInfo {
 /// Point-in-time snapshot of a tmux session's metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionInfo {
+    pub(crate) origin: ObservationOrigin,
     /// Canonical session ID (e.g. `"$0"`).
     pub id: SessionId,
     /// Session name (`#{session_name}`).
@@ -49,23 +73,33 @@ pub struct SessionInfo {
     /// Session group name if grouped.
     pub group: Option<String>,
     /// Raw unparsed extra fields requested via query options.
-    pub raw: HashMap<String, String>,
+    pub raw: HashMap<String, Vec<u8>>,
 }
 
 impl SessionInfo {
+    /// Returns the verified daemon identity where this session was observed.
+    #[must_use]
+    pub const fn identity(&self) -> &ServerIdentity {
+        return &self.origin.identity;
+    }
+
     /// Returns a [`Session`] handle bound to this session's ID on the given server.
     ///
     /// # Errors
     ///
-    /// Returns an error if the server identity cannot be probed.
+    /// Returns an error if the endpoint, bound identity, or control generation differs.
     pub fn handle(&self, server: Server) -> Result<Session> {
-        return Session::from_id(server, self.id.clone());
+        return Ok(Session::from_handle(
+            self.origin.handle(server)?,
+            self.id.clone(),
+        ));
     }
 }
 
 /// Point-in-time snapshot of a tmux window's metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowInfo {
+    pub(crate) origin: ObservationOrigin,
     /// Canonical window ID (e.g. `"@0"`).
     pub id: WindowId,
     /// Window name (`#{window_name}`).
@@ -81,23 +115,33 @@ pub struct WindowInfo {
     /// Whether a pane is currently zoomed.
     pub zoomed: bool,
     /// Raw unparsed extra fields requested via query options.
-    pub raw: HashMap<String, String>,
+    pub raw: HashMap<String, Vec<u8>>,
 }
 
 impl WindowInfo {
+    /// Returns the verified daemon identity where this window was observed.
+    #[must_use]
+    pub const fn identity(&self) -> &ServerIdentity {
+        return &self.origin.identity;
+    }
+
     /// Returns a [`Window`] handle bound to this window's ID on the given server.
     ///
     /// # Errors
     ///
-    /// Returns an error if the server identity cannot be probed.
+    /// Returns an error if the endpoint, bound identity, or control generation differs.
     pub fn handle(&self, server: Server) -> Result<Window> {
-        return Window::from_id(server, self.id.clone());
+        return Ok(Window::from_handle(
+            self.origin.handle(server)?,
+            self.id.clone(),
+        ));
     }
 }
 
 /// Metadata for a window linked into a specific session slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowLinkInfo {
+    pub(crate) origin: ObservationOrigin,
     /// Parent session ID containing this link.
     pub session_id: SessionId,
     /// Linked window ID.
@@ -111,29 +155,35 @@ pub struct WindowLinkInfo {
     /// Tmux status flags for this window (e.g. `"*"`).
     pub flags: String,
     /// Raw unparsed extra fields requested via query options.
-    pub raw: HashMap<String, String>,
+    pub raw: HashMap<String, Vec<u8>>,
 }
 
 impl WindowLinkInfo {
+    /// Returns the verified daemon identity where this link was observed.
+    #[must_use]
+    pub const fn identity(&self) -> &ServerIdentity {
+        return &self.origin.identity;
+    }
+
     /// Returns a [`WindowLink`] handle for this slot.
     ///
     /// # Errors
     ///
-    /// Returns an error if the server identity cannot be probed or the slot cannot be
-    /// bound to its expected window.
+    /// Returns an error if the endpoint, bound identity, or control generation differs.
     pub fn handle(&self, server: Server) -> Result<WindowLink> {
-        return WindowLink::new(
-            server,
+        return Ok(WindowLink::from_handle(
+            self.origin.handle(server)?,
             self.session_id.clone(),
             self.window_id.clone(),
             self.index,
-        );
+        ));
     }
 }
 
 /// Point-in-time snapshot of a tmux pane's metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneInfo {
+    pub(crate) origin: ObservationOrigin,
     /// Canonical pane ID (e.g. `"%0"`).
     pub id: PaneId,
     /// Window ID containing this pane.
@@ -185,23 +235,33 @@ pub struct PaneInfo {
     /// Copy-mode selection bounds if active.
     pub selection: Option<SelectionInfo>,
     /// Raw unparsed extra fields requested via query options.
-    pub raw: HashMap<String, String>,
+    pub raw: HashMap<String, Vec<u8>>,
 }
 
 impl PaneInfo {
+    /// Returns the verified daemon identity where this pane was observed.
+    #[must_use]
+    pub const fn identity(&self) -> &ServerIdentity {
+        return &self.origin.identity;
+    }
+
     /// Returns a [`Pane`] handle bound to this pane's ID on the given server.
     ///
     /// # Errors
     ///
-    /// Returns an error if the server identity cannot be probed.
+    /// Returns an error if the endpoint, bound identity, or control generation differs.
     pub fn handle(&self, server: Server) -> Result<Pane> {
-        return Pane::from_id(server, self.id.clone());
+        return Ok(Pane::from_handle(
+            self.origin.handle(server)?,
+            self.id.clone(),
+        ));
     }
 }
 
 /// Point-in-time snapshot of an attached tmux client terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientInfo {
+    pub(crate) origin: ObservationOrigin,
     /// Client terminal identifier (e.g. `"/dev/pts/1"`).
     pub name: ClientName,
     /// Client's controlling terminal path.
@@ -225,20 +285,23 @@ pub struct ClientInfo {
     /// Client status flags (`#{client_flags}`).
     pub flags: Vec<String>,
     /// Raw unparsed extra fields requested via query options.
-    pub raw: HashMap<String, String>,
+    pub raw: HashMap<String, Vec<u8>>,
 }
 
 impl ClientInfo {
+    /// Returns the verified daemon identity where this client was observed.
+    #[must_use]
+    pub const fn identity(&self) -> &ServerIdentity {
+        return &self.origin.identity;
+    }
+
     /// Returns a [`Client`] handle bound to this client's name on the given server.
     ///
     /// # Errors
     ///
-    /// Returns an error if the server identity cannot be probed.
+    /// Returns an error if provenance differs or the observation has no client PID.
     pub fn handle(&self, server: Server) -> Result<Client> {
-        let origin = match server.bound_identity() {
-            Some(id) => id.clone(),
-            None => server.probe()?.identity,
-        };
+        let handle = self.origin.handle(server)?;
         let pid = self
             .pid
             .ok_or_else(|| return Error::Protocol("client missing pid".to_string()))?;
@@ -247,7 +310,7 @@ impl ClientInfo {
             pid,
             created: self.created,
         };
-        let handle = Handle::new(server, origin).with_client(check);
+        let handle = handle.with_client(check);
         return Ok(Client::from_handle(handle, self.name.clone()));
     }
 }
@@ -255,6 +318,7 @@ impl ClientInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Socket;
 
     #[test]
     fn test_selection_info_coordinates() {
@@ -285,9 +349,25 @@ mod tests {
     #[test]
     fn test_typed_records_construction_and_raw_ownership() {
         let mut raw = HashMap::new();
-        raw.insert("custom_field".to_string(), "custom_val".to_string());
+        raw.insert("custom_field".to_string(), b"custom_val".to_vec());
+
+        let origin = ObservationOrigin {
+            identity: ServerIdentity {
+                pid: 123,
+                start_time: 1000,
+                socket_path: PathBuf::from("/socket"),
+                version: "3.6".to_string(),
+            },
+            endpoint: Endpoint {
+                socket: Some(Socket::Path(PathBuf::from("/socket"))),
+                temp_dir: PathBuf::from("/tmp"),
+                uid: 1000,
+            },
+            generation: None,
+        };
 
         let session = SessionInfo {
+            origin: origin.clone(),
             id: SessionId::new("$1").unwrap(),
             name: "test-session".to_string(),
             path: PathBuf::from("/home/user"),
@@ -300,9 +380,10 @@ mod tests {
         };
         assert_eq!(session.id.as_str(), "$1");
         assert_eq!(session.name, "test-session");
-        assert_eq!(&session.raw["custom_field"], "custom_val");
+        assert_eq!(&session.raw["custom_field"], b"custom_val");
 
         let window = WindowInfo {
+            origin: origin.clone(),
             id: WindowId::new("@1").unwrap(),
             name: "main".to_string(),
             width: 80,
@@ -317,6 +398,7 @@ mod tests {
         assert_eq!(window.pane_count, 1);
 
         let pane = PaneInfo {
+            origin: origin.clone(),
             id: PaneId::new("%0").unwrap(),
             window_id: WindowId::new("@1").unwrap(),
             session_id: Some(SessionId::new("$1").unwrap()),
@@ -350,6 +432,7 @@ mod tests {
         assert_eq!(pane.height, 24);
 
         let link = WindowLinkInfo {
+            origin: origin.clone(),
             session_id: SessionId::new("$1").unwrap(),
             window_id: WindowId::new("@1").unwrap(),
             window_name: "test-win".to_string(),
@@ -364,6 +447,7 @@ mod tests {
         assert!(link.active);
 
         let client = ClientInfo {
+            origin,
             name: ClientName::new("/dev/pts/1").unwrap(),
             tty: "/dev/pts/1".to_string(),
             pid: Some(1234),

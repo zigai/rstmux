@@ -1,24 +1,31 @@
 //! Pane handle operations, terminal interaction, scrolling, and splits.
 
+use crate::batch::{
+    paste_command, resize_args, respawn_command, send_keys_command, send_text_command,
+};
 use crate::buffers::PasteOptions;
 use crate::clients::{Menu, MenuOptions, PopupOptions, menu_args, popup_args};
 use crate::command::{Command, CommandSequence};
 use crate::create::{Direction, RespawnOptions, SplitOptions, SplitSize, build_program_args};
 use crate::error::{CreatedObject, Effect, Error, ObjectKind, Outcome, Result};
+use crate::executor::OperationBudget;
+use crate::guard::{GUARD_OK, GUARD_OUTPUT_OVERHEAD, GuardSet};
 use crate::handles::inner::Handle;
 use crate::handles::{PaneId, SessionId, WindowId, WindowLink};
 use crate::hooks::HookScope;
 use crate::input::{
     CaptureOptions, CaptureResult, CopyAction, CopyModeOptions, Key, SendKeysOptions,
+    capture_command, validate_byte_capture,
 };
 use crate::layout::ResizeDirection;
 use crate::operations::{BreakPaneOptions, JoinOptions, PipeOptions};
 use crate::options::PaneOptions;
 use crate::query::QueryOptions;
 use crate::records::PaneInfo;
-use crate::server::Server;
+use crate::server::{Server, ServerIdentity, Transport};
 use crate::wire::records::read_record_bytes_fields;
 use crate::wire::{literal_format, record_format, valid_string, valid_window_name};
+use std::str;
 use std::time::Instant;
 
 /// An opaque handle to a tmux pane inside a window.
@@ -26,6 +33,11 @@ use std::time::Instant;
 pub struct Pane {
     handle: Handle,
     id: PaneId,
+}
+
+// pipe-pane expands time directives after tmux formats, unlike program launchers.
+fn literal_time_format(value: &str) -> String {
+    return literal_format(value).replace('%', "%%");
 }
 
 impl Pane {
@@ -41,6 +53,29 @@ impl Pane {
     /// Wraps an already verified handle for another object on the same daemon.
     pub(crate) const fn from_handle(handle: Handle, id: PaneId) -> Self {
         return Self { handle, id };
+    }
+
+    pub(crate) fn batch_guards(&self, server: &Server) -> Result<GuardSet> {
+        if !self.handle.same_origin(server) {
+            return Err(Error::ServerChanged);
+        }
+        return Ok(self.handle.guards());
+    }
+
+    pub(crate) fn observed_identity(&self) -> &ServerIdentity {
+        return self.handle.origin();
+    }
+
+    pub(crate) fn same_origin(&self, server: &Server, identity: &ServerIdentity) -> bool {
+        return self.handle.origin() == identity
+            && self.handle.server().endpoint() == server.endpoint()
+            && self
+                .handle
+                .server()
+                .observation_generation()
+                .is_none_or(|generation| {
+                    return server.observation_generation() == Some(generation);
+                });
     }
 
     /// Returns the pane's canonical identifier (e.g. `"%0"`).
@@ -86,7 +121,7 @@ impl Pane {
     pub fn info_with(&self, opts: &QueryOptions) -> Result<PaneInfo> {
         let mut opts = opts.clone();
         opts.filter = Some(format!("#{{==:#{{pane_id}},{}}}", self.id.as_str()));
-        let panes = self.handle.server().panes_with(&opts)?;
+        let panes = self.handle.bound_server().panes_with(&opts)?;
         return panes
             .into_iter()
             .next()
@@ -105,6 +140,8 @@ impl Pane {
     ///
     /// Returns an error for invalid split options, a stale pane, or a failed tmux split or pane ID response.
     pub fn split(&self, opts: SplitOptions) -> Result<Self> {
+        opts.validate()?;
+
         let mut args = vec![
             "-t".to_string(),
             self.id.as_str().to_string(),
@@ -140,6 +177,26 @@ impl Pane {
         if !opts.select {
             args.push("-d".to_string());
         }
+        if opts.zoom {
+            args.push("-Z".to_string());
+        }
+        for (flag, value, literal) in [
+            ("-T", opts.title.as_deref(), true),
+            ("-m", opts.message.as_deref(), true),
+            ("-B", opts.border_lines.as_deref(), false),
+            ("-s", opts.style.as_deref(), false),
+            ("-S", opts.active_border_style.as_deref(), false),
+            ("-R", opts.inactive_border_style.as_deref(), false),
+        ] {
+            if let Some(value) = value {
+                args.push(flag.to_string());
+                args.push(if literal {
+                    literal_format(value)
+                } else {
+                    value.to_string()
+                });
+            }
+        }
 
         let prog_args = build_program_args(
             opts.dir.as_deref(),
@@ -147,9 +204,45 @@ impl Pane {
             opts.tmux_env.as_ref(),
             opts.program.as_ref(),
         )?;
-        args.extend(prog_args);
 
-        let res = self.handle.act("split-window", &args)?;
+        let mut split = Command::with_args("split-window", &args)?;
+        for value in prog_args {
+            split.arg_value(value)?;
+        }
+        let mut commands = vec![split];
+        if opts.kill_target {
+            commands.push(Command::with_args("kill-pane", &["-t", self.id.as_str()])?);
+        }
+
+        let res = match self.handle.act_sequence(&CommandSequence::new(commands)) {
+            Ok(result) => result,
+            Err(error) => {
+                let created = error
+                    .command_result()
+                    .and_then(|result| return str::from_utf8(&result.stdout).ok())
+                    .and_then(|stdout| return PaneId::new(stdout.trim()).ok())
+                    .map(|id| {
+                        return vec![CreatedObject {
+                            kind: ObjectKind::Pane,
+                            raw_id: id.as_str().to_string(),
+                        }];
+                    })
+                    .unwrap_or_default();
+                let effect = if created.is_empty() {
+                    error.effect()
+                } else if error
+                    .command_result()
+                    .is_some_and(|result| return result.exit_code.is_some())
+                {
+                    Effect::Confirmed
+                } else {
+                    Effect::Unknown
+                };
+                return Err(
+                    error.into_operation("split", Outcome::new(effect).with_created(created))
+                );
+            }
+        };
         let out = match res.stdout_string() {
             Ok(s) => s,
             Err(err) => {
@@ -432,16 +525,7 @@ impl Pane {
     ///
     /// Returns an error if the pane is stale or tmux rejects the requested dimensions.
     pub fn resize(&self, width: Option<usize>, height: Option<usize>) -> Result<()> {
-        let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
-        if let Some(w) = width {
-            args.push("-x".to_string());
-            args.push(w.to_string());
-        }
-        if let Some(h) = height {
-            args.push("-y".to_string());
-            args.push(h.to_string());
-        }
-
+        let args = resize_args(self.id.as_str(), width, height)?;
         self.handle.act("resize-pane", &args)?;
         return Ok(());
     }
@@ -471,20 +555,9 @@ impl Pane {
     ///
     /// Returns an error for invalid program settings, a stale pane, or a failed tmux respawn.
     pub fn respawn(&self, opts: RespawnOptions) -> Result<()> {
-        let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
-        if opts.kill {
-            args.push("-k".to_string());
-        }
-
-        let prog_args = build_program_args(
-            opts.dir.as_deref(),
-            opts.env.as_ref(),
-            opts.tmux_env.as_ref(),
-            opts.program.as_ref(),
-        )?;
-        args.extend(prog_args);
-
-        self.handle.act("respawn-pane", &args)?;
+        let command = respawn_command(self.id.as_str(), &opts)?;
+        self.handle
+            .act_sequence(&CommandSequence::new(vec![command]))?;
         return Ok(());
     }
 
@@ -508,7 +581,8 @@ impl Pane {
         if opts.only_if_closed {
             args.push("-o".to_string());
         }
-        args.push(command.to_string());
+        args.push("--".to_string());
+        args.push(literal_time_format(command));
 
         self.handle.act("pipe-pane", &args)?;
         return Ok(());
@@ -530,24 +604,48 @@ impl Pane {
     ///
     /// Returns an error for invalid capture options, a byte limit violation, a stale pane, or a failed tmux capture.
     pub fn capture(&self, opts: CaptureOptions) -> Result<Vec<u8>> {
-        if opts
-            .max_bytes
-            .is_some_and(|max| return max > self.server().limits().output_bytes)
-        {
-            return Err(Error::InvalidArgument(
-                "max_bytes may only tighten the configured output limit".to_string(),
-            ));
-        }
-        let flag_args = opts.to_args()?;
-        let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
-        args.extend(flag_args);
+        let max = validate_byte_capture(&opts, self.server().limits().output_bytes)?;
 
-        let mut res = self.handle.act("capture-pane", &args)?;
-
-        if let Some(max) = opts.max_bytes {
-            res.stdout.truncate(max);
+        if self.server().transport() == Transport::Control {
+            return Err(Error::TransportUnsupported("pane capture".to_string()));
         }
-        return Ok(res.stdout);
+        let command = capture_command(self.id.as_str(), &opts)?;
+        let budget = OperationBudget::new_with_stdout_limit(
+            self.server().limits(),
+            max.saturating_add(GUARD_OUTPUT_OVERHEAD),
+        )?;
+        let result = self
+            .handle
+            .act_sequence_budget(&CommandSequence::new(vec![command]), &budget);
+
+        return match result {
+            Ok(result) if result.stdout.len() <= max => Ok(result.stdout),
+            Ok(mut result) => {
+                result.stdout.truncate(max);
+                Err(Error::Capture {
+                    result: Box::new(CaptureResult {
+                        output: result.stdout,
+                        title: String::new(),
+                    }),
+                    source: Box::new(Error::OutputLimit),
+                })
+            }
+            Err(error) if matches!(error.root_cause(), Error::OutputLimit) => {
+                let output = error
+                    .command_result()
+                    .and_then(|result| return result.stdout.strip_prefix(GUARD_OK))
+                    .unwrap_or_default();
+                let output = output.iter().take(max).copied().collect();
+                Err(Error::Capture {
+                    result: Box::new(CaptureResult {
+                        output,
+                        title: String::new(),
+                    }),
+                    source: Box::new(error),
+                })
+            }
+            Err(error) => Err(error),
+        };
     }
 
     /// Captures terminal output and its title in one tmux command list.
@@ -557,16 +655,11 @@ impl Pane {
     /// Returns an error for invalid capture options, a changed daemon,
     /// a failed capture, or an invalid title record.
     pub fn capture_with_title(&self, opts: CaptureOptions) -> Result<CaptureResult> {
-        if opts
-            .max_bytes
-            .is_some_and(|max| return max > self.server().limits().output_bytes)
-        {
-            return Err(Error::InvalidArgument(
-                "max_bytes may only tighten the configured output limit".to_string(),
-            ));
+        let max = validate_byte_capture(&opts, self.server().limits().output_bytes)?;
+
+        if self.server().transport() == Transport::Control {
+            return Err(Error::TransportUnsupported("pane capture".to_string()));
         }
-        let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
-        args.extend(opts.to_args()?);
 
         let title = Command::with_args(
             "display-message",
@@ -577,25 +670,80 @@ impl Pane {
                 &record_format(&["pane_title"]),
             ],
         )?;
-        let capture = Command::with_args("capture-pane", &args)?;
-        let res = self
+        let capture = capture_command(self.id.as_str(), &opts)?;
+        let result = self
             .handle
-            .act_sequence(&CommandSequence::new(vec![title, capture]))?;
-        let mut output = res.stdout.as_slice();
-        let fields = read_record_bytes_fields(&mut output, res.stdout.len())?;
+            .act_sequence(&CommandSequence::new(vec![title, capture]));
+        let (bytes, failure) = match result {
+            Ok(result) => (result.stdout, None),
+            Err(error) if matches!(error.root_cause(), Error::OutputLimit) => {
+                let bytes = error
+                    .command_result()
+                    .and_then(|result| return result.stdout.strip_prefix(GUARD_OK))
+                    .unwrap_or_default()
+                    .to_vec();
+                (bytes, Some(error))
+            }
+            Err(error) => return Err(error),
+        };
+        let mut output = bytes.as_slice();
+        let fields = match read_record_bytes_fields(&mut output, bytes.len()) {
+            Ok(fields) => fields,
+            Err(_) if failure.is_some() => {
+                return Err(Error::Capture {
+                    result: Box::new(CaptureResult {
+                        output: Vec::new(),
+                        title: String::new(),
+                    }),
+                    source: Box::new(failure.unwrap_or(Error::OutputLimit)),
+                });
+            }
+            Err(error) => return Err(error),
+        };
 
         if fields.len() != 1 {
             return Err(Error::Protocol("invalid capture title record".to_string()));
         }
         let title = String::from_utf8(fields.into_iter().next().unwrap_or_default())
             .map_err(Error::RecordEncoding)?;
+        let exceeded = output.len() > max;
+        let output = output.iter().take(max).copied().collect();
+        let captured = CaptureResult { output, title };
 
-        let mut output = output.to_vec();
-
-        if let Some(max) = opts.max_bytes {
-            output.truncate(max);
+        if failure.is_some() || exceeded {
+            return Err(Error::Capture {
+                result: Box::new(captured),
+                source: Box::new(failure.unwrap_or(Error::OutputLimit)),
+            });
         }
-        return Ok(CaptureResult { output, title });
+        return Ok(captured);
+    }
+
+    /// Captures pane content directly into a named tmux buffer.
+    ///
+    /// # Errors
+    ///
+    /// Requires a valid named buffer and forbids `max_bytes`, since server-side
+    /// buffer storage cannot be bounded by that limit.
+    pub fn capture_to_buffer(&self, opts: CaptureOptions) -> Result<()> {
+        if opts.buffer.is_none() {
+            return Err(Error::InvalidArgument(
+                "capture_to_buffer requires a buffer".to_string(),
+            ));
+        }
+        if opts.max_bytes.is_some() {
+            return Err(Error::InvalidArgument(
+                "capture_to_buffer cannot enforce max_bytes".to_string(),
+            ));
+        }
+        let command = capture_command(self.id.as_str(), &opts)?;
+
+        if self.server().transport() == Transport::Control {
+            return Err(Error::TransportUnsupported("pane capture".to_string()));
+        }
+        self.handle
+            .act_sequence(&CommandSequence::new(vec![command]))?;
+        return Ok(());
     }
 
     /// Captures terminal output from this pane as a UTF-8 string.
@@ -662,36 +810,9 @@ impl Pane {
     ///
     /// Returns an error if key options or names are invalid, the pane is stale, or tmux rejects the sequence.
     pub fn send_keys_with(&self, opts: SendKeysOptions, keys: &[Key]) -> Result<()> {
-        let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
-
-        if opts.hex {
-            args.push("-H".to_string());
-        }
-        if opts.expand_format {
-            args.push("-F".to_string());
-        }
-        if opts.reset {
-            args.push("-R".to_string());
-        }
-        if let Some(n) = opts.repeat {
-            args.push("-N".to_string());
-            args.push(n.to_string());
-        }
-        if opts.literal {
-            args.push("-l".to_string());
-        }
-
-        if !keys.is_empty() {
-            args.push("--".to_string());
-            for k in keys {
-                if !k.is_valid() {
-                    return Err(Error::InvalidArgument(format!("invalid key: {k:?}")));
-                }
-                args.push(k.to_string());
-            }
-        }
-
-        self.handle.act("send-keys", &args)?;
+        let command = send_keys_command(self.id.as_str(), &opts, keys)?;
+        self.handle
+            .act_sequence(&CommandSequence::new(vec![command]))?;
         return Ok(());
     }
 
@@ -701,32 +822,9 @@ impl Pane {
     ///
     /// Returns [`Error::InvalidArgument`] if text contains NUL, or a tmux error if sending fails.
     pub fn send_text_with(&self, opts: SendKeysOptions, text: &str) -> Result<()> {
-        if !valid_string(text) {
-            return Err(Error::InvalidArgument("text contains NUL".to_string()));
-        }
-
-        let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
-        if opts.hex {
-            args.push("-H".to_string());
-        }
-        if opts.expand_format {
-            args.push("-F".to_string());
-        }
-        if opts.reset {
-            args.push("-R".to_string());
-        }
-        if let Some(n) = opts.repeat {
-            args.push("-N".to_string());
-            args.push(n.to_string());
-        }
-        if !opts.hex && !opts.expand_format {
-            args.push("-l".to_string());
-        }
-
-        args.push("--".to_string());
-        args.push(text.to_string());
-
-        self.handle.act("send-keys", &args)?;
+        let command = send_text_command(self.id.as_str(), text, &opts)?;
+        self.handle
+            .act_sequence(&CommandSequence::new(vec![command]))?;
         return Ok(());
     }
 
@@ -809,29 +907,9 @@ impl Pane {
     ///
     /// Returns an error for an invalid buffer name, a stale pane, or a failed tmux paste.
     pub fn paste_buffer(&self, opts: PasteOptions) -> Result<()> {
-        let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
-        if let Some(buf) = &opts.buffer {
-            if !valid_string(buf) {
-                return Err(Error::InvalidArgument("invalid buffer name".to_string()));
-            }
-            args.push("-b".to_string());
-            args.push(buf.clone());
-        }
-        if opts.delete {
-            args.push("-d".to_string());
-        }
-        if opts.bracketed_paste {
-            args.push("-p".to_string());
-        }
-        if opts.replace_escapes {
-            args.push("-r".to_string());
-        }
-        if let Some(sep) = &opts.separator {
-            args.push("-s".to_string());
-            args.push(sep.clone());
-        }
-
-        self.handle.act("paste-buffer", &args)?;
+        let command = paste_command(self.id.as_str(), &opts)?;
+        self.handle
+            .act_sequence(&CommandSequence::new(vec![command]))?;
         return Ok(());
     }
 
@@ -842,10 +920,14 @@ impl Pane {
     /// Returns an error if the options are invalid, the daemon or pane changed,
     /// tmux rejects the popup, or the caller's deadline expires. An early dismissal succeeds.
     pub fn popup(&self, opts: PopupOptions, deadline: Instant) -> Result<()> {
-        let mut args = vec!["-t".to_string(), self.id.as_str().to_string()];
-        args.extend(popup_args(&opts)?);
-        self.handle
-            .act_until("display-popup", &args, deadline, true)?;
+        let args = vec!["-t".to_string(), self.id.as_str().to_string()];
+        self.handle.act_values(
+            "display-popup",
+            &args,
+            popup_args(&opts)?,
+            Some(deadline),
+            true,
+        )?;
         return Ok(());
     }
 

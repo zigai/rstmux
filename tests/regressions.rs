@@ -104,16 +104,72 @@ fn capture_with_title_preserves_framing_and_content() {
 }
 
 #[test]
+fn capture_limits_retain_partial_output_and_title() {
+    let server = TmuxTestServer::new().unwrap();
+    let pane = first_pane(&server).unwrap();
+    pane.submit("printf '\\ncapture-boundary-marker\\n'")
+        .unwrap();
+    wait_for_capture(&pane, "\ncapture-boundary-marker\n").unwrap();
+    pane.set_title("limit title").unwrap();
+    let complete = pane.capture(CaptureOptions::default()).unwrap();
+    assert!(!complete.is_empty());
+
+    let exact = pane
+        .capture(CaptureOptions {
+            max_bytes: Some(complete.len()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(exact, complete);
+
+    for max in [0, complete.len() - 1] {
+        let error = pane
+            .capture(CaptureOptions {
+                max_bytes: Some(max),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(error.root_cause(), Error::OutputLimit));
+        assert_eq!(error.capture_result().unwrap().output, complete[..max]);
+    }
+
+    let error = pane
+        .capture_with_title(CaptureOptions {
+            max_bytes: Some(0),
+            omit_title: true,
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(matches!(error.root_cause(), Error::OutputLimit));
+    let partial = error.capture_result().unwrap();
+    assert_eq!(partial.title, "limit title");
+    assert!(partial.output.is_empty());
+
+    let error = pane
+        .capture(CaptureOptions {
+            max_bytes: Some(server.server().limits().output_bytes + 1),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(matches!(error.root_cause(), Error::InvalidArgument(_)));
+}
+
+#[test]
 fn environment_list_keeps_embedded_newlines() {
     let server = TmuxTestServer::new().unwrap();
     let env = server.global_environment();
     env.set("RSTMUX_MULTILINE", "a\nFORGED=1 \"$q\"").unwrap();
     let list = env.list().unwrap();
     assert_eq!(
-        list.get("RSTMUX_MULTILINE"),
-        Some(&Some("a\nFORGED=1 \"$q\"".to_string()))
+        list.iter()
+            .find(|entry| return entry.name == "RSTMUX_MULTILINE")
+            .unwrap()
+            .value
+            .value
+            .as_deref(),
+        Some("a\nFORGED=1 \"$q\"")
     );
-    assert!(!list.contains_key("FORGED"));
+    assert!(!list.iter().any(|entry| return entry.name == "FORGED"));
 
     // Exported shell functions put names that are not shell identifiers in the environment.
     server
@@ -122,8 +178,13 @@ fn environment_list_keeps_embedded_newlines() {
 
     let list = env.list().unwrap();
     assert_eq!(
-        list.get("BASH_FUNC_x%%"),
-        Some(&Some("() { :; }".to_string()))
+        list.iter()
+            .find(|entry| return entry.name == "BASH_FUNC_x%%")
+            .unwrap()
+            .value
+            .value
+            .as_deref(),
+        Some("() { :; }")
     );
 }
 
@@ -131,16 +192,16 @@ fn environment_list_keeps_embedded_newlines() {
 fn option_listings_are_decoded_like_get() {
     let server = TmuxTestServer::new().unwrap();
     let options = server.global_session_options();
-    options.set_user("rstmux-list", "a \"b\" ~/c").unwrap();
+    options.set_user("@rstmux-list", "a \"b\" ~/c").unwrap();
     let listed = options
-        .list(ListOptionOptions::default())
+        .list_with(ListOptionOptions::default())
         .unwrap()
         .into_iter()
         .find(|entry| return entry.name == "@rstmux-list")
         .unwrap();
     assert_eq!(listed.value.as_deref(), Some("a \"b\" ~/c"));
     assert_eq!(
-        options.user("rstmux-list").unwrap().as_deref(),
+        options.user("@rstmux-list").unwrap().effective.as_deref(),
         Some("a \"b\" ~/c")
     );
 }
@@ -359,8 +420,8 @@ fn slow_event_subscriber_does_not_stall_commands() {
         .unwrap();
     let slow = conn
         .events(EventOptions {
-            capacity: 1,
-            pane_id: None,
+            max_count: 1,
+            ..Default::default()
         })
         .unwrap();
 
@@ -395,7 +456,7 @@ fn stderr_is_redacted_from_error_display() {
     let secret = "super-secret-token-12345";
     let err = server
         .global_session_options()
-        .set(
+        .set_with(
             "pane-base-index",
             SetOptionOptions {
                 value: Some(secret.to_string()),
@@ -410,7 +471,9 @@ fn stderr_is_redacted_from_error_display() {
         "error Display must not leak stderr payload: {display_str}"
     );
     assert!(
-        err.stderr().is_some_and(|s| return s.contains(secret)),
+        err.stderr().is_some_and(|s| return s
+            .windows(secret.len())
+            .any(|part| return part == secret.as_bytes())),
         "stderr accessor must still provide raw output: {:?}",
         err.stderr()
     );
@@ -455,16 +518,16 @@ fn client_identity_guard_detects_disconnected_client() {
     // While client is connected, guarded actions succeed
     client.refresh(RefreshOptions::default()).unwrap();
 
-    // Close the client connection
+    // The generation-bound handle cannot dispatch after its connection closes.
     conn.close().unwrap();
 
-    thread::sleep(Duration::from_millis(50));
-
-    // Stale Client handle must be rejected with ClientChanged and NotSent
     let err = client.detach().unwrap_err();
     assert!(
-        matches!(err.root_cause(), Error::ClientChanged),
-        "expected ClientChanged, got: {err:?}"
+        matches!(
+            err.control_failure().map(|failure| return failure.kind()),
+            Some(rstmux::ControlFailureKind::Closed)
+        ),
+        "expected closed connection, got: {err:?}"
     );
     assert_eq!(err.effect(), Effect::NotSent);
 }
@@ -532,6 +595,7 @@ fn batched_read_and_raw_records_share_the_verified_daemon() {
             windows: Some(rstmux::QueryOptions::default()),
             panes: Some(rstmux::QueryOptions::default()),
             clients: Some(rstmux::QueryOptions::default()),
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(result.server.identity, server.probe().unwrap().identity);
@@ -556,7 +620,7 @@ fn batched_read_and_raw_records_share_the_verified_daemon() {
         .unwrap();
     assert_eq!(records.identity, server.probe().unwrap().identity);
     assert_eq!(records.rows.len(), 1);
-    assert_eq!(records.rows[0]["session_name"], "fixture");
+    assert_eq!(records.rows[0]["session_name"], b"fixture");
     let only_sessions = server
         .read(rstmux::ReadRequest {
             sessions: Some(rstmux::QueryOptions::default()),

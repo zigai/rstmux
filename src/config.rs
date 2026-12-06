@@ -1,7 +1,9 @@
 //! Configuration and endpoint settings for tmux execution.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fmt;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -117,7 +119,7 @@ impl From<&PathBuf> for Socket {
 }
 
 /// Records the exact socket selection parameters.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Endpoint {
     /// Socket selection parameter.
     pub socket: Option<Socket>,
@@ -126,6 +128,29 @@ pub struct Endpoint {
     /// User ID owning the tmux socket directory (`tmux-<uid>`).
     pub uid: u32,
 }
+
+impl Endpoint {
+    /// Returns the selected absolute socket path without resolving filesystem links.
+    #[must_use]
+    pub fn socket_path(&self) -> PathBuf {
+        return match &self.socket {
+            Some(Socket::Path(path)) => path.clone(),
+            Some(Socket::Name(name)) => self.temp_dir.join(format!("tmux-{}", self.uid)).join(name),
+            None => self
+                .temp_dir
+                .join(format!("tmux-{}", self.uid))
+                .join("default"),
+        };
+    }
+}
+
+impl PartialEq for Endpoint {
+    fn eq(&self, other: &Self) -> bool {
+        return self.socket_path() == other.socket_path();
+    }
+}
+
+impl Eq for Endpoint {}
 
 impl fmt::Display for Endpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -150,8 +175,9 @@ pub struct Config {
     pub socket: Option<Socket>,
     /// Alternate configuration file (`-f` flag).
     pub config_file: Option<PathBuf>,
-    /// Process environment for tmux subprocesses.
-    pub env: Option<HashMap<String, String>>,
+    /// Complete process environment; `None` snapshots the ambient environment at construction.
+    /// An explicitly empty map does not inherit ambient variables.
+    pub env: Option<HashMap<OsString, OsString>>,
     /// Working directory for subprocess execution.
     pub dir: Option<PathBuf>,
     /// Resource limits.
@@ -272,7 +298,7 @@ impl Config {
 
     /// Sets the process environment map for tmux subprocesses.
     #[must_use]
-    pub fn env(mut self, env: HashMap<String, String>) -> Self {
+    pub fn env(mut self, env: HashMap<OsString, OsString>) -> Self {
         self.env = Some(env);
         return self;
     }
@@ -288,7 +314,7 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidArgument`] for invalid socket names, non-UTF-8 or NUL-containing paths, or invalid terminal features.
+    /// Returns [`Error::InvalidArgument`] for invalid socket names, nonabsolute socket paths, NUL-containing paths, environment entries, or invalid terminal features.
     pub fn validate(&self) -> Result<()> {
         match &self.socket {
             Some(Socket::Name(name)) => {
@@ -309,25 +335,42 @@ impl Config {
                         "socket path contains NUL byte".to_string(),
                     ));
                 }
-                if path.to_str().is_none() {
+                if !path.is_absolute() {
                     return Err(Error::InvalidArgument(
-                        "socket path is not valid UTF-8".to_string(),
+                        "socket path must be absolute".to_string(),
                     ));
                 }
             }
             None => {}
         }
 
-        if let Some(file) = &self.config_file {
-            if path_contains_nul(file) {
-                return Err(Error::InvalidArgument(
-                    "config file contains NUL byte".to_string(),
-                ));
+        if let Some(file) = &self.config_file
+            && path_contains_nul(file)
+        {
+            return Err(Error::InvalidArgument(
+                "config file contains NUL byte".to_string(),
+            ));
+        }
+
+        for (label, path) in [("binary", Some(&self.binary)), ("dir", self.dir.as_ref())] {
+            if path.is_some_and(|path| return path_contains_nul(path)) {
+                return Err(Error::InvalidArgument(format!("{label} contains NUL byte")));
             }
-            if file.to_str().is_none() {
-                return Err(Error::InvalidArgument(
-                    "config file is not valid UTF-8".to_string(),
-                ));
+        }
+
+        if let Some(env) = &self.env {
+            for (key, value) in env {
+                let key = key.as_bytes();
+                if key.is_empty() || key.contains(&b'=') || key.contains(&0) {
+                    return Err(Error::InvalidArgument(
+                        "invalid environment key".to_string(),
+                    ));
+                }
+                if value.as_bytes().contains(&0) {
+                    return Err(Error::InvalidArgument(
+                        "environment value contains NUL byte".to_string(),
+                    ));
+                }
             }
         }
 

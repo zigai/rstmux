@@ -9,6 +9,7 @@ use rstmux::command::{Command, CommandSequence};
 use rstmux::create::{NewSessionOptions, NewWindowOptions, Program};
 use rstmux::input::Key;
 use rstmux::testing::TmuxTestServer;
+use rstmux::{BindOptions, UnbindOptions};
 
 /// Tests hook execution order by appending commands to a hook with `append()` and running it.
 #[test]
@@ -33,11 +34,11 @@ fn test_hook_execution_order_append() {
 
     // Both step options should be set
     assert_eq!(
-        sess.options().user("step1").unwrap().as_deref(),
+        sess.options().user("@step1").unwrap().effective.as_deref(),
         Some("first")
     );
     assert_eq!(
-        sess.options().user("step2").unwrap().as_deref(),
+        sess.options().user("@step2").unwrap().effective.as_deref(),
         Some("second")
     );
 }
@@ -68,7 +69,11 @@ fn test_hook_set_replaces_appended_commands() {
     sess.hooks().run("pane-died").unwrap();
 
     assert_eq!(
-        sess.options().user("replace_test").unwrap().as_deref(),
+        sess.options()
+            .user("@replace_test")
+            .unwrap()
+            .effective
+            .as_deref(),
         Some("replaced")
     );
 }
@@ -95,8 +100,8 @@ fn test_hook_execution_after_new_window() {
         .unwrap();
 
     // Option should be updated by the hook
-    let val = sess.options().user("after_win_hook").unwrap();
-    assert_eq!(val.as_deref(), Some("triggered"));
+    let val = sess.options().user("@after_win_hook").unwrap();
+    assert_eq!(val.effective.as_deref(), Some("triggered"));
 
     // Cleanup hook
     sess.hooks().unset("after-new-window").unwrap();
@@ -124,9 +129,9 @@ fn test_hook_execution_session_created() {
 
     let val = server
         .global_session_options()
-        .user("g_sess_created_ran")
+        .user("@g_sess_created_ran")
         .unwrap();
-    assert_eq!(val.as_deref(), Some("done"));
+    assert_eq!(val.effective.as_deref(), Some("done"));
 
     sess2.kill().unwrap();
 
@@ -148,7 +153,11 @@ fn test_hook_run_immediate() {
     sess.hooks().run("client-attached").unwrap();
 
     assert_eq!(
-        sess.options().user("run_now_ran").unwrap().as_deref(),
+        sess.options()
+            .user("@run_now_ran")
+            .unwrap()
+            .effective
+            .as_deref(),
         Some("immediate")
     );
 
@@ -266,10 +275,22 @@ fn test_key_binding_repeat_flag() {
     let seq = CommandSequence::new(vec![cmd]);
 
     // Bind with repeat: true
-    server.bind(&key, &seq, Some("prefix"), true, None).unwrap();
+    server
+        .bind(
+            "prefix",
+            &key,
+            &seq,
+            BindOptions {
+                repeat: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
     // Unbind
-    server.unbind(&key, Some("prefix")).unwrap();
+    server
+        .unbind(Some("prefix"), Some(&key), UnbindOptions::default())
+        .unwrap();
 }
 
 /// Tests binding a key with a documentation note (-N).
@@ -284,16 +305,20 @@ fn test_key_binding_with_documentation_note() {
     // Bind with documentation note
     server
         .bind(
+            "prefix",
             &key,
             &seq,
-            Some("prefix"),
-            false,
-            Some("Open editor documentation"),
+            BindOptions {
+                note: Some("Open editor documentation".into()),
+                ..Default::default()
+            },
         )
         .unwrap();
 
     // Unbind
-    server.unbind(&key, Some("prefix")).unwrap();
+    server
+        .unbind(Some("prefix"), Some(&key), UnbindOptions::default())
+        .unwrap();
 }
 
 /// Tests binding and unbinding keys in a custom key table (-T).
@@ -309,15 +334,27 @@ fn test_key_binding_custom_table() {
 
     // Bind keys into custom table
     server
-        .bind(&key_x, &seq, Some("my-custom-table"), false, None)
+        .bind("my-custom-table", &key_x, &seq, BindOptions::default())
         .unwrap();
     server
-        .bind(&key_y, &seq, Some("my-custom-table"), false, None)
+        .bind("my-custom-table", &key_y, &seq, BindOptions::default())
         .unwrap();
 
     // Unbind individual key from custom table
-    server.unbind(&key_x, Some("my-custom-table")).unwrap();
-    server.unbind(&key_y, Some("my-custom-table")).unwrap();
+    server
+        .unbind(
+            Some("my-custom-table"),
+            Some(&key_x),
+            UnbindOptions::default(),
+        )
+        .unwrap();
+    server
+        .unbind(
+            Some("my-custom-table"),
+            Some(&key_y),
+            UnbindOptions::default(),
+        )
+        .unwrap();
 }
 
 /// Tests binding a key to a multi-command sequence.
@@ -332,10 +369,14 @@ fn test_key_binding_multicommand_sequence() {
     let key = Key::new("F12").unwrap();
 
     // Bind multi-command sequence
-    server.bind(&key, &seq, Some("root"), false, None).unwrap();
+    server
+        .bind("root", &key, &seq, BindOptions::default())
+        .unwrap();
 
     // Unbind
-    server.unbind(&key, Some("root")).unwrap();
+    server
+        .unbind(Some("root"), Some(&key), UnbindOptions::default())
+        .unwrap();
 }
 
 /// Tests binding mouse event keys and function keys.
@@ -349,23 +390,29 @@ fn test_key_binding_mouse_and_function_keys() {
     // MouseDown1Pane key
     let mouse_key = Key::new("MouseDown1Pane").unwrap();
     server
-        .bind(&mouse_key, &seq, Some("root"), false, None)
+        .bind("root", &mouse_key, &seq, BindOptions::default())
         .unwrap();
-    server.unbind(&mouse_key, Some("root")).unwrap();
+    server
+        .unbind(Some("root"), Some(&mouse_key), UnbindOptions::default())
+        .unwrap();
 
     // Function key F5
     let f5_key = Key::new("F5").unwrap();
     server
-        .bind(&f5_key, &seq, Some("prefix"), false, None)
+        .bind("prefix", &f5_key, &seq, BindOptions::default())
         .unwrap();
-    server.unbind(&f5_key, Some("prefix")).unwrap();
+    server
+        .unbind(Some("prefix"), Some(&f5_key), UnbindOptions::default())
+        .unwrap();
 
     // User key User0
     let user_key = Key::new("User0").unwrap();
     server
-        .bind(&user_key, &seq, Some("root"), false, None)
+        .bind("root", &user_key, &seq, BindOptions::default())
         .unwrap();
-    server.unbind(&user_key, Some("root")).unwrap();
+    server
+        .unbind(Some("root"), Some(&user_key), UnbindOptions::default())
+        .unwrap();
 }
 
 /// Tests Key name validation for valid syntax and rejection of invalid keys.
@@ -473,9 +520,9 @@ fn test_global_hooks_lifecycle() {
 
     let val = server
         .global_session_options()
-        .user("g_probe_hook")
+        .user("@g_probe_hook")
         .unwrap();
-    assert_eq!(val.as_deref(), Some("ran"));
+    assert_eq!(val.effective.as_deref(), Some("ran"));
 
     // Unset global hook
     hooks.unset("client-attached").unwrap();

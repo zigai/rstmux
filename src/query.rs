@@ -1,22 +1,29 @@
 //! Query options, listing operations, format expression evaluations, and session creation.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
+use std::str;
 
-use crate::command::{Command, CommandResult, RunOptions};
+use crate::command::{Command, CommandResult, CommandSequence, RunOptions};
 use crate::config::StartPolicy;
 use crate::create::{NewSessionOptions, build_program_args};
 use crate::error::{CreatedObject, Effect, Error, ObjectKind, Outcome, Result};
+use crate::executor::OperationBudget;
+use crate::guard::{self, GuardScope, GuardSet};
 use crate::handles::inner::Handle;
 use crate::handles::{ClientName, PaneId, Session, SessionId, WindowId};
 use crate::layout::Layout;
 use crate::read::ReadRequest;
 use crate::records::{
-    ClientInfo, PaneInfo, SelectionInfo, SessionInfo, WindowInfo, WindowLinkInfo,
+    ClientInfo, ObservationOrigin, PaneInfo, SelectionInfo, SessionInfo, WindowInfo, WindowLinkInfo,
 };
-use crate::server::{IDENTITY_FIELDS, Server};
+use crate::server::{IDENTITY_FIELDS, ReplyMode, Server, Transport};
+use crate::wire::records::{parse_records_bytes, read_record_bytes_fields};
 use crate::wire::{
-    expressions_format, literal_format, parse_field, parse_optional_field, parse_path_field,
-    parse_records, record_format, valid_string, valid_window_name,
+    expressions_format, literal_format, parse_field, parse_optional_field, parse_records,
+    record_format, valid_session_name, valid_string, valid_window_name,
 };
 
 pub(crate) const SESSION_FIELDS: [&str; 8] = [
@@ -122,7 +129,7 @@ impl Server {
         ];
 
         if let Some(name) = &opts.name {
-            if !valid_string(name) || name.contains([':', '.', '\\']) {
+            if !valid_session_name(name) {
                 let err = Error::InvalidArgument(format!("invalid session name: {name:?}"));
                 return Err(err.into_operation("new_session", Outcome::new(Effect::NotSent)));
             }
@@ -178,28 +185,64 @@ impl Server {
                 return Err(err.into_operation("new_session", Outcome::new(Effect::NotSent)));
             }
         };
-        args.extend(prog_args);
 
-        let cmd = match Command::with_args("new-session", &args) {
+        let mut cmd = match Command::with_args("new-session", &args) {
             Ok(c) => c,
             Err(err) => {
                 return Err(err.into_operation("new_session", Outcome::new(Effect::NotSent)));
             }
         };
-        let res = match self.run_checked(
-            &cmd,
-            RunOptions {
-                start: opts.start,
-                input: None,
-            },
-        ) {
+        for arg in prog_args {
+            cmd.arg_value(arg).map_err(|err| {
+                return err.into_operation("new_session", Outcome::new(Effect::NotSent));
+            })?;
+        }
+
+        let body = CommandSequence::new(vec![cmd]);
+        let guarded = self
+            .bound_identity()
+            .map_or_else(
+                || return guard::wrap_version(&body),
+                |identity| return guard::wrap(&body, &GuardSet::new(identity)),
+            )
+            .map_err(|err| {
+                return err.into_operation("new_session", Outcome::new(Effect::NotSent));
+            })?;
+        let sequence = if self.transport() == Transport::Control {
+            CommandSequence::new(vec![guarded])
+        } else {
+            let start = Command::new("start-server").map_err(|err| {
+                return err.into_operation("new_session", Outcome::new(Effect::NotSent));
+            })?;
+            CommandSequence::new(vec![start, guarded])
+        };
+        let budget = OperationBudget::new(self.limits()).map_err(|err| {
+            return err.into_operation("new_session", Outcome::new(Effect::NotSent));
+        })?;
+        let res = self
+            .run_dispatched(
+                &sequence,
+                RunOptions {
+                    start: opts.start,
+                    input: None,
+                },
+                &budget,
+                ReplyMode::Records,
+            )
+            .and_then(|mut result| {
+                guard::unwrap(&mut result, GuardScope::Server)?;
+                result.check_success("new-session")?;
+                return Ok(result);
+            });
+        let res = match res {
             Ok(res) => res,
             Err(err) => {
-                let effect = match &err {
+                let effect = match err.root_cause() {
                     Error::AlreadyExists(_) | Error::NotFound(_) => Effect::Rejected,
-                    Error::NoServer | Error::ServerChanged | Error::InvalidArgument(_) => {
-                        Effect::NotSent
-                    }
+                    Error::NoServer
+                    | Error::ServerChanged
+                    | Error::InvalidArgument(_)
+                    | Error::Unsupported(_) => Effect::NotSent,
                     _ => Effect::Unknown,
                 };
                 return Err(err.into_operation("new_session", Outcome::new(effect)));
@@ -207,7 +250,7 @@ impl Server {
         };
 
         let parse_result = (|| -> Result<Session> {
-            let rows = parse_records(&res.stdout, fields.len())?;
+            let rows = parse_records_bytes(&res.stdout, fields.len())?;
             let row = rows
                 .into_iter()
                 .next()
@@ -215,7 +258,9 @@ impl Server {
             let (session_id, identity) = row
                 .split_first()
                 .ok_or_else(|| return Error::Protocol("empty new-session record".to_string()))?;
-            let session_id = SessionId::new(session_id)?;
+            let session_id = SessionId::new(str::from_utf8(session_id).map_err(|source| {
+                return Error::protocol_source("invalid utf-8 in session_id", source);
+            })?)?;
             let identity = self.verified_identity(identity)?;
             return Ok(Session::from_handle(
                 Handle::new(self.clone(), identity),
@@ -227,14 +272,16 @@ impl Server {
             Err(err) => {
                 let mut created = Vec::new();
 
-                if let Ok(rows) = parse_records(&res.stdout, 1)
-                    && let Some(row) = rows.first()
+                let mut output = res.stdout.as_slice();
+
+                if let Ok(row) = read_record_bytes_fields(&mut output, res.stdout.len())
                     && let Some(first) = row.first()
+                    && let Ok(first) = str::from_utf8(first)
                     && !first.is_empty()
                 {
                     created.push(CreatedObject {
                         kind: ObjectKind::Session,
-                        raw_id: first.clone(),
+                        raw_id: first.to_string(),
                     });
                 }
                 return Err(err.into_operation(
@@ -284,7 +331,7 @@ impl Server {
         }
 
         let cmd = Command::with_args("has-session", &["-t", name_or_id])?;
-        let res = self.run_typed(
+        let res = self.run_typed_read(
             &cmd,
             RunOptions {
                 start: StartPolicy::ExistingOnly,
@@ -485,6 +532,7 @@ impl Server {
 ///
 /// Returns errors from command construction, execution, or malformed pane records.
 pub(crate) fn list_panes(
+    origin: &ObservationOrigin,
     mut args: Vec<String>,
     extra_fields: &[String],
     run: impl FnOnce(&Command) -> Result<CommandResult>,
@@ -504,8 +552,8 @@ pub(crate) fn list_panes(
     let cmd = Command::with_args("list-panes", &args)?;
     let res = run(&cmd)?;
 
-    let rows = parse_records(&res.stdout, fields.len())?;
-    return decode_panes(rows, extra_fields);
+    let rows = parse_records_bytes(&res.stdout, fields.len())?;
+    return decode_panes(origin, rows, extra_fields);
 }
 
 impl Server {
@@ -583,86 +631,108 @@ impl Server {
     }
 }
 
+fn semantic_fields<'row>(
+    row: &'row [Vec<u8>],
+    fields: &[&str],
+    path: Option<usize>,
+) -> Result<Vec<&'row str>> {
+    return row
+        .iter()
+        .zip(fields)
+        .enumerate()
+        .map(|(index, (bytes, field))| {
+            if Some(index) == path {
+                return Ok("");
+            }
+            return str::from_utf8(bytes).map_err(|source| {
+                return Error::protocol_source(format!("invalid utf-8 in {field}"), source);
+            });
+        })
+        .collect();
+}
+
+fn path_field(row: &[Vec<u8>], index: usize, name: &str) -> Result<PathBuf> {
+    let bytes = row
+        .get(index)
+        .ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
+    return Ok(PathBuf::from(OsString::from_vec(bytes.clone())));
+}
+
+fn extra_values(
+    row: Vec<Vec<u8>>,
+    base_count: usize,
+    names: &[String],
+) -> HashMap<String, Vec<u8>> {
+    return names
+        .iter()
+        .cloned()
+        .zip(row.into_iter().skip(base_count))
+        .collect();
+}
+
 pub(crate) fn decode_sessions(
-    rows: Vec<Vec<String>>,
+    origin: &ObservationOrigin,
+    rows: Vec<Vec<Vec<u8>>>,
     opts: &QueryOptions,
 ) -> Result<Vec<SessionInfo>> {
-    let base_fields = SESSION_FIELDS;
     let mut out = Vec::with_capacity(rows.len());
-
-    for row in rows {
-        let id = match row.first() {
-            Some(s) => SessionId::new(s)?,
-            None => continue,
+    for bytes in rows {
+        let row = semantic_fields(&bytes, &SESSION_FIELDS, Some(2))?;
+        let Some(id) = row.first() else { continue };
+        let info = SessionInfo {
+            origin: origin.clone(),
+            id: SessionId::new(*id)?,
+            name: row.get(1).copied().unwrap_or_default().to_string(),
+            path: path_field(&bytes, 2, "session_path")?,
+            created: parse_field(row.get(3).copied(), "session_created")?,
+            activity: parse_field(row.get(4).copied(), "session_activity")?,
+            attached: parse_field(row.get(5).copied(), "session_attached")?,
+            window_count: parse_field(row.get(6).copied(), "session_windows")?,
+            group: row
+                .get(7)
+                .filter(|s| return !s.is_empty())
+                .map(|s| return (*s).to_string()),
+            raw: extra_values(bytes, SESSION_FIELDS.len(), &opts.extra_fields),
         };
-        let name = row.get(1).cloned().unwrap_or_default();
-        let path = parse_path_field(row.get(2).map(String::as_str), "session_path")?;
-        let created = parse_field::<i64>(row.get(3).map(String::as_str), "session_created")?;
-        let activity = parse_field::<i64>(row.get(4).map(String::as_str), "session_activity")?;
-        let attached = parse_field::<usize>(row.get(5).map(String::as_str), "session_attached")?;
-        let window_count = parse_field::<usize>(row.get(6).map(String::as_str), "session_windows")?;
-        let group = row.get(7).filter(|s| return !s.is_empty()).cloned();
-
-        let mut raw = HashMap::new();
-        for (idx, extra_name) in opts.extra_fields.iter().enumerate() {
-            if let Some(val) = row.get(base_fields.len().saturating_add(idx)) {
-                raw.insert(extra_name.to_string(), val.clone());
-            }
-        }
-
-        out.push(SessionInfo {
-            id,
-            name,
-            path,
-            created,
-            activity,
-            attached,
-            window_count,
-            group,
-            raw,
-        });
+        out.push(info);
     }
 
     return Ok(out);
 }
 
 pub(crate) fn decode_windows_and_links(
-    rows: Vec<Vec<String>>,
+    origin: &ObservationOrigin,
+    rows: Vec<Vec<Vec<u8>>>,
     opts: &QueryOptions,
 ) -> Result<(Vec<WindowInfo>, Vec<WindowLinkInfo>)> {
-    let base_fields = WINDOW_FIELDS;
     let mut windows = Vec::new();
     let mut links = Vec::with_capacity(rows.len());
     let mut seen = HashSet::new();
 
-    for row in rows {
-        let session_id = match row.first() {
-            Some(s) => SessionId::new(s)?,
-            None => continue,
+    for bytes in rows {
+        let row = semantic_fields(&bytes, &WINDOW_FIELDS, None)?;
+        let Some(session_id) = row.first() else {
+            continue;
         };
-        let window_id = match row.get(1) {
-            Some(w) => WindowId::new(w)?,
-            None => continue,
+        let Some(window_id) = row.get(1) else {
+            continue;
         };
-        let name = row.get(2).cloned().unwrap_or_default();
-        let width = parse_field::<usize>(row.get(3).map(String::as_str), "window_width")?;
-        let height = parse_field::<usize>(row.get(4).map(String::as_str), "window_height")?;
-        let pane_count = parse_field::<usize>(row.get(5).map(String::as_str), "window_panes")?;
-        let layout = parse_field::<Layout>(row.get(6).map(String::as_str), "window_layout")?;
-        let zoomed = row.get(7).is_some_and(|s| return s == "1");
-        let index = parse_field::<usize>(row.get(8).map(String::as_str), "window_index")?;
-        let active = row.get(9).is_some_and(|s| return s == "1");
-        let flags = row.get(10).cloned().unwrap_or_default();
-
-        let mut raw = HashMap::new();
-        for (idx, extra_name) in opts.extra_fields.iter().enumerate() {
-            if let Some(val) = row.get(base_fields.len().saturating_add(idx)) {
-                raw.insert(extra_name.to_string(), val.clone());
-            }
-        }
+        let session_id = SessionId::new(*session_id)?;
+        let window_id = WindowId::new(*window_id)?;
+        let name = row.get(2).copied().unwrap_or_default().to_string();
+        let width = parse_field(row.get(3).copied(), "window_width")?;
+        let height = parse_field(row.get(4).copied(), "window_height")?;
+        let pane_count = parse_field(row.get(5).copied(), "window_panes")?;
+        let layout = parse_field::<Layout>(row.get(6).copied(), "window_layout")?;
+        let zoomed = row.get(7).is_some_and(|s| return *s == "1");
+        let index = parse_field(row.get(8).copied(), "window_index")?;
+        let active = row.get(9).is_some_and(|s| return *s == "1");
+        let flags = row.get(10).copied().unwrap_or_default().to_string();
+        let raw = extra_values(bytes, WINDOW_FIELDS.len(), &opts.extra_fields);
 
         if seen.insert(window_id.clone()) {
             windows.push(WindowInfo {
+                origin: origin.clone(),
                 id: window_id.clone(),
                 name: name.clone(),
                 width,
@@ -673,8 +743,8 @@ pub(crate) fn decode_windows_and_links(
                 raw: raw.clone(),
             });
         }
-
         links.push(WindowLinkInfo {
+            origin: origin.clone(),
             session_id,
             window_id,
             window_name: name,
@@ -689,165 +759,104 @@ pub(crate) fn decode_windows_and_links(
 }
 
 pub(crate) fn decode_panes(
-    rows: Vec<Vec<String>>,
+    origin: &ObservationOrigin,
+    rows: Vec<Vec<Vec<u8>>>,
     extra_fields: &[String],
 ) -> Result<Vec<PaneInfo>> {
-    let base_fields = PANE_FIELDS;
     let mut out = Vec::with_capacity(rows.len());
-
-    for row in rows {
-        let id = match row.first() {
-            Some(p) => PaneId::new(p)?,
-            None => continue,
+    for bytes in rows {
+        let row = semantic_fields(&bytes, &PANE_FIELDS, Some(8))?;
+        let Some(id) = row.first() else { continue };
+        let Some(window_id) = row.get(1) else {
+            continue;
         };
-        let win_id = match row.get(1) {
-            Some(w) => WindowId::new(w)?,
-            None => continue,
+        let info = PaneInfo {
+            origin: origin.clone(),
+            id: PaneId::new(*id)?,
+            window_id: WindowId::new(*window_id)?,
+            session_id: parse_optional_field(row.get(2).copied(), "session_id")?,
+            session_name: row
+                .get(3)
+                .filter(|s| return !s.is_empty())
+                .map(|s| return (*s).to_string()),
+            window_name: row
+                .get(4)
+                .filter(|s| return !s.is_empty())
+                .map(|s| return (*s).to_string()),
+            window_index: parse_optional_field(row.get(5).copied(), "window_index")?,
+            index: parse_field(row.get(6).copied(), "pane_index")?,
+            title: row.get(7).copied().unwrap_or_default().to_string(),
+            current_path: path_field(&bytes, 8, "pane_current_path")?,
+            current_command: row.get(9).copied().unwrap_or_default().to_string(),
+            pid: parse_optional_field(row.get(10).copied(), "pane_pid")?,
+            tty: row.get(11).copied().unwrap_or_default().to_string(),
+            width: parse_field(row.get(12).copied(), "pane_width")?,
+            height: parse_field(row.get(13).copied(), "pane_height")?,
+            left: parse_field(row.get(14).copied(), "pane_left")?,
+            top: parse_field(row.get(15).copied(), "pane_top")?,
+            active: row.get(16).is_some_and(|s| return *s == "1"),
+            history_size: parse_field(row.get(17).copied(), "history_size")?,
+            alternate: row.get(18).is_some_and(|s| return *s == "1"),
+            dead: row.get(19).is_some_and(|s| return *s == "1"),
+            dead_status: parse_optional_field(row.get(20).copied(), "pane_dead_status")?,
+            cursor_x: parse_field(row.get(21).copied(), "cursor_x")?,
+            cursor_y: parse_field(row.get(22).copied(), "cursor_y")?,
+            mode: row
+                .get(23)
+                .filter(|s| return !s.is_empty())
+                .map(|s| return (*s).to_string()),
+            selection: if row.get(24).is_some_and(|s| return *s == "1") {
+                Some(SelectionInfo {
+                    start_x: parse_field(row.get(25).copied(), "selection_start_x")?,
+                    start_y: parse_field(row.get(26).copied(), "selection_start_y")?,
+                    end_x: parse_field(row.get(27).copied(), "selection_end_x")?,
+                    end_y: parse_field(row.get(28).copied(), "selection_end_y")?,
+                    rectangle: row.get(29).is_some_and(|s| return *s == "1"),
+                    scroll_position: parse_field(row.get(30).copied(), "scroll_position")?,
+                })
+            } else {
+                None
+            },
+            raw: extra_values(bytes, PANE_FIELDS.len(), extra_fields),
         };
-
-        let session_id =
-            parse_optional_field::<SessionId>(row.get(2).map(String::as_str), "session_id")?;
-        let session_name = row.get(3).filter(|s| return !s.is_empty()).cloned();
-        let window_name = row.get(4).filter(|s| return !s.is_empty()).cloned();
-        let window_index =
-            parse_optional_field::<usize>(row.get(5).map(String::as_str), "window_index")?;
-        let index = parse_field::<usize>(row.get(6).map(String::as_str), "pane_index")?;
-        let title = row.get(7).cloned().unwrap_or_default();
-        let current_path = parse_path_field(row.get(8).map(String::as_str), "pane_current_path")?;
-        let current_command = row.get(9).cloned().unwrap_or_default();
-        let pid = parse_optional_field::<u32>(row.get(10).map(String::as_str), "pane_pid")?;
-        let tty = row.get(11).cloned().unwrap_or_default();
-        let width = parse_field::<usize>(row.get(12).map(String::as_str), "pane_width")?;
-        let height = parse_field::<usize>(row.get(13).map(String::as_str), "pane_height")?;
-        let left = parse_field::<usize>(row.get(14).map(String::as_str), "pane_left")?;
-        let top = parse_field::<usize>(row.get(15).map(String::as_str), "pane_top")?;
-        let active = row.get(16).is_some_and(|s| return s == "1");
-        let history_size = parse_field::<usize>(row.get(17).map(String::as_str), "history_size")?;
-        let alternate = row.get(18).is_some_and(|s| return s == "1");
-        let dead = row.get(19).is_some_and(|s| return s == "1");
-        let dead_status =
-            parse_optional_field::<i32>(row.get(20).map(String::as_str), "pane_dead_status")?;
-        let cursor_x = parse_field::<usize>(row.get(21).map(String::as_str), "cursor_x")?;
-        let cursor_y = parse_field::<usize>(row.get(22).map(String::as_str), "cursor_y")?;
-        let mode = row.get(23).filter(|s| return !s.is_empty()).cloned();
-        let selection_present = row.get(24).is_some_and(|s| return s == "1");
-        let selection = if selection_present {
-            Some(SelectionInfo {
-                start_x: parse_field::<usize>(
-                    row.get(25).map(String::as_str),
-                    "selection_start_x",
-                )?,
-                start_y: parse_field::<usize>(
-                    row.get(26).map(String::as_str),
-                    "selection_start_y",
-                )?,
-                end_x: parse_field::<usize>(row.get(27).map(String::as_str), "selection_end_x")?,
-                end_y: parse_field::<usize>(row.get(28).map(String::as_str), "selection_end_y")?,
-                rectangle: row.get(29).is_some_and(|s| return s == "1"),
-                scroll_position: parse_field::<usize>(
-                    row.get(30).map(String::as_str),
-                    "scroll_position",
-                )?,
-            })
-        } else {
-            None
-        };
-
-        let mut raw = HashMap::new();
-        for (idx, extra_name) in extra_fields.iter().enumerate() {
-            if let Some(val) = row.get(base_fields.len().saturating_add(idx)) {
-                raw.insert(extra_name.clone(), val.clone());
-            }
-        }
-
-        out.push(PaneInfo {
-            id,
-            window_id: win_id,
-            session_id,
-            session_name,
-            window_name,
-            window_index,
-            index,
-            title,
-            current_path,
-            current_command,
-            pid,
-            tty,
-            width,
-            height,
-            left,
-            top,
-            active,
-            history_size,
-            alternate,
-            dead,
-            dead_status,
-            cursor_x,
-            cursor_y,
-            mode,
-            selection,
-            raw,
-        });
+        out.push(info);
     }
 
     return Ok(out);
 }
 
 pub(crate) fn decode_clients(
-    rows: Vec<Vec<String>>,
+    origin: &ObservationOrigin,
+    rows: Vec<Vec<Vec<u8>>>,
     opts: &QueryOptions,
 ) -> Result<Vec<ClientInfo>> {
-    let base_fields = CLIENT_FIELDS;
     let mut out = Vec::with_capacity(rows.len());
-
-    for row in rows {
-        let Some(name_str) = row.first() else {
-            continue;
+    for bytes in rows {
+        let row = semantic_fields(&bytes, &CLIENT_FIELDS, None)?;
+        let Some(name) = row.first() else { continue };
+        let info = ClientInfo {
+            origin: origin.clone(),
+            name: ClientName::new(*name)?,
+            tty: row.get(1).copied().unwrap_or_default().to_string(),
+            pid: parse_optional_field(row.get(2).copied(), "client_pid")?,
+            created: parse_field(row.get(3).copied(), "client_created")?,
+            activity: parse_field(row.get(4).copied(), "client_activity")?,
+            width: parse_optional_field(row.get(5).copied(), "client_width")?.unwrap_or(0),
+            height: parse_optional_field(row.get(6).copied(), "client_height")?.unwrap_or(0),
+            session_id: parse_optional_field(row.get(7).copied(), "session_id")?,
+            control: row.get(8).is_some_and(|s| return *s == "1"),
+            read_only: row.get(9).is_some_and(|s| return *s == "1"),
+            flags: row
+                .get(10)
+                .copied()
+                .unwrap_or_default()
+                .split(',')
+                .filter(|flag| return !flag.is_empty())
+                .map(String::from)
+                .collect(),
+            raw: extra_values(bytes, CLIENT_FIELDS.len(), &opts.extra_fields),
         };
-        let name = ClientName::new(name_str)?;
-        let tty = row.get(1).cloned().unwrap_or_default();
-        let pid = parse_optional_field::<u32>(row.get(2).map(String::as_str), "client_pid")?;
-        let created = parse_field::<i64>(row.get(3).map(String::as_str), "client_created")?;
-        let activity = parse_field::<i64>(row.get(4).map(String::as_str), "client_activity")?;
-        // Control clients can omit terminal dimensions. Preserve zero for absence,
-        // but reject malformed nonempty values.
-        let width = parse_optional_field::<usize>(row.get(5).map(String::as_str), "client_width")?
-            .unwrap_or(0);
-        let height =
-            parse_optional_field::<usize>(row.get(6).map(String::as_str), "client_height")?
-                .unwrap_or(0);
-        let session_id =
-            parse_optional_field::<SessionId>(row.get(7).map(String::as_str), "session_id")?;
-        let control = row.get(8).is_some_and(|s| return s == "1");
-        let read_only = row.get(9).is_some_and(|s| return s == "1");
-        let flags_str = row.get(10).cloned().unwrap_or_default();
-        let flags = flags_str
-            .split(',')
-            .filter(|flag| return !flag.is_empty())
-            .map(String::from)
-            .collect();
-
-        let mut raw = HashMap::new();
-        for (idx, extra_name) in opts.extra_fields.iter().enumerate() {
-            if let Some(val) = row.get(base_fields.len().saturating_add(idx)) {
-                raw.insert(extra_name.to_string(), val.clone());
-            }
-        }
-
-        out.push(ClientInfo {
-            name,
-            tty,
-            pid,
-            created,
-            activity,
-            width,
-            height,
-            session_id,
-            control,
-            read_only,
-            flags,
-            raw,
-        });
+        out.push(info);
     }
 
     return Ok(out);

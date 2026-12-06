@@ -5,6 +5,88 @@ use std::fmt;
 use std::io;
 use std::result::Result as StdResult;
 use std::string::FromUtf8Error;
+use std::sync::Arc;
+
+use crate::command::CommandResult;
+use crate::input::CaptureResult;
+
+/// Immutable classification of a terminated control connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ControlFailureKind {
+    /// Explicit connection closure.
+    Closed,
+    /// The attached session exited cleanly.
+    SessionExited {
+        /// Reason reported by tmux, when available.
+        reason: Option<String>,
+    },
+    /// The owned tmux client exited.
+    ProcessExited {
+        /// Exit status code, when the client exited normally.
+        code: Option<i32>,
+        /// Terminating signal number, when the client was signaled.
+        signal: Option<i32>,
+    },
+    /// Invalid control framing.
+    Protocol,
+    /// A bounded output allowance was exceeded.
+    OutputLimit,
+    /// An underlying I/O operation failed.
+    Io,
+    /// Cleanup has not finished within its deadline.
+    ShutdownIncomplete,
+    /// The worker unwound.
+    WorkerPanicked,
+}
+
+/// Shared original terminal cause and bounded diagnostics of a control connection.
+#[derive(Debug)]
+pub struct ControlFailure {
+    kind: ControlFailureKind,
+    source: Option<Error>,
+    stderr: Vec<u8>,
+}
+
+impl ControlFailure {
+    pub(crate) fn new(kind: ControlFailureKind, source: Option<Error>, stderr: Vec<u8>) -> Self {
+        return Self {
+            kind,
+            source,
+            stderr,
+        };
+    }
+
+    /// Returns the terminal classification.
+    #[must_use]
+    pub fn kind(&self) -> &ControlFailureKind {
+        return &self.kind;
+    }
+
+    /// Returns bounded, byte-preserving client diagnostics.
+    #[must_use]
+    pub fn stderr(&self) -> &[u8] {
+        return &self.stderr;
+    }
+}
+
+impl fmt::Display for ControlFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(source) = &self.source {
+            return write!(f, "control connection terminated: {source}");
+        }
+        return write!(f, "control connection terminated: {:?}", self.kind);
+    }
+}
+
+impl StdError for ControlFailure {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        return self
+            .source
+            .as_ref()
+            .map(|source| return source as &dyn StdError);
+    }
+}
 
 /// The primary error enum returned by tmux operations.
 #[derive(Debug, thiserror::Error)]
@@ -72,6 +154,10 @@ pub enum Error {
     #[error("window link changed")]
     LinkChanged,
 
+    /// Indicates a pane changed incarnation, state, or observed session membership.
+    #[error("pane identity changed")]
+    PaneChanged,
+
     /// Indicates the target client terminal disconnected or changed identity.
     #[error("client identity changed")]
     ClientChanged,
@@ -100,6 +186,10 @@ pub enum Error {
     #[error("invalid control protocol: {0}")]
     Protocol(String),
 
+    /// Indicates structurally malformed framed record data.
+    #[error("invalid record: {0}")]
+    Record(String),
+
     /// Indicates malformed protocol data whose underlying conversion or read failed.
     #[error("invalid control protocol: {message}")]
     ProtocolSource {
@@ -122,6 +212,14 @@ pub enum Error {
     #[error("closed")]
     Closed,
 
+    /// Retains one shared terminal cause for every observer of a control connection.
+    #[error("{cause}")]
+    ControlTerminated {
+        /// The immutable original terminal cause.
+        #[source]
+        cause: Arc<ControlFailure>,
+    },
+
     /// Indicates connection teardown timed out before background workers exited.
     #[error("shutdown incomplete")]
     ShutdownIncomplete,
@@ -142,15 +240,40 @@ pub enum Error {
     #[error("io error: {0}")]
     Io(#[from] io::Error),
 
-    /// Indicates a tmux command process exited with an error status.
-    #[error("command '{command}' failed (exit code {exit_code:?})")]
-    CommandFailed {
-        /// The command string that failed.
+    /// Indicates an otherwise unclassified tmux command failure.
+    #[error("tmux command failed")]
+    CommandFailed,
+
+    /// Retains bounded process diagnostics and status alongside the classified cause.
+    #[error("command '{command}' failed: {source}")]
+    Command {
+        /// The semantic command label, without argument payloads.
         command: String,
-        /// The process exit code if available.
-        exit_code: Option<i32>,
-        /// Standard error output.
-        stderr: String,
+        /// The observed output and termination status.
+        result: Box<CommandResult>,
+        /// The underlying classified failure.
+        #[source]
+        source: Box<Error>,
+    },
+
+    /// Retains partial terminal output and title after a failed capture.
+    #[error("capture failed: {source}")]
+    Capture {
+        /// The capture data observed before failure.
+        result: Box<CaptureResult>,
+        /// The underlying failure.
+        #[source]
+        source: Box<Error>,
+    },
+
+    /// Retains the original failure when cleanup also fails.
+    #[error("{primary}; cleanup failed: {cleanup}")]
+    Cleanup {
+        /// The failure that caused cleanup.
+        #[source]
+        primary: Box<Error>,
+        /// The additional cleanup failure.
+        cleanup: Box<Error>,
     },
 
     /// Wraps an error from a mutating operation with side-effect outcome information.
@@ -301,12 +424,62 @@ impl Error {
         };
     }
 
-    /// Returns the underlying root error, unwrapping any operation envelopes.
+    pub(crate) fn relabel_command(mut self, name: &str) -> Self {
+        if let Self::Command { command, .. } = &mut self {
+            *command = name.to_string();
+        }
+        return self;
+    }
+
+    fn wrapped_source(&self) -> Option<&Error> {
+        return match self {
+            Self::Operation { source, .. }
+            | Self::Command { source, .. }
+            | Self::Capture { source, .. } => Some(source),
+            Self::Cleanup { primary, .. } => Some(primary),
+            Self::ControlTerminated { cause } => cause.source.as_ref(),
+            _ => None,
+        };
+    }
+
+    pub(crate) fn replace_root_cause(self, replacement: Error) -> Error {
+        return match self {
+            Self::Operation {
+                operation,
+                outcome,
+                source,
+            } => Self::Operation {
+                operation,
+                outcome,
+                source: Box::new(source.replace_root_cause(replacement)),
+            },
+            Self::Command {
+                command,
+                result,
+                source,
+            } => Self::Command {
+                command,
+                result,
+                source: Box::new(source.replace_root_cause(replacement)),
+            },
+            Self::Capture { result, source } => Self::Capture {
+                result,
+                source: Box::new(source.replace_root_cause(replacement)),
+            },
+            Self::Cleanup { primary, cleanup } => Self::Cleanup {
+                primary: Box::new(primary.replace_root_cause(replacement)),
+                cleanup,
+            },
+            _ => replacement,
+        };
+    }
+
+    /// Returns the underlying root error, unwrapping diagnostic and operation envelopes.
     #[must_use]
     pub fn root_cause(&self) -> &Error {
         let mut curr = self;
-        while let Self::Operation { source, .. } = curr {
-            curr = source.as_ref();
+        while let Some(source) = curr.wrapped_source() {
+            curr = source;
         }
         return curr;
     }
@@ -316,7 +489,7 @@ impl Error {
     pub fn outcome(&self) -> Option<&Outcome> {
         return match self {
             Self::Operation { outcome, .. } => Some(outcome),
-            _ => None,
+            _ => self.wrapped_source().and_then(Self::outcome),
         };
     }
 
@@ -332,14 +505,40 @@ impl Error {
         return self.outcome().map_or(&[], |o| return o.created.as_slice());
     }
 
-    /// Returns the standard error output if this error or its underlying cause is a command failure.
+    /// Returns the bounded command result retained by this error or its primary cause.
     #[must_use]
-    pub fn stderr(&self) -> Option<&str> {
+    pub fn command_result(&self) -> Option<&CommandResult> {
         return match self {
-            Self::CommandFailed { stderr, .. } => Some(stderr.as_str()),
-            Self::Operation { source, .. } => source.stderr(),
-            _ => None,
+            Self::Command { result, .. } => Some(result),
+            _ => self.wrapped_source().and_then(Self::command_result),
         };
+    }
+
+    /// Returns partial capture output retained by this error or its primary cause.
+    #[must_use]
+    pub fn capture_result(&self) -> Option<&CaptureResult> {
+        return match self {
+            Self::Capture { result, .. } => Some(result),
+            _ => self.wrapped_source().and_then(Self::capture_result),
+        };
+    }
+
+    /// Returns the original control termination cause through diagnostic envelopes.
+    #[must_use]
+    pub fn control_failure(&self) -> Option<&ControlFailure> {
+        return match self {
+            Self::ControlTerminated { cause } => Some(cause),
+            _ => self.wrapped_source().and_then(Self::control_failure),
+        };
+    }
+
+    /// Returns exact bounded standard error bytes retained by a command envelope.
+    #[must_use]
+    pub fn stderr(&self) -> Option<&[u8]> {
+        return self
+            .command_result()
+            .map(|result| return result.stderr.as_slice())
+            .or_else(|| return self.control_failure().map(ControlFailure::stderr));
     }
 
     /// Returns whether this error or its underlying cause indicates an object was not found.

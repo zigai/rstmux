@@ -2,19 +2,19 @@
 
 use std::collections::HashMap;
 
+use crate::batch::rename_args;
 use crate::create::{NewWindowOptions, Placement, build_program_args};
 use crate::environment::EnvironmentScope;
 use crate::error::{Error, ObjectKind, Result};
+use crate::guard::GuardSet;
 use crate::handles::inner::Handle;
 use crate::handles::{SessionId, WindowId, WindowLink};
 use crate::hooks::HookScope;
 use crate::options::SessionOptions;
 use crate::query::QueryOptions;
-use crate::records::{PaneInfo, SessionInfo, WindowLinkInfo};
-use crate::server::Server;
-use crate::wire::{
-    literal_format, parse_field, parse_records, record_format, valid_string, valid_window_name,
-};
+use crate::records::{ObservationOrigin, PaneInfo, SessionInfo, WindowLinkInfo};
+use crate::server::{Server, ServerIdentity};
+use crate::wire::{literal_format, parse_field, parse_records, record_format, valid_window_name};
 
 /// An opaque handle to a tmux session bound to a verified daemon identity.
 #[derive(Debug, Clone)]
@@ -38,6 +38,29 @@ impl Session {
         return Self { handle, id };
     }
 
+    pub(crate) fn batch_guards(&self, server: &Server) -> Result<GuardSet> {
+        if !self.handle.same_origin(server) {
+            return Err(Error::ServerChanged);
+        }
+        return Ok(self.handle.guards());
+    }
+
+    pub(crate) fn observed_identity(&self) -> &ServerIdentity {
+        return self.handle.origin();
+    }
+
+    pub(crate) fn same_origin(&self, server: &Server, identity: &ServerIdentity) -> bool {
+        return self.handle.origin() == identity
+            && self.handle.server().endpoint() == server.endpoint()
+            && self
+                .handle
+                .server()
+                .observation_generation()
+                .is_none_or(|generation| {
+                    return server.observation_generation() == Some(generation);
+                });
+    }
+
     /// Returns the session's canonical identifier (e.g. `"$0"`).
     #[must_use]
     pub fn id(&self) -> &SessionId {
@@ -57,7 +80,7 @@ impl Session {
     /// Fails if the daemon changed, tmux cannot display the session name, or its output is not
     /// UTF-8.
     pub fn name(&self) -> Result<String> {
-        let res = self.handle.act(
+        let res = self.handle.read(
             "display-message",
             &["-p", "-t", self.id.as_str(), "#{session_name}"],
         )?;
@@ -120,16 +143,8 @@ impl Session {
     ///
     /// Fails for an invalid session name, a changed daemon, or a rejected `rename-session` command.
     pub fn rename(&self, new_name: &str) -> Result<()> {
-        if !valid_string(new_name) || new_name.is_empty() || new_name.contains([':', '.', '\\']) {
-            return Err(Error::InvalidArgument(format!(
-                "invalid session name: {new_name:?}"
-            )));
-        }
-
-        self.handle.act(
-            "rename-session",
-            &["-t", self.id.as_str(), "--", &literal_format(new_name)],
-        )?;
+        let args = rename_args(self.id.as_str(), new_name, false)?;
+        self.handle.act("rename-session", &args)?;
         return Ok(());
     }
 
@@ -236,9 +251,9 @@ impl Session {
             opts.tmux_env.as_ref(),
             opts.program.as_ref(),
         )?;
-        args.extend(prog_args);
-
-        let res = self.handle.act("new-window", &args)?;
+        let res = self
+            .handle
+            .act_values("new-window", &args, prog_args, None, false)?;
         let out = res.stdout_string()?;
         let trimmed = out.trim();
         let (w_id_str, idx_str) = trimmed.split_once(':').ok_or_else(|| {
@@ -279,10 +294,15 @@ impl Session {
         let fmt = record_format(&fields);
         let res = self
             .handle
-            .act("list-windows", &["-t", self.id.as_str(), "-F", &fmt])?;
+            .read("list-windows", &["-t", self.id.as_str(), "-F", &fmt])?;
 
         let rows = parse_records(&res.stdout, fields.len())?;
         let mut out = Vec::with_capacity(rows.len());
+        let origin = ObservationOrigin {
+            identity: self.handle.origin().clone(),
+            endpoint: self.handle.server().endpoint().clone(),
+            generation: self.handle.server().observation_generation(),
+        };
 
         for row in rows {
             let sess_id = match row.first() {
@@ -299,6 +319,7 @@ impl Session {
             let flags = row.get(5).cloned().unwrap_or_default();
 
             out.push(WindowLinkInfo {
+                origin: origin.clone(),
                 session_id: sess_id,
                 window_id: win_id,
                 window_name: win_name,

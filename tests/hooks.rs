@@ -3,6 +3,7 @@
 use rstmux::command::{Command, CommandSequence};
 use rstmux::input::Key;
 use rstmux::testing::TmuxTestServer;
+use rstmux::{BindOptions, BindingsOptions, UnbindOptions};
 
 #[test]
 fn test_global_hooks() {
@@ -26,8 +27,8 @@ fn test_global_hooks() {
     // Run hook immediately
     hooks.run("session-created").unwrap();
 
-    let opt_val = server.global_session_options().user("hook_fired").unwrap();
-    assert_eq!(opt_val.as_deref(), Some("1"));
+    let opt_val = server.global_session_options().user("@hook_fired").unwrap();
+    assert_eq!(opt_val.effective.as_deref(), Some("1"));
 
     // Unset hook
     hooks.unset("session-created").unwrap();
@@ -75,9 +76,97 @@ fn test_key_bindings() {
 
     // Bind key
     server
-        .bind(&key, &seq, Some("prefix"), false, Some("test binding note"))
+        .bind(
+            "prefix",
+            &key,
+            &seq,
+            BindOptions {
+                note: Some("test binding note".into()),
+                ..Default::default()
+            },
+        )
         .unwrap();
 
     // Unbind key
-    server.unbind(&key, Some("prefix")).unwrap();
+    server
+        .unbind(Some("prefix"), Some(&key), UnbindOptions::default())
+        .unwrap();
+}
+
+#[test]
+fn binding_inspection_updates_notes_and_filters_before_first_match() {
+    let server = TmuxTestServer::new().unwrap();
+    let first = Key::new("F1").unwrap();
+    let noted = Key::new("F2").unwrap();
+    let sequence = CommandSequence::new(vec![
+        Command::with_args("display-message", &["hello"]).unwrap(),
+    ]);
+    server
+        .bind("test-bindings", &first, &sequence, BindOptions::default())
+        .unwrap();
+    server
+        .bind(
+            "test-bindings",
+            &noted,
+            &sequence,
+            BindOptions {
+                note: Some("édition".into()),
+                repeat: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let selection = BindingsOptions {
+        table: Some("test-bindings".into()),
+        notes_only: true,
+        first_match: true,
+        ..Default::default()
+    };
+    let bindings = server.find_bindings(selection.clone()).unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].key, noted);
+    assert!(bindings[0].repeat);
+    assert!(bindings[0].parsed());
+    assert_eq!(
+        bindings[0].payload.commands().unwrap()[0].name(),
+        "display-message"
+    );
+    let notes = server
+        .binding_notes(BindingsOptions {
+            key: Some(noted.clone()),
+            prefix: Some("pré ".into()),
+            ..selection
+        })
+        .unwrap();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].key.contains("pré"));
+    assert_eq!(notes[0].note, "édition");
+    assert!(notes[0].raw.contains("édition"));
+    server
+        .bind(
+            "test-bindings",
+            &noted,
+            &CommandSequence::default(),
+            BindOptions {
+                clear_note: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        server
+            .find_bindings(BindingsOptions {
+                table: Some("test-bindings".into()),
+                notes_only: true,
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        server
+            .bindings(Some("nonexistent-table"))
+            .unwrap()
+            .is_empty()
+    );
 }

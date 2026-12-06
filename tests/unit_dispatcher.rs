@@ -11,9 +11,9 @@ use parking_lot::Mutex;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use rstmux::command::Command;
 use rstmux::config::StartPolicy;
+use rstmux::control::SubscriptionTarget;
 use rstmux::control::{ControlOptions, Event, EventOptions};
 use rstmux::error::Error;
-use rstmux::handles::PaneId;
 use rstmux::testing::TmuxTestServer;
 
 /// Verifies sequential commands dispatched over a single control connection
@@ -70,8 +70,7 @@ fn test_dispatcher_multiline_response_matching() {
     conn.close().unwrap();
 }
 
-/// Verifies invalid tmux commands return [`Error::CommandFailed`] populated with
-/// non-zero exit code and tmux error diagnostics.
+/// Verifies invalid tmux commands retain non-zero exit status and diagnostics.
 #[test]
 fn test_dispatcher_command_failure_diagnostics() {
     let server = TmuxTestServer::new().unwrap();
@@ -84,18 +83,14 @@ fn test_dispatcher_command_failure_diagnostics() {
     let cmd = Command::with_args("display-message", &["-invalid-flag-xyz"]).unwrap();
     let res = conn.send_command(&cmd);
 
-    match res {
-        Err(Error::CommandFailed {
-            exit_code, stderr, ..
-        }) => {
-            assert_eq!(exit_code, Some(1));
-            assert!(
-                !stderr.is_empty(),
-                "expected diagnostic error message in stderr"
-            );
-        }
-        other => panic!("expected CommandFailed error, got {other:?}"),
-    }
+    let error = res.unwrap_err();
+    assert!(matches!(error.root_cause(), Error::CommandFailed));
+    let result = error.command_result().unwrap();
+    assert_eq!(result.exit_code, Some(1));
+    assert!(
+        !result.stderr.is_empty(),
+        "expected diagnostic error message in stderr"
+    );
 
     conn.close().unwrap();
 }
@@ -136,7 +131,7 @@ fn test_dispatcher_concurrent_command_conflict() {
     conn.close().unwrap();
 }
 
-/// Verifies sending commands after connection closure returns [`Error::Closed`].
+/// Verifies sending commands after connection closure reports the terminal cause.
 #[test]
 fn test_dispatcher_post_close_command_rejection() {
     let server = TmuxTestServer::new().unwrap();
@@ -151,10 +146,12 @@ fn test_dispatcher_post_close_command_rejection() {
     let cmd = Command::with_args("display-message", &["-p", "post-close"]).unwrap();
     let res = conn.send_command(&cmd);
 
-    assert!(
-        matches!(res, Err(Error::Closed)),
-        "expected Error::Closed, got {res:?}"
-    );
+    assert!(matches!(
+        res.unwrap_err()
+            .control_failure()
+            .map(|failure| return failure.kind().clone()),
+        Some(rstmux::ControlFailureKind::Closed)
+    ));
 }
 
 /// Verifies [`rstmux::control::ControlConnection::is_closed`] accurately reflects
@@ -260,7 +257,11 @@ fn test_dispatcher_watch_format() {
         .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
-    let res = conn.watch_format("my_format_var", "#{session_name}");
+    let res = conn.watch_format(
+        "my_format_var",
+        SubscriptionTarget::AllPanes,
+        "#{session_name}",
+    );
     assert!(res.is_ok(), "watch_format should succeed: {res:?}");
 
     conn.close().unwrap();
@@ -276,14 +277,18 @@ fn test_dispatcher_watch_format_invalid_arguments() {
         .unwrap();
 
     // Embedded NUL in format variable name
-    let res1 = conn.watch_format("bad\0name", "#{session_name}");
+    let res1 = conn.watch_format("bad\0name", SubscriptionTarget::AllPanes, "#{session_name}");
     assert!(
         matches!(res1, Err(Error::InvalidArgument(_))),
         "expected InvalidArgument on NUL name"
     );
 
     // Embedded NUL in format specification
-    let res2 = conn.watch_format("good_name", "#{session_name}\0bad");
+    let res2 = conn.watch_format(
+        "good_name",
+        SubscriptionTarget::AllPanes,
+        "#{session_name}\0bad",
+    );
     assert!(
         matches!(res2, Err(Error::InvalidArgument(_))),
         "expected InvalidArgument on NUL format"
@@ -301,17 +306,23 @@ fn test_dispatcher_set_pane_output() {
         .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
-    let pane_id = PaneId::new("%0").unwrap();
+    let pane = sess.windows().unwrap()[0]
+        .handle(server.server().clone())
+        .unwrap()
+        .window()
+        .unwrap()
+        .active_pane()
+        .unwrap();
 
     // Enable pane output
-    let res_on = conn.set_pane_output(&pane_id, true);
+    let res_on = conn.set_pane_output(&pane, true);
     assert!(
         res_on.is_ok(),
         "set_pane_output on should succeed: {res_on:?}"
     );
 
     // Disable pane output
-    let res_off = conn.set_pane_output(&pane_id, false);
+    let res_off = conn.set_pane_output(&pane, false);
     assert!(
         res_off.is_ok(),
         "set_pane_output off should succeed: {res_off:?}"
@@ -355,7 +366,7 @@ fn test_dispatcher_no_echo_control_connection() {
         })
         .unwrap();
 
-    let binary = env::var("TMUX_TEST_BINARY").unwrap_or_else(|_| return "tmux".to_string());
+    let binary = env::var_os("TMUX_TEST_BINARY").unwrap_or_else(|| return "tmux".into());
     let mut cmd = CommandBuilder::new(binary);
     cmd.env("TERM", "xterm-256color");
 

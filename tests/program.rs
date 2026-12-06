@@ -13,6 +13,19 @@ use std::process::{Command as StdCommand, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
 
+fn text_args(args: &[rstmux::CommandArg]) -> Result<Vec<String>, &'static str> {
+    return args
+        .iter()
+        .map(|arg| {
+            return arg
+                .as_os_str()
+                .to_str()
+                .map(str::to_string)
+                .ok_or("argument is not UTF-8");
+        })
+        .collect();
+}
+
 /// Verifies that `Program::Default` produces an empty argv slice, invoking tmux's default shell.
 #[test]
 fn test_program_default_argv() {
@@ -132,10 +145,15 @@ fn test_program_shell_argv_and_nul_validation() {
 }
 
 /// Verifies that `build_program_args` formats working directory into `-c <path>`.
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "assertions define test failures; Result propagates argument conversion errors"
+)]
 #[test]
-fn test_build_program_args_directory() {
+fn test_build_program_args_directory() -> Result<(), &'static str> {
     let args = build_program_args(Some(Path::new("/tmp")), None, None, None).unwrap();
-    assert_eq!(args, vec!["-c", "/tmp"]);
+    assert_eq!(text_args(&args)?, ["-c", "/tmp"]);
+    return Ok(());
 }
 
 /// Verifies that a working directory containing an embedded NUL byte is rejected.
@@ -147,14 +165,22 @@ fn test_build_program_args_directory_nul_rejected() {
 
 /// Verifies that `build_program_args` formats native tmux environment variables
 /// into sorted `-e KEY=VAL` flags.
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "assertions define test failures; Result propagates argument conversion errors"
+)]
 #[test]
-fn test_build_program_args_tmux_env() {
+fn test_build_program_args_tmux_env() -> Result<(), &'static str> {
     let mut tenv = HashMap::new();
     tenv.insert("KEY_B".to_string(), "val_b".to_string());
     tenv.insert("KEY_A".to_string(), "val_a".to_string());
 
     let args = build_program_args(None, None, Some(&tenv), None).unwrap();
-    assert_eq!(args, vec!["-e", "KEY_A=val_a", "-e", "KEY_B=val_b"]);
+    assert_eq!(
+        text_args(&args)?,
+        ["-e", "KEY_A=val_a", "-e", "KEY_B=val_b"]
+    );
+    return Ok(());
 }
 
 /// Verifies that tmux environment keys containing `=` or NUL bytes are rejected.
@@ -169,14 +195,19 @@ fn test_build_program_args_tmux_env_invalid_key() {
 
 /// Verifies that `build_program_args` wraps execution in a shell environment exporter
 /// when custom environment variables are provided.
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "assertions define test failures; Result propagates argument conversion errors"
+)]
 #[test]
-fn test_build_program_args_env_wrapper() {
+fn test_build_program_args_env_wrapper() -> Result<(), &'static str> {
     let mut env = HashMap::new();
     env.insert("FOO".to_string(), "bar".to_string());
 
     let prog = Program::exec_with_args("/bin/echo", &["hi"]);
 
     let args = build_program_args(None, Some(&env), None, Some(&prog)).unwrap();
+    let args = text_args(&args)?;
     assert_eq!(args[0], "/bin/sh");
     assert_eq!(args[1], "-c");
     assert!(args[2].contains("export"));
@@ -185,12 +216,17 @@ fn test_build_program_args_env_wrapper() {
     assert_eq!(args[5], "--");
     assert_eq!(args[6], "/bin/echo");
     assert_eq!(args[7], "hi");
+    return Ok(());
 }
 
 /// Caller-chosen variable names, including names the launcher scripts used internally in
 /// earlier versions, reach the program unchanged and cannot corrupt argument handling.
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "assertions define test failures; Result propagates argument conversion errors"
+)]
 #[test]
-fn test_env_wrapper_names_do_not_collide_with_launcher() {
+fn test_env_wrapper_names_do_not_collide_with_launcher() -> Result<(), &'static str> {
     let mut env = HashMap::new();
     for (key, value) in [
         ("n", "5"),
@@ -221,6 +257,7 @@ fn test_env_wrapper_names_do_not_collide_with_launcher() {
     ];
     for (program, expected) in cases {
         let argv = build_program_args(None, Some(&env), None, Some(&program)).unwrap();
+        let argv = text_args(&argv)?;
         let output = StdCommand::new(&argv[0])
             .args(&argv[1..])
             .env("SHELL", "/bin/sh")
@@ -248,6 +285,7 @@ fn test_env_wrapper_names_do_not_collide_with_launcher() {
         build_program_args(None, Some(&invalid), None, Some(&program)),
         Err(Error::InvalidArgument(_))
     ));
+    return Ok(());
 }
 
 /// Verifies that passing environment overrides without an explicit `Exec` or `Shell` program
@@ -312,8 +350,12 @@ fn test_program_exec_exact_argv_preservation() {
 
 /// Verifies that the environment wrapper script correctly exports variables before launching
 /// an executed binary.
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "assertions define test failures; Result propagates argument conversion errors"
+)]
 #[test]
-fn test_environment_launcher_script_execution() {
+fn test_environment_launcher_script_execution() -> Result<(), &'static str> {
     let mut env = HashMap::new();
     env.insert("CUSTOM_VAR".to_string(), "custom_val_123".to_string());
     env.insert("SPACE_VAR".to_string(), "hello world".to_string());
@@ -324,28 +366,36 @@ fn test_environment_launcher_script_execution() {
     );
 
     let args = build_program_args(None, Some(&env), None, Some(&prog)).unwrap();
+    let args = text_args(&args)?;
 
     let output = StdCommand::new(&args[0]).args(&args[1..]).output().unwrap();
 
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(stdout, "custom_val_123|hello world");
+    return Ok(());
 }
 
 /// Verifies that the environment wrapper script correctly exports variables for a shell program.
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "assertions define test failures; Result propagates argument conversion errors"
+)]
 #[test]
-fn test_shell_environment_launcher_execution() {
+fn test_shell_environment_launcher_execution() -> Result<(), &'static str> {
     let mut env = HashMap::new();
     env.insert("SHELL_VAR".to_string(), "shell_value_xyz".to_string());
 
     let prog = Program::shell(r#"printf '%s' "$SHELL_VAR""#);
     let args = build_program_args(None, Some(&env), None, Some(&prog)).unwrap();
+    let args = text_args(&args)?;
 
     let output = StdCommand::new(&args[0]).args(&args[1..]).output().unwrap();
 
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(stdout, "shell_value_xyz");
+    return Ok(());
 }
 
 /// Integration test verifying that creating windows with `Program::exec` and `Program::shell`

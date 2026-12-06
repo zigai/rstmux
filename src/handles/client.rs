@@ -4,8 +4,9 @@ use crate::clients::{
     DisplayPanesOptions, Menu, MenuOptions, PopupOptions, PromptOptions, RefreshOptions, menu_args,
     popup_args, prompt_args,
 };
+use crate::control::PaneOutputAction;
 use crate::error::{Error, ObjectKind, Result};
-use crate::guard::format_bytes;
+use crate::guard::{GuardSet, format_bytes};
 use crate::handles::inner::Handle;
 use crate::handles::{ClientName, SessionId};
 use crate::query::QueryOptions;
@@ -40,6 +41,13 @@ impl Client {
     /// Wraps an already verified handle for another object on the same daemon.
     pub(crate) const fn from_handle(handle: Handle, name: ClientName) -> Self {
         return Self { handle, name };
+    }
+
+    pub(crate) fn batch_guards(&self, server: &Server) -> Result<GuardSet> {
+        if !self.handle.same_origin(server) {
+            return Err(Error::ServerChanged);
+        }
+        return Ok(self.handle.guards());
     }
 
     /// Returns the client terminal identifier (e.g. `"/dev/pts/1"`).
@@ -101,7 +109,7 @@ impl Client {
             format_bytes(self.name.as_str())
         );
         opts.filter = Some(filter);
-        let clients = self.handle.server().clients_with(&opts)?;
+        let clients = self.handle.bound_server().clients_with(&opts)?;
         return clients
             .into_iter()
             .next()
@@ -139,6 +147,30 @@ impl Client {
     ///
     /// Fails if the client or daemon changed, or tmux rejects `refresh-client`.
     pub fn refresh(&self, opts: RefreshOptions) -> Result<()> {
+        for flag in &opts.flags {
+            if flag.is_empty() || !valid_string(flag) || flag.contains(',') {
+                return Err(Error::InvalidArgument(
+                    "invalid refresh client flag".to_string(),
+                ));
+            }
+        }
+
+        for setting in &opts.pane_actions {
+            if !setting
+                .pane
+                .same_origin(self.handle.server(), self.handle.origin())
+            {
+                return Err(Error::ServerChanged);
+            }
+        }
+        if self
+            .handle
+            .server()
+            .refresh_client(&self.name, &opts)?
+            .is_some()
+        {
+            return Ok(());
+        }
         let mut args = vec!["-t".to_string(), self.name.as_str().to_string()];
         if opts.status {
             args.push("-S".to_string());
@@ -164,6 +196,22 @@ impl Client {
         if let Some(r) = opts.scroll_right {
             args.push("-R".to_string());
             args.push(r.to_string());
+        }
+        if !opts.flags.is_empty() {
+            args.push("-f".to_string());
+            args.push(opts.flags.join(","));
+        }
+
+        for setting in &opts.pane_actions {
+            let action = match setting.action {
+                PaneOutputAction::On => "on",
+                PaneOutputAction::Off => "off",
+                PaneOutputAction::Pause => "pause",
+                PaneOutputAction::Continue => "continue",
+            };
+
+            args.push("-A".to_string());
+            args.push(format!("{}:{action}", setting.pane.id()));
         }
 
         if let Some(size) = opts.size {
@@ -201,10 +249,14 @@ impl Client {
                 "popups require an interactive client".to_string(),
             ));
         }
-        let mut args = vec!["-c".to_string(), self.name.as_str().to_string()];
-        args.extend(popup_args(&opts)?);
-        self.handle
-            .act_until("display-popup", &args, deadline, true)?;
+        let args = vec!["-c".to_string(), self.name.as_str().to_string()];
+        self.handle.act_values(
+            "display-popup",
+            &args,
+            popup_args(&opts)?,
+            Some(deadline),
+            true,
+        )?;
         return Ok(());
     }
 

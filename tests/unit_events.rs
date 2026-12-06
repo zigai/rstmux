@@ -393,6 +393,7 @@ fn test_decode_subscription_changed_events() {
             name,
             session_id,
             window_id,
+            window_index,
             pane_id,
             value,
             ..
@@ -400,6 +401,7 @@ fn test_decode_subscription_changed_events() {
             assert_eq!(name, "mysub");
             assert_eq!(session_id, Some(SessionId::new("$1").unwrap()));
             assert_eq!(window_id, Some(WindowId::new("@2").unwrap()));
+            assert_eq!(window_index, Some(3));
             assert_eq!(pane_id, Some(PaneId::new("%4").unwrap()));
             assert_eq!(value, "hello");
         }
@@ -416,6 +418,7 @@ fn test_decode_subscription_changed_events() {
             name,
             session_id,
             window_id,
+            window_index,
             pane_id,
             value,
             ..
@@ -423,6 +426,7 @@ fn test_decode_subscription_changed_events() {
             assert_eq!(name, "sess_sub");
             assert_eq!(session_id, Some(SessionId::new("$1").unwrap()));
             assert_eq!(window_id, None);
+            assert_eq!(window_index, None);
             assert_eq!(pane_id, None);
             assert_eq!(value, "sess_val");
         }

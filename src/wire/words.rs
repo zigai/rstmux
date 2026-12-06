@@ -105,8 +105,19 @@ fn parse_escape(bytes: &[u8], i: usize) -> Result<(Option<u8>, usize)> {
 ///
 /// Unrecognized syntax fails closed; callers retain original payloads when semantic decoding is impossible.
 pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
-    let bytes = text.as_bytes();
     let mut words = Vec::new();
+    let mut rest = text;
+    while let Some((word, next)) = next_word(rest)? {
+        words.push(word);
+        rest = next;
+    }
+    return Ok(words);
+}
+
+/// Decodes one word without inspecting the remaining command or evaluating expansions.
+/// The returned remainder is an exact suffix, including its delimiter whitespace.
+pub(crate) fn next_word(text: &str) -> Result<Option<(String, &str)>> {
+    let bytes = text.as_bytes();
     let mut current = Vec::new();
     let mut quote = 0u8;
     let mut started = false;
@@ -124,9 +135,7 @@ pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
                 let s = String::from_utf8(current).map_err(|source| {
                     return Error::invalid_argument_source("invalid utf-8 word", source);
                 })?;
-                words.push(s);
-                current = Vec::new();
-                started = false;
+                return Ok(Some((s, text.get(i..).ok_or_else(malformed)?)));
             }
 
             fresh = true;
@@ -135,7 +144,7 @@ pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
         }
 
         if is_word_comment(c, quote, started) {
-            break;
+            return Ok(None);
         }
 
         if quote == 0 && is_word_separator(c) {
@@ -194,10 +203,10 @@ pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
         let s = String::from_utf8(current).map_err(|source| {
             return Error::invalid_argument_source("invalid utf-8 word", source);
         })?;
-        words.push(s);
+        return Ok(Some((s, "")));
     }
 
-    return Ok(words);
+    return Ok(None);
 }
 
 fn sequence_part(bytes: &[u8], start: usize, end: usize) -> Result<&str> {
@@ -215,6 +224,15 @@ fn malformed() -> Error {
 ///
 /// An escaped `\;` is a literal semicolon inside an argument, matching tmux's parser.
 pub(crate) fn split_sequence(text: &str) -> Result<Vec<String>> {
+    return split_sequence_with(text, false);
+}
+
+/// Splits list-keys payloads, whose unquoted `\;` also separates commands.
+pub(crate) fn split_binding_sequence(text: &str) -> Result<Vec<String>> {
+    return split_sequence_with(text, true);
+}
+
+fn split_sequence_with(text: &str, escaped_separator: bool) -> Result<Vec<String>> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut start = 0;
@@ -235,13 +253,15 @@ pub(crate) fn split_sequence(text: &str) -> Result<Vec<String>> {
                 return Err(malformed());
             }
 
-            if c == b';' {
+            let escaped = escaped_separator && c == b'\\' && bytes.get(i + 1) == Some(&b';');
+
+            if c == b';' || escaped {
                 let part = sequence_part(bytes, start, i)?;
                 if part.is_empty() {
                     return Err(malformed());
                 }
                 out.push(part.to_string());
-                start = i.saturating_add(1);
+                start = i + if escaped { 2 } else { 1 };
                 i = start;
                 word_started = false;
                 continue;
@@ -342,5 +362,124 @@ mod tests {
     fn test_split_sequence_quoted_semicolon() {
         let seq = split_sequence(r#"bind-key x send-keys "echo 1; echo 2""#).unwrap();
         assert_eq!(seq, vec![r#"bind-key x send-keys "echo 1; echo 2""#]);
+    }
+
+    #[test]
+    fn next_word_preserves_raw_payload_suffix() {
+        let text = " \t-T \"équipe\" \tC-x  { display-message $VALUE }";
+        let (flag, rest) = next_word(text).unwrap().unwrap();
+        assert_eq!(flag, "-T");
+        assert_eq!(rest, " \"équipe\" \tC-x  { display-message $VALUE }");
+        let (table, rest) = next_word(rest).unwrap().unwrap();
+        assert_eq!(table, "équipe");
+        assert_eq!(rest, " \tC-x  { display-message $VALUE }");
+        let (key, payload) = next_word(rest).unwrap().unwrap();
+        assert_eq!(key, "C-x");
+        assert_eq!(payload, "  { display-message $VALUE }");
+        assert!(next_word(payload).is_err());
+    }
+
+    #[test]
+    fn next_word_distinguishes_empty_words_from_absence() {
+        assert_eq!(next_word(" \t# comment $VALUE").unwrap(), None);
+        assert_eq!(next_word(" \t").unwrap(), None);
+        assert_eq!(next_word("").unwrap(), None);
+        assert_eq!(
+            next_word("'' \tmore").unwrap(),
+            Some((String::new(), " \tmore"))
+        );
+        assert_eq!(next_word("\"\"").unwrap(), Some((String::new(), "")));
+    }
+
+    #[test]
+    fn next_word_decodes_literal_keys_without_evaluation() {
+        assert_eq!(
+            next_word(r"\; payload").unwrap(),
+            Some((";".into(), " payload"))
+        );
+        assert_eq!(
+            next_word(r#""M-\"" payload"#).unwrap(),
+            Some(("M-\"".into(), " payload"))
+        );
+        assert_eq!(
+            next_word(r"\303\251 rest").unwrap(),
+            Some(("é".into(), " rest"))
+        );
+        assert_eq!(
+            next_word("'$VALUE ~' rest").unwrap(),
+            Some(("$VALUE ~".into(), " rest"))
+        );
+        assert_eq!(
+            next_word(r"\$VALUE rest").unwrap(),
+            Some(("$VALUE".into(), " rest"))
+        );
+        assert_eq!(
+            next_word("a#literal").unwrap(),
+            Some(("a#literal".into(), ""))
+        );
+    }
+
+    #[test]
+    fn next_word_rejects_expansion_and_malformed_text() {
+        for text in [
+            "$VALUE",
+            "${VALUE}",
+            "\"$VALUE\"",
+            "~user",
+            "\"~user\"",
+            "{display}",
+            ";",
+            "\n",
+            "unterminated'",
+            "dangling\\",
+            r"\000",
+            r"\400",
+            r"\12",
+            r"\377",
+            "nul\0byte",
+        ] {
+            assert!(next_word(text).is_err(), "accepted {text:?}");
+        }
+    }
+
+    #[test]
+    fn binding_sequence_splits_both_native_separator_forms() {
+        let text = r#" display -p "é;λ" \; send-keys 'a\;b' ; display -p \; "#;
+        assert_eq!(
+            split_binding_sequence(text).unwrap(),
+            vec![r#"display -p "é;λ""#, r"send-keys 'a\;b'", "display -p"],
+        );
+        assert_eq!(
+            split_binding_sequence(r"display -p a\\; display -p b").unwrap(),
+            vec![r"display -p a\\", "display -p b"],
+        );
+        assert_eq!(
+            split_binding_sequence(r"display -p a\\\; display -p b").unwrap(),
+            vec![r"display -p a\\", "display -p b"],
+        );
+        assert_eq!(
+            split_binding_sequence("display -p x # ignored \\; display").unwrap(),
+            vec!["display -p x"],
+        );
+    }
+
+    #[test]
+    fn binding_sequence_keeps_unsupported_payloads_undecoded() {
+        for text in ["display $VALUE", "display ~user"] {
+            let parts = split_binding_sequence(text).unwrap();
+            assert_eq!(parts, vec![text]);
+            assert!(parse_words(&parts[0]).is_err());
+        }
+
+        for text in [
+            "{ display -p x }",
+            "display ; ; next",
+            r"display \; \; next",
+            "display 'unfinished",
+            "display\\",
+            "display\nnext",
+        ] {
+            assert!(split_binding_sequence(text).is_err(), "accepted {text:?}");
+        }
     }
 }

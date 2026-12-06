@@ -1,10 +1,13 @@
-//! Netstring record encoding, decoding, and tmux format string generators.
+//! Byte-preserving record encoding, decoding, and tmux format string generators.
 
 use crate::error::{Error, Result};
 use std::error::Error as StdError;
 use std::io::BufRead;
+#[cfg(test)]
 use std::path::PathBuf;
-use std::str::{FromStr, from_utf8};
+use std::str::FromStr;
+#[cfg(test)]
+use std::str::from_utf8;
 
 /// Primary record prefix used by rstmux netstrings.
 pub(crate) const RECORD_PREFIX: &str = "TRST1:";
@@ -34,22 +37,22 @@ where
     return parse_field(value, name).map(Some);
 }
 
+#[cfg(test)]
 /// Parses a path field from a string reference.
 pub(crate) fn parse_path_field(value: Option<&str>, name: &str) -> Result<PathBuf> {
     let s = value.ok_or_else(|| return Error::Protocol(format!("missing {name}")))?;
     return Ok(PathBuf::from(s));
 }
 
-/// Generates a tmux format string that formats requested field names into a length-prefixed netstring record.
+/// Generates a record with one quoted tmux expansion per named field.
 #[must_use]
 pub(crate) fn record_format(fields: &[&str]) -> String {
     let mut out = format!("{RECORD_PREFIX}{}:", fields.len());
     for &f in fields {
-        out.push_str("#{n:");
+        out.push_str("=#{q");
+        out.push(if f.contains(':') { ';' } else { ':' });
         out.push_str(f);
-        out.push_str("}:#{");
-        out.push_str(f);
-        out.push_str("},");
+        out.push_str("}|");
     }
     return out;
 }
@@ -108,177 +111,407 @@ fn nested_expression(expr: &str) -> String {
     return out;
 }
 
-fn read_decimal<R: BufRead>(r: &mut R, limit: usize) -> Result<(usize, usize)> {
-    let mut num_str = String::new();
-    let mut bytes_read: usize = 0;
+/// The consumed prefix includes the offending byte on malformed input and the LF
+/// on success. A byte-limit failure consumes no bytes beyond that limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecordScan {
+    Complete(usize),
+    NeedMore,
+    Invalid(usize),
+}
 
-    loop {
-        let mut b = [0u8; 1];
-        r.read_exact(&mut b).map_err(|source| {
-            return Error::protocol_source("unexpected EOF in record decimal", source);
-        })?;
-        bytes_read = bytes_read.saturating_add(1);
+#[derive(Clone, Copy)]
+enum ScanPhase {
+    Prefix,
+    Decimal {
+        value: usize,
+        digits: usize,
+        zero: bool,
+        header: bool,
+    },
+    Field,
+    Content(usize),
+    Comma,
+    Quoted,
+    Escaped,
+    Terminator,
+}
 
-        let Some(&c) = b.first() else {
-            return Err(Error::Protocol(
-                "unexpected EOF in record decimal".to_string(),
-            ));
+// Kept between reader buffers so a large or fragmented record is scanned in
+// linear time. The slice scanner and streaming reader use the same transitions.
+struct Scanner {
+    phase: ScanPhase,
+    used: usize,
+    left: usize,
+    max_bytes: usize,
+}
+
+impl Scanner {
+    fn new(max_bytes: usize) -> Self {
+        return Self {
+            phase: ScanPhase::Prefix,
+            used: 0,
+            left: 0,
+            max_bytes,
         };
+    }
 
-        if c == b':' {
-            if num_str.is_empty() {
-                return Err(Error::Protocol("empty decimal".to_string()));
+    fn next_field(&mut self) {
+        self.left -= 1;
+        self.phase = if self.left == 0 {
+            ScanPhase::Terminator
+        } else {
+            ScanPhase::Field
+        };
+    }
+
+    fn push(&mut self, byte: u8) -> RecordScan {
+        if self.max_bytes < RECORD_PREFIX.len() + MIN_RECORD_OVERHEAD || self.used >= self.max_bytes
+        {
+            return RecordScan::Invalid(self.used);
+        }
+        let index = self.used;
+        self.used += 1;
+
+        match self.phase {
+            ScanPhase::Prefix => {
+                if RECORD_PREFIX.as_bytes().get(index) != Some(&byte) {
+                    return RecordScan::Invalid(self.used);
+                }
+                if self.used == RECORD_PREFIX.len() {
+                    self.phase = ScanPhase::Decimal {
+                        value: 0,
+                        digits: 0,
+                        zero: false,
+                        header: true,
+                    };
+                }
             }
-            break;
+            ScanPhase::Field if byte == b'=' => self.phase = ScanPhase::Quoted,
+            ScanPhase::Field => {
+                self.phase = ScanPhase::Decimal {
+                    value: 0,
+                    digits: 0,
+                    zero: false,
+                    header: false,
+                };
+                return self.decimal(byte, 0, 0, false, false);
+            }
+            ScanPhase::Decimal {
+                value,
+                digits,
+                zero,
+                header,
+            } => {
+                return self.decimal(byte, value, digits, zero, header);
+            }
+            ScanPhase::Content(remaining) => {
+                self.phase = if remaining == 1 {
+                    ScanPhase::Comma
+                } else {
+                    ScanPhase::Content(remaining - 1)
+                };
+            }
+            ScanPhase::Comma => {
+                if byte != b',' {
+                    return RecordScan::Invalid(self.used);
+                }
+                self.next_field();
+            }
+            ScanPhase::Quoted => match byte {
+                b'|' => self.next_field(),
+                b'\\' => self.phase = ScanPhase::Escaped,
+                _ => {}
+            },
+            ScanPhase::Escaped => self.phase = ScanPhase::Quoted,
+            ScanPhase::Terminator => {
+                return if byte == b'\n' {
+                    RecordScan::Complete(self.used)
+                } else {
+                    RecordScan::Invalid(self.used)
+                };
+            }
         }
-
-        if !c.is_ascii_digit() {
-            return Err(Error::Protocol(
-                "invalid character in record decimal length".to_string(),
-            ));
-        }
-
-        if num_str == "0" {
-            return Err(Error::Protocol("leading zero in decimal".to_string()));
-        }
-
-        num_str.push(c as char);
-        if num_str.len() > 10 {
-            return Err(Error::Protocol(
-                "record decimal field length overflow".to_string(),
-            ));
-        }
+        return self.pending();
     }
 
-    let val = num_str.parse::<usize>().map_err(|source| {
-        return Error::protocol_source("failed to parse record decimal length", source);
-    })?;
-
-    if val > limit {
-        return Err(Error::Protocol(
-            "record decimal exceeds maximum limit".to_string(),
-        ));
+    fn pending(&self) -> RecordScan {
+        return if self.used >= self.max_bytes {
+            RecordScan::Invalid(self.used)
+        } else {
+            RecordScan::NeedMore
+        };
     }
 
-    return Ok((val, bytes_read));
+    fn decimal(
+        &mut self,
+        byte: u8,
+        value: usize,
+        digits: usize,
+        zero: bool,
+        header: bool,
+    ) -> RecordScan {
+        if byte == b':' {
+            if digits == 0 {
+                return RecordScan::Invalid(self.used);
+            }
+            let remaining = self.max_bytes - self.used;
+
+            if header {
+                // Every field needs at least "=|" and the record needs LF.
+                if value.saturating_mul(2).saturating_add(1) > remaining {
+                    return RecordScan::Invalid(self.used);
+                }
+                self.left = value;
+                self.phase = if value == 0 {
+                    ScanPhase::Terminator
+                } else {
+                    ScanPhase::Field
+                };
+            } else {
+                // Payload, comma, then at least a final LF must all fit.
+                if value > remaining.saturating_sub(2) || remaining < 2 {
+                    return RecordScan::Invalid(self.used);
+                }
+                self.phase = if value == 0 {
+                    ScanPhase::Comma
+                } else {
+                    ScanPhase::Content(value)
+                };
+            }
+            return self.pending();
+        }
+        if !byte.is_ascii_digit() || (zero && digits != 0) {
+            return RecordScan::Invalid(self.used);
+        }
+        let limit = if header {
+            MAX_HEADER_FIELDS
+        } else {
+            self.max_bytes
+        };
+        let Some(value) = value
+            .checked_mul(10)
+            .and_then(|v| return v.checked_add(usize::from(byte - b'0')))
+        else {
+            return RecordScan::Invalid(self.used);
+        };
+        if value > limit {
+            return RecordScan::Invalid(self.used);
+        }
+        self.phase = ScanPhase::Decimal {
+            value,
+            digits: digits + 1,
+            zero: byte == b'0' && digits == 0,
+            header,
+        };
+        return self.pending();
+    }
 }
 
-fn scan_record_header<R: BufRead>(r: &mut R, max_bytes: usize) -> Result<(usize, usize)> {
-    if max_bytes < RECORD_PREFIX.len().saturating_add(MIN_RECORD_OVERHEAD) {
-        return Err(Error::Protocol(
-            "record max bytes too small for header".to_string(),
-        ));
+/// Validates one complete record without allocating or decoding field values.
+pub(crate) fn scan_record(data: &[u8], max_bytes: usize) -> RecordScan {
+    if max_bytes < RECORD_PREFIX.len() + MIN_RECORD_OVERHEAD {
+        return RecordScan::Invalid(0);
     }
-
-    let mut prefix = [0u8; RECORD_PREFIX.len()];
-    r.read_exact(&mut prefix)
-        .map_err(|source| return Error::protocol_source("failed to read record prefix", source))?;
-    if prefix != *RECORD_PREFIX.as_bytes() {
-        return Err(Error::Protocol(format!(
-            "invalid record prefix: {:?}",
-            from_utf8(&prefix).unwrap_or("<binary>")
-        )));
+    let mut scanner = Scanner::new(max_bytes);
+    for &byte in data {
+        let result = scanner.push(byte);
+        if result != RecordScan::NeedMore {
+            return result;
+        }
     }
-    let prefix_len = prefix.len();
-
-    let (count, dec_bytes) = read_decimal(r, MAX_HEADER_FIELDS)?;
-    let used = prefix_len.saturating_add(dec_bytes);
-    return Ok((count, used));
+    return RecordScan::NeedMore;
 }
 
-fn scan_field<R: BufRead>(r: &mut R, max_remaining: usize) -> Result<(Vec<u8>, usize)> {
-    let (field_len, dec_bytes) = read_decimal(r, max_remaining)?;
-    let mut used = dec_bytes;
-
-    if field_len.saturating_add(1) > max_remaining.saturating_sub(used) {
-        return Err(Error::Protocol(
-            "field length exceeds remaining budget".to_string(),
-        ));
-    }
-
-    let mut content = vec![0u8; field_len];
-    r.read_exact(&mut content).map_err(|source| {
-        return Error::protocol_source("unexpected EOF while reading field content", source);
-    })?;
-    used = used.saturating_add(field_len);
-
-    let mut comma = [0u8; 1];
-    r.read_exact(&mut comma).map_err(|source| {
-        return Error::protocol_source("unexpected EOF reading field delimiter", source);
-    })?;
-    used = used.saturating_add(1);
-
-    if comma.first() != Some(&b',') {
-        return Err(Error::Protocol(
-            "missing comma delimiter after field".to_string(),
-        ));
-    }
-
-    return Ok((content, used));
+fn record_error(message: &str) -> Error {
+    return Error::Record(message.to_owned());
 }
 
-/// Reads one complete record from a buffered reader and decodes its fields as raw bytes.
+// The scanner validates the structure and arithmetic before this decoding pass.
+fn decoded_decimal(data: &mut &[u8]) -> Result<usize> {
+    let end = data
+        .iter()
+        .position(|byte| return *byte == b':')
+        .ok_or_else(|| return record_error("truncated record"))?;
+    let (digits, rest) = data
+        .split_at_checked(end)
+        .ok_or_else(|| return record_error("truncated record"))?;
+    *data = rest
+        .strip_prefix(b":")
+        .ok_or_else(|| return record_error("truncated record"))?;
+
+    let mut value = 0usize;
+    for &byte in digits {
+        value = value
+            .checked_mul(10)
+            .and_then(|value| return value.checked_add(usize::from(byte - b'0')))
+            .ok_or_else(|| return record_error("malformed record or byte limit exceeded"))?;
+    }
+
+    return Ok(value);
+}
+
+fn decode_validated_fields(mut data: &[u8], mut field: impl FnMut(&[u8])) -> Result<()> {
+    data = data
+        .strip_prefix(RECORD_PREFIX.as_bytes())
+        .ok_or_else(|| return record_error("malformed record or byte limit exceeded"))?;
+    let count = decoded_decimal(&mut data)?;
+
+    let mut scratch = Vec::new();
+    for _ in 0..count {
+        if let Some(quoted) = data.strip_prefix(b"=") {
+            data = quoted;
+            let mut escaped = false;
+            let mut end = None;
+
+            scratch.clear();
+            let mut iter = data.iter().copied().enumerate();
+            while let Some((index, byte)) = iter.next() {
+                if byte == b'|' {
+                    end = Some(index);
+                    break;
+                }
+                if byte == b'\\' {
+                    if !escaped {
+                        scratch.extend_from_slice(
+                            data.get(..index)
+                                .ok_or_else(|| return record_error("truncated record"))?,
+                        );
+                        escaped = true;
+                    }
+
+                    let (_, next) = iter
+                        .next()
+                        .ok_or_else(|| return record_error("truncated record"))?;
+                    scratch.push(next);
+                } else if escaped {
+                    scratch.push(byte);
+                }
+            }
+
+            let end = end.ok_or_else(|| return record_error("truncated record"))?;
+            let (value, rest) = data
+                .split_at_checked(end)
+                .ok_or_else(|| return record_error("truncated record"))?;
+            field(if escaped { &scratch } else { value });
+            data = rest
+                .strip_prefix(b"|")
+                .ok_or_else(|| return record_error("truncated record"))?;
+        } else {
+            let len = decoded_decimal(&mut data)?;
+            let (value, rest) = data
+                .split_at_checked(len)
+                .ok_or_else(|| return record_error("truncated record"))?;
+            field(value);
+            data = rest
+                .strip_prefix(b",")
+                .ok_or_else(|| return record_error("truncated record"))?;
+        }
+    }
+    return Ok(());
+}
+
+/// Decodes a slice directly, borrowing unescaped values for each callback and
+/// reusing one scratch buffer for escaped fields. Returns bytes consumed.
+pub(crate) fn decode_record_slice(
+    data: &[u8],
+    max_bytes: usize,
+    field: impl FnMut(&[u8]),
+) -> Result<usize> {
+    match scan_record(data, max_bytes) {
+        RecordScan::Complete(used) => {
+            let record = data
+                .get(..used)
+                .ok_or_else(|| return record_error("truncated record"))?;
+            decode_validated_fields(record, field)?;
+            return Ok(used);
+        }
+        RecordScan::NeedMore => return Err(record_error("truncated record")),
+        RecordScan::Invalid(_) => {
+            return Err(record_error("malformed record or byte limit exceeded"));
+        }
+    }
+}
+
+/// Reads exactly one bounded record, leaving any subsequent bytes in the reader.
 pub(crate) fn read_record_bytes_fields<R: BufRead>(
     r: &mut R,
     max_bytes: usize,
 ) -> Result<Vec<Vec<u8>>> {
-    let (count, mut used) = scan_record_header(r, max_bytes)?;
-    let mut fields = Vec::with_capacity(count);
-
-    for _ in 0..count {
-        let (content, n) = scan_field(r, max_bytes.saturating_sub(used))?;
-        used = used.saturating_add(n);
-        fields.push(content);
+    if max_bytes < RECORD_PREFIX.len() + MIN_RECORD_OVERHEAD {
+        return Err(record_error("record byte limit too small"));
     }
-    if used >= max_bytes {
-        return Err(Error::Protocol("record exceeds byte limit".to_string()));
-    }
+    let mut scanner = Scanner::new(max_bytes);
+    let mut wire = Vec::new();
+    loop {
+        let buffer = r.fill_buf().map_err(Error::Io)?;
+        if buffer.is_empty() {
+            return Err(record_error("truncated record"));
+        }
+        let mut consumed = 0;
+        let mut result = RecordScan::NeedMore;
 
-    let mut term = [0u8; 1];
-    r.read_exact(&mut term).map_err(|source| {
-        return Error::protocol_source("unexpected EOF reading record terminator", source);
-    })?;
-    if term.first() != Some(&b'\n') {
-        return Err(Error::Protocol(
-            "invalid record terminator, expected LF".to_string(),
-        ));
-    }
+        for &byte in buffer {
+            result = scanner.push(byte);
+            consumed += 1;
 
-    return Ok(fields);
+            if result != RecordScan::NeedMore {
+                break;
+            }
+        }
+
+        wire.extend_from_slice(
+            buffer
+                .get(..consumed)
+                .ok_or_else(|| return record_error("truncated record"))?,
+        );
+        r.consume(consumed);
+
+        match result {
+            RecordScan::NeedMore => {}
+            RecordScan::Invalid(_) => {
+                return Err(record_error("malformed record or byte limit exceeded"));
+            }
+            RecordScan::Complete(_) => {
+                let mut fields = Vec::new();
+                decode_validated_fields(&wire, |bytes| fields.push(bytes.to_vec()))?;
+                return Ok(fields);
+            }
+        }
+    }
 }
 
-/// Parses all records from the provided raw byte output as raw bytes, verifying expected field count on each row.
+/// Parses raw records, verifying the requested field count on every row.
 pub(crate) fn parse_records_bytes(data: &[u8], field_count: usize) -> Result<Vec<Vec<Vec<u8>>>> {
-    let mut out = Vec::new();
-    let mut rem = data;
-
-    while !rem.is_empty() {
-        let len = rem.len();
-        let fields = read_record_bytes_fields(&mut rem, len)?;
+    let mut rows = Vec::new();
+    let mut rest = data;
+    while !rest.is_empty() {
+        let mut fields = Vec::new();
+        let consumed = decode_record_slice(rest, rest.len(), |bytes| fields.push(bytes.to_vec()))?;
         if fields.len() != field_count {
-            return Err(Error::Protocol(format!(
-                "record field count mismatch: expected {field_count}, got {}",
-                fields.len()
-            )));
+            return Err(record_error("record field count mismatch"));
         }
-        out.push(fields);
+        rows.push(fields);
+        rest = rest
+            .get(consumed..)
+            .ok_or_else(|| return record_error("truncated record"))?;
     }
 
-    return Ok(out);
+    return Ok(rows);
 }
 
 /// Parses all records from the provided raw byte output, verifying expected field count on each row.
 pub(crate) fn parse_records(data: &[u8], field_count: usize) -> Result<Vec<Vec<String>>> {
     let rows = parse_records_bytes(data, field_count)?;
-    return Ok(rows
+    return rows
         .into_iter()
         .map(|row| {
             return row
                 .into_iter()
-                .map(|b| return String::from_utf8_lossy(&b).into_owned())
+                .map(|bytes| return String::from_utf8(bytes).map_err(Error::RecordEncoding))
                 .collect();
         })
-        .collect());
+        .collect();
 }
 
 /// Decodes octal escape sequences (`\ooo`) in tmux control output into raw bytes.
@@ -409,7 +642,7 @@ mod tests {
         return out;
     }
 
-    use std::io::Cursor;
+    use std::io::{BufReader, Cursor};
 
     #[test]
     fn test_record_round_trip() {
@@ -457,9 +690,10 @@ mod tests {
     #[test]
     fn test_record_format_string_generators() {
         let fmt = record_format(&["session_name", "window_name"]);
+        assert_eq!(fmt, "TRST1:2:=#{q:session_name}|=#{q:window_name}|");
         assert_eq!(
-            fmt,
-            "TRST1:2:#{n:session_name}:#{session_name},#{n:window_name}:#{window_name},"
+            record_format(&["t:session_created", "session_name"]),
+            "TRST1:2:=#{q;t:session_created}|=#{q:session_name}|"
         );
 
         let single_expr = expression_format("#{pane_id}");
@@ -487,6 +721,105 @@ mod tests {
         assert_eq!(rows[0], vec!["row0_col0", "row0_col1"]);
         assert_eq!(rows[1], vec!["row1_col0", "row1_col1"]);
         assert_eq!(rows[2], vec!["row2_col0", "row2_col1"]);
+    }
+
+    #[test]
+    fn quoted_and_legacy_records_preserve_binary_and_framing_text() {
+        let wire = b"TRST1:3:=a\\|b\\\\c\n%end 1 2 3|\x34:\xff\nxy,=last\\ value|\n";
+        assert_eq!(
+            parse_records_bytes(wire, 3).unwrap(),
+            vec![vec![
+                b"a|b\\c\n%end 1 2 3".to_vec(),
+                b"\xff\nxy".to_vec(),
+                b"last value".to_vec()
+            ]]
+        );
+        assert!(matches!(
+            parse_records(wire, 3),
+            Err(Error::RecordEncoding(_))
+        ));
+    }
+
+    #[test]
+    fn scanner_handles_every_split_of_quoted_and_length_records() {
+        let records: &[&[u8]] = &[
+            b"TRST1:2:=a\\|b\\\\c\n%end 1 2 3|=tail|\n",
+            b"TRST1:2:15:line\n%end 1 2 3,3:xyz,\n",
+        ];
+        for &record in records {
+            for split in 0..record.len() {
+                assert_eq!(
+                    scan_record(&record[..split], record.len()),
+                    RecordScan::NeedMore,
+                    "split {split}"
+                );
+            }
+            assert_eq!(
+                scan_record(record, record.len()),
+                RecordScan::Complete(record.len())
+            );
+            let mut reader = BufReader::with_capacity(1, Cursor::new(record));
+            assert_eq!(
+                read_record_bytes_fields(&mut reader, record.len())
+                    .unwrap()
+                    .len(),
+                2
+            );
+            assert!(matches!(
+                scan_record(record, record.len() - 1),
+                RecordScan::Invalid(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn scanner_reports_exact_invalid_prefix_and_truncation() {
+        let cases: &[(&[u8], usize)] = &[
+            (b"XRST1:0:\n", 1),
+            (b"TRST1::\n", 7),
+            (b"TRST1:01:\n", 8),
+            (b"TRST1:1025:\n", 10),
+            (b"TRST1:1:00:,\n", 10),
+            (b"TRST1:1:1:a;\n", 12),
+            (b"TRST1:0:\r\n", 9),
+        ];
+        for &(wire, consumed) in cases {
+            assert_eq!(scan_record(wire, 1024), RecordScan::Invalid(consumed));
+            assert!(matches!(
+                parse_records_bytes(wire, 1),
+                Err(Error::Record(_))
+            ));
+        }
+
+        for wire in [b"TRST1:1:=abc\\".as_slice(), b"TRST1:1:4:ab".as_slice()] {
+            assert_eq!(scan_record(wire, 1024), RecordScan::NeedMore);
+            assert!(matches!(
+                read_record_bytes_fields(&mut Cursor::new(wire), 1024),
+                Err(Error::Record(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn scanner_enforces_field_count_and_encoded_byte_limits() {
+        let mut wire = b"TRST1:1024:".to_vec();
+        for _ in 0..1024 {
+            wire.extend_from_slice(b"=|");
+        }
+        wire.push(b'\n');
+        assert_eq!(
+            scan_record(&wire, wire.len()),
+            RecordScan::Complete(wire.len())
+        );
+        assert_eq!(parse_records_bytes(&wire, 1024).unwrap()[0].len(), 1024);
+        assert!(matches!(
+            scan_record(&wire, wire.len() - 1),
+            RecordScan::Invalid(_)
+        ));
+        assert!(matches!(
+            scan_record(b"TRST1:1025:", 4096),
+            RecordScan::Invalid(10)
+        ));
     }
 
     #[test]
@@ -636,10 +969,10 @@ mod tests {
         assert_eq!(byte_rows[0][1], b"\xe9\xf1ab");
         assert_eq!(byte_rows[0][2], b"42");
 
-        let string_rows = parse_records(&wire, 3).unwrap();
-        assert_eq!(string_rows[0][0], "foo");
-        assert!(string_rows[0][1].contains('\u{FFFD}'));
-        assert_eq!(string_rows[0][2], "42");
+        assert!(matches!(
+            parse_records(&wire, 3),
+            Err(Error::RecordEncoding(_))
+        ));
 
         let path = parse_path_bytes_field(Some(&byte_rows[0][1]), "test_path").unwrap();
         #[cfg(unix)]

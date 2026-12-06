@@ -34,3 +34,56 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.96.0
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features
+
+  exact-version:
+    name: tmux ${{ matrix.tmux }} / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        tmux: ["3.6", "3.6a", "3.6b", "3.7c", "3.8"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libevent-dev libncurses-dev
+      - name: macOS build dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew install libevent ncurses pkg-config utf8proc coreutils
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: Build exact tmux release
+        shell: bash
+        env:
+          TMUX_RELEASE: ${{ matrix.tmux }}
+        run: |
+          set -euo pipefail
+          release_dir="$HOME/.cache/rstmux-tmux/${TMUX_RELEASE}"
+          prefix="$release_dir/install"
+          mkdir -p "$release_dir"
+          curl --fail --location --retry 3 "https://github.com/tmux/tmux/releases/download/${TMUX_RELEASE}/tmux-${TMUX_RELEASE}.tar.gz" -o "$release_dir/tmux.tar.gz"
+          tar -xzf "$release_dir/tmux.tar.gz" -C "$release_dir"
+          cd "$release_dir/tmux-${TMUX_RELEASE}"
+          extra_flags=()
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            export PKG_CONFIG_PATH="$(brew --prefix libevent)/lib/pkgconfig:$(brew --prefix ncurses)/lib/pkgconfig:$(brew --prefix utf8proc)/lib/pkgconfig"
+            extra_flags+=(--enable-utf8proc --disable-jemalloc)
+          fi
+          ./configure --prefix="$prefix" "${extra_flags[@]}"
+          make -j2
+          make install
+          test "$("$prefix/bin/tmux" -V)" = "tmux ${TMUX_RELEASE}"
+          echo "TMUX_TEST_BINARY=$prefix/bin/tmux" >> "$GITHUB_ENV"
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+      - name: Check generated options
+        run: python3 tools/generate_options.py --check
+      - name: Exact-version integration contracts
+        run: >-
+          timeout 60s cargo test --features testing
+          --test read --test batch --test capture --test managed_control
+          --test control --test control_fault --test hooks --test hooks_ext
+          --test coordination --test clients --test buffers --test integration_ext
+          --test ui --test pty_interactive

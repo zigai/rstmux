@@ -2,8 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use rstmux::command::Command;
-use rstmux::control::{ControlOptions, Event, EventOptions, EventStream};
+use rstmux::control::{ControlOptions, Event, EventOptions, EventStream, SubscriptionTarget};
 use rstmux::create::{Direction, SplitOptions};
 use rstmux::error::Error;
 use rstmux::handles::PaneId;
@@ -31,7 +30,12 @@ fn test_subscription_format_watch_pane_title() {
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 
-    conn.watch_format("watched_title", "#{pane_title}").unwrap();
+    conn.watch_format(
+        "watched_title",
+        SubscriptionTarget::Pane(&pane),
+        "#{pane_title}",
+    )
+    .unwrap();
 
     // Trigger title change
     pane.set_title("title_alpha").unwrap();
@@ -85,8 +89,12 @@ fn test_subscription_unwatch_format() {
     let stream = conn.events(EventOptions::default()).unwrap();
 
     // 1. Register watch
-    conn.watch_format("unwatch_target", "#{pane_title}")
-        .unwrap();
+    conn.watch_format(
+        "unwatch_target",
+        SubscriptionTarget::Pane(&pane),
+        "#{pane_title}",
+    )
+    .unwrap();
 
     pane.set_title("phase1").unwrap();
 
@@ -104,13 +112,11 @@ fn test_subscription_unwatch_format() {
     assert!(saw_phase1, "failed to receive phase1 event");
 
     // 2. Unwatch target format
-    let unwatch_cmd = Command::with_args("refresh-client", &["-B", "unwatch_target"]).unwrap();
-    conn.send_command(&unwatch_cmd).unwrap();
+    conn.unwatch_format("unwatch_target").unwrap();
 
     // 3. Register barrier watch to establish causal synchronization
-    let barrier_cmd =
-        Command::with_args("refresh-client", &["-B", "barrier:%*:#{pane_title}"]).unwrap();
-    conn.send_command(&barrier_cmd).unwrap();
+    conn.watch_format("barrier", SubscriptionTarget::AllPanes, "#{pane_title}")
+        .unwrap();
 
     pane.set_title("phase2").unwrap();
 
@@ -164,8 +170,12 @@ fn test_subscription_reregister_replacement() {
     let stream = conn.events(EventOptions::default()).unwrap();
 
     // Initial registration
-    conn.watch_format("replace_target", "#{pane_title}")
-        .unwrap();
+    conn.watch_format(
+        "replace_target",
+        SubscriptionTarget::AllPanes,
+        "#{pane_title}",
+    )
+    .unwrap();
 
     pane.set_title("first_title").unwrap();
 
@@ -183,9 +193,12 @@ fn test_subscription_reregister_replacement() {
     assert!(saw_first, "expected initial subscription event");
 
     // Re-register with compound format
-    let spec = "replace_target:%*:#{pane_id}:#{pane_title}".to_string();
-    let cmd = Command::with_args("refresh-client", &["-B", &spec]).unwrap();
-    conn.send_command(&cmd).unwrap();
+    conn.watch_format(
+        "replace_target",
+        SubscriptionTarget::AllPanes,
+        "#{pane_id}:#{pane_title}",
+    )
+    .unwrap();
 
     pane.set_title("second_title").unwrap();
 
@@ -233,9 +246,13 @@ fn test_subscription_target_all_panes() {
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 
-    // TargetAllPanes (%*) is the default for watch_format
-    conn.watch_format("all_panes_watch", "#{pane_title}")
-        .unwrap();
+    // Target all panes, including panes created after the subscription.
+    conn.watch_format(
+        "all_panes_watch",
+        SubscriptionTarget::AllPanes,
+        "#{pane_title}",
+    )
+    .unwrap();
 
     // Split pane to produce pane 2
     let pane2 = pane1
@@ -290,9 +307,12 @@ fn test_subscription_target_window() {
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 
-    let spec = "win_sub:@*:#{window_name}";
-    let cmd = Command::with_args("refresh-client", &["-B", spec]).unwrap();
-    conn.send_command(&cmd).unwrap();
+    conn.watch_format(
+        "win_sub",
+        SubscriptionTarget::Window(&win),
+        "#{window_name}",
+    )
+    .unwrap();
 
     win.rename("renamed_win_for_sub").unwrap();
 
@@ -330,9 +350,12 @@ fn test_subscription_target_session() {
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
 
-    let spec = "sess_sub::#{session_name}";
-    let cmd = Command::with_args("refresh-client", &["-B", spec]).unwrap();
-    conn.send_command(&cmd).unwrap();
+    conn.watch_format(
+        "sess_sub",
+        SubscriptionTarget::Session(&sess),
+        "#{session_name}",
+    )
+    .unwrap();
 
     sess.rename("sess_renamed_sub").unwrap();
 
@@ -380,11 +403,12 @@ fn test_subscription_value_preserves_line_breaks() {
         .open_control(session.id(), ControlOptions::default())
         .unwrap();
     let stream = conn.events(EventOptions::default()).unwrap();
-    conn.watch_format("multi_line", "#{@multi}").unwrap();
+    conn.watch_format("multi_line", SubscriptionTarget::Pane(&pane), "#{@multi}")
+        .unwrap();
 
     let expected = "first\nsecond\r%0A%25";
     pane.options()
-        .set(
+        .set_with(
             "@multi",
             SetOptionOptions {
                 value: Some(expected.to_string()),
@@ -457,7 +481,7 @@ fn test_subscription_pane_output_control() {
         Duration::from_secs(1)
     ));
 
-    conn.set_pane_output(watched.id(), true).unwrap();
+    conn.set_pane_output(&watched, true).unwrap();
 
     other.submit("echo other_$((40+2))").unwrap();
 
@@ -487,7 +511,7 @@ fn test_subscription_pane_output_control() {
         }
     }
 
-    conn.set_pane_output(watched.id(), false).unwrap();
+    conn.set_pane_output(&watched, false).unwrap();
     watched.submit("echo off_$((40+2))").unwrap();
     assert!(!output_contains(
         &stream,
@@ -597,10 +621,10 @@ fn test_subscription_invalid_format_arguments() {
         .open_control(sess.id(), ControlOptions::default())
         .unwrap();
 
-    let res1 = conn.watch_format("bad\0name", "#{pane_title}");
+    let res1 = conn.watch_format("bad\0name", SubscriptionTarget::AllPanes, "#{pane_title}");
     assert!(matches!(res1, Err(Error::InvalidArgument(_))));
 
-    let res2 = conn.watch_format("good_name", "bad\0format");
+    let res2 = conn.watch_format("good_name", SubscriptionTarget::AllPanes, "bad\0format");
     assert!(matches!(res2, Err(Error::InvalidArgument(_))));
 
     conn.close().unwrap();
@@ -619,7 +643,7 @@ fn test_subscription_event_options_custom_capacity() {
         .unwrap();
     let stream = conn
         .events(EventOptions {
-            capacity: 64,
+            max_count: 64,
             ..Default::default()
         })
         .unwrap();

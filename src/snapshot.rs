@@ -4,8 +4,6 @@ use std::collections::{HashMap, HashSet};
 use std::time::SystemTime;
 
 use crate::error::{Error, ObjectKind, Result};
-use crate::guard::ClientCheck;
-use crate::handles::inner::Handle;
 use crate::handles::{
     Client, ClientName, Pane, PaneId, Session, SessionId, Window, WindowId, WindowLink,
 };
@@ -189,46 +187,42 @@ impl Snapshot {
 
     /// Looks up a session by ID and returns an executable [`Session`] handle bound to this snapshot's daemon.
     pub fn resolve_session(&self, id: &SessionId, server: &Server) -> Option<Session> {
-        self.session(id)?;
-        let bound = server.with_bound_identity(self.identity.clone());
-        return Some(Session::from_handle(
-            Handle::new(bound, self.identity.clone()),
-            id.clone(),
-        ));
+        let info = self.session(id)?;
+
+        if info.identity() != &self.identity {
+            return None;
+        }
+        return info.handle(server.clone()).ok();
     }
 
     /// Looks up a window by ID and returns an executable [`Window`] handle bound to this snapshot's daemon.
     pub fn resolve_window(&self, id: &WindowId, server: &Server) -> Option<Window> {
-        self.window(id)?;
-        let bound = server.with_bound_identity(self.identity.clone());
-        return Some(Window::from_handle(
-            Handle::new(bound, self.identity.clone()),
-            id.clone(),
-        ));
+        let info = self.window(id)?;
+
+        if info.identity() != &self.identity {
+            return None;
+        }
+        return info.handle(server.clone()).ok();
     }
 
     /// Looks up a pane by ID and returns an executable [`Pane`] handle bound to this snapshot's daemon.
     pub fn resolve_pane(&self, id: &PaneId, server: &Server) -> Option<Pane> {
-        self.pane(id)?;
-        let bound = server.with_bound_identity(self.identity.clone());
-        return Some(Pane::from_handle(
-            Handle::new(bound, self.identity.clone()),
-            id.clone(),
-        ));
+        let info = self.pane(id)?;
+
+        if info.identity() != &self.identity {
+            return None;
+        }
+        return info.handle(server.clone()).ok();
     }
 
     /// Looks up a client by name and returns an executable [`Client`] handle bound to this snapshot's daemon.
     pub fn resolve_client(&self, name: &ClientName, server: &Server) -> Option<Client> {
         let info = self.client(name)?;
-        let bound = server.with_bound_identity(self.identity.clone());
-        let pid = info.pid?;
-        let check = ClientCheck {
-            name: name.clone(),
-            pid,
-            created: info.created,
-        };
-        let handle = Handle::new(bound, self.identity.clone()).with_client(check);
-        return Some(Client::from_handle(handle, name.clone()));
+
+        if info.identity() != &self.identity {
+            return None;
+        }
+        return info.handle(server.clone()).ok();
     }
 
     /// Looks up a window link slot and returns an executable [`WindowLink`] handle bound to this snapshot's daemon.
@@ -239,8 +233,11 @@ impl Snapshot {
         server: &Server,
     ) -> Option<WindowLink> {
         let info = self.link(session_id, index)?;
-        let bound = server.with_bound_identity(self.identity.clone());
-        return WindowLink::new(bound, session_id.clone(), info.window_id.clone(), index).ok();
+
+        if info.identity() != &self.identity {
+            return None;
+        }
+        return info.handle(server.clone()).ok();
     }
 
     fn assess(&mut self) {
@@ -375,6 +372,7 @@ impl Server {
             windows: Some(QueryOptions::default()),
             panes: Some(QueryOptions::default()),
             clients: Some(QueryOptions::default()),
+            ..Default::default()
         })?;
         let finished = SystemTime::now();
 

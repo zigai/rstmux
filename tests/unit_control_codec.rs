@@ -432,3 +432,29 @@ fn test_codec_rejects_invalid_extended_output_age() {
         Err(Error::ProtocolSource { source, .. }) if source.downcast_ref::<ParseIntError>().is_some()
     ));
 }
+
+#[test]
+fn subscription_session_tag_preserves_identity_index_and_escaped_value() {
+    let frame = parse_line(
+        b"%subscription-changed watch $1 @2 17 %3 : RSTMUX-SUB-SESSION-1:$9:line%0A%0D%25end",
+    )
+    .unwrap();
+    match frame {
+        ControlFrame::Notification(Event::SubscriptionChanged {
+            session_id,
+            window_index,
+            value,
+            ..
+        }) => {
+            assert_eq!(session_id.unwrap().as_str(), "$9");
+            assert_eq!(window_index, Some(17));
+            assert_eq!(value, "line\n\r%end");
+        }
+        other => panic!("unexpected frame: {other:?}"),
+    }
+
+    assert!(
+        parse_line(b"%subscription-changed watch $1 - - - : RSTMUX-SUB-SESSION-1:invalid:value")
+            .is_err()
+    );
+}

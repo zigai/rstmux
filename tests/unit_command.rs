@@ -1,6 +1,7 @@
 //! Unit tests covering tmux command creation, sequence parsing, wire argument
 //! formatting, control line quoting, and root flag command-line argument parsing.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rstmux::command::{
@@ -8,9 +9,12 @@ use rstmux::command::{
 };
 use rstmux::config::{LogLevel, Socket, StartPolicy, Utf8Mode};
 
-/// Helper to convert a string slice into a `Vec<String>` for `parse_command_line`.
-fn to_args(args: &[&str]) -> Vec<String> {
-    return args.iter().map(|s| return s.to_string()).collect();
+fn to_args(args: &[&str]) -> Vec<OsString> {
+    return args.iter().map(OsString::from).collect();
+}
+
+fn texts(cmd: &Command) -> Vec<Option<&str>> {
+    return cmd.args().iter().map(|arg| return arg.as_text()).collect();
 }
 
 /// Tests valid command creation, name, args, and valid predicate.
@@ -18,7 +22,7 @@ fn to_args(args: &[&str]) -> Vec<String> {
 fn test_command_new_valid() {
     let cmd = Command::with_args("new-session", &["-d", "-s", "my-session"]).unwrap();
     assert_eq!(cmd.name(), "new-session");
-    assert_eq!(cmd.args(), &["-d", "-s", "my-session"]);
+    assert_eq!(texts(&cmd), ["-d", "-s", "my-session"].map(Some));
     assert!(cmd.is_valid());
 
     let no_args = Command::new("list-sessions").unwrap();
@@ -53,13 +57,7 @@ fn test_command_new_invalid_arguments_nul() {
 fn test_command_valid_arguments_special_chars() {
     let args = ["a;b", "$HOME", "#{pane_id}", "", "two words", "\\;"];
     let cmd = Command::with_args("display-message", &args).unwrap();
-    assert_eq!(cmd.args().len(), 6);
-    assert_eq!(cmd.args()[0], "a;b");
-    assert_eq!(cmd.args()[1], "$HOME");
-    assert_eq!(cmd.args()[2], "#{pane_id}");
-    assert_eq!(cmd.args()[3], "");
-    assert_eq!(cmd.args()[4], "two words");
-    assert_eq!(cmd.args()[5], "\\;");
+    assert_eq!(texts(&cmd), args.map(Some));
 }
 
 /// Tests formatting a command into wire argv tokens with trailing semicolon escapes.
@@ -149,11 +147,11 @@ fn test_parse_sequence_standard() {
 
     let cmd0 = &seq.commands()[0];
     assert_eq!(cmd0.name(), "set-option");
-    assert_eq!(cmd0.args(), &["-g", "status", "on"]);
+    assert_eq!(texts(cmd0), ["-g", "status", "on"].map(Some));
 
     let cmd1 = &seq.commands()[1];
     assert_eq!(cmd1.name(), "display-message");
-    assert_eq!(cmd1.args(), &["-p", "ready"]);
+    assert_eq!(texts(cmd1), ["-p", "ready"].map(Some));
 }
 
 /// Tests that semicolons inside quotes do not split a command sequence.
@@ -164,10 +162,10 @@ fn test_parse_sequence_quoted_semicolons() {
     assert_eq!(seq.len(), 2);
 
     assert_eq!(seq.commands()[0].name(), "send-keys");
-    assert_eq!(seq.commands()[0].args(), &["echo 'hello; world'"]);
+    assert_eq!(texts(&seq.commands()[0]), ["echo 'hello; world'"].map(Some));
 
     assert_eq!(seq.commands()[1].name(), "display-message");
-    assert_eq!(seq.commands()[1].args(), &["done; finished"]);
+    assert_eq!(texts(&seq.commands()[1]), ["done; finished"].map(Some));
 }
 
 /// Tests that escaped semicolons inside sequence text are literal arguments, as in tmux.
@@ -177,7 +175,10 @@ fn test_parse_sequence_escaped_semicolons() {
     let seq = parse_sequence(raw).unwrap();
     assert_eq!(seq.len(), 1);
     assert_eq!(seq.commands()[0].name(), "new-session");
-    assert_eq!(seq.commands()[0].args(), &["-d", ";", "split-window", "-h"]);
+    assert_eq!(
+        texts(&seq.commands()[0]),
+        ["-d", ";", "split-window", "-h"].map(Some)
+    );
 }
 
 /// Tests that syntax errors in compound sequences (unterminated quotes, braces, newlines, empty tokens) fail.
@@ -214,7 +215,7 @@ fn parsed_command_text_rejects_tmux_expansion() {
         ("display-message $0", "$0"),
     ] {
         let parsed = parse_sequence(text).unwrap();
-        assert_eq!(parsed.commands()[0].args(), &[expected], "{text:?}");
+        assert_eq!(texts(&parsed.commands()[0]), [Some(expected)], "{text:?}");
     }
 }
 
@@ -245,7 +246,7 @@ fn test_parse_command_line_standard() {
 
     let cmd = parsed.single_command().unwrap();
     assert_eq!(cmd.name(), "new-session");
-    assert_eq!(cmd.args(), &["-d", "-s", "my-session"]);
+    assert_eq!(texts(cmd), ["-d", "-s", "my-session"].map(Some));
 }
 
 /// Tests parsing an attached socket name without space between flag and argument.
@@ -330,7 +331,7 @@ fn test_parse_command_line_double_dash_delimiter() {
     assert_eq!(parsed.action, RootActionKind::Command);
     let cmd = parsed.single_command().unwrap();
     assert_eq!(cmd.name(), "list-panes");
-    assert_eq!(cmd.args(), &["-a"]);
+    assert_eq!(texts(cmd), [Some("-a")]);
 }
 
 /// Tests parsing client terminal feature overrides via the -T flag.
@@ -368,23 +369,23 @@ fn test_parse_command_line_command_sequence_tokens() {
     assert_eq!(parsed.action, RootActionKind::Command);
     assert_eq!(parsed.commands.len(), 2);
     assert_eq!(parsed.commands.commands()[0].name(), "new-session");
-    assert_eq!(parsed.commands.commands()[0].args(), &["-d"]);
+    assert_eq!(texts(&parsed.commands.commands()[0]), [Some("-d")]);
     assert_eq!(parsed.commands.commands()[1].name(), "split-window");
-    assert_eq!(parsed.commands.commands()[1].args(), &["-h"]);
+    assert_eq!(texts(&parsed.commands.commands()[1]), [Some("-h")]);
 
     // tmux reads a trailing `\;` in argv as a literal semicolon, not a separator.
     let escaped = to_args(&["new-session", "-d", r"\;", "split-window", "-h"]);
     let parsed_escaped = parse_command_line(&escaped).unwrap();
     assert_eq!(parsed_escaped.commands.len(), 1);
     assert_eq!(
-        parsed_escaped.commands.commands()[0].args(),
-        &["-d", ";", "split-window", "-h"]
+        texts(&parsed_escaped.commands.commands()[0]),
+        ["-d", ";", "split-window", "-h"].map(Some)
     );
 
     let attached = to_args(&["new-session", "-d;", "split-window", "-h"]);
     let parsed_attached = parse_command_line(&attached).unwrap();
     assert_eq!(parsed_attached.commands.len(), 2);
-    assert_eq!(parsed_attached.commands.commands()[0].args(), &["-d"]);
+    assert_eq!(texts(&parsed_attached.commands.commands()[0]), [Some("-d")]);
 }
 
 /// Tests error handling on unknown flags, missing arguments, empty flag values, and invalid command lines.

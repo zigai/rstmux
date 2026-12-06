@@ -18,12 +18,12 @@ use rstmux::testing::TmuxTestServer;
 /// Tests `ClientFlag` constants, custom instances, equality, cloning, and `HashSet` deduplication.
 #[test]
 fn test_client_flag_constants_and_types() {
-    assert_eq!(ClientFlag::READ_ONLY, "readonly");
+    assert_eq!(ClientFlag::READ_ONLY, "read-only");
     assert_eq!(ClientFlag::SUSPENDED, "suspended");
     assert_eq!(ClientFlag::WAIT_EXIT, "waitexit");
 
     let f1 = ClientFlag(ClientFlag::READ_ONLY.to_string());
-    let f2 = ClientFlag("readonly".to_string());
+    let f2 = ClientFlag("read-only".to_string());
     let f3 = ClientFlag(ClientFlag::SUSPENDED.to_string());
 
     assert_eq!(f1, f2);
@@ -139,6 +139,7 @@ fn test_menu_options_flags() {
         x: Some("C".to_string()),
         y: Some("M".to_string()),
         style: Some("fg=white,bg=black".to_string()),
+        selected_style: Some("fg=black,bg=yellow".to_string()),
         border_style: Some("fg=green".to_string()),
         border_lines: Some("rounded".to_string()),
     };
@@ -257,6 +258,7 @@ fn test_refresh_options_geometry_and_scroll() {
             height: 40,
         }),
         clipboard: true,
+        ..Default::default()
     };
 
     assert!(opts.status);
@@ -325,6 +327,26 @@ fn test_client_prompt_validation_nul() {
         matches!(res, Err(Error::InvalidArgument(_))),
         "expected InvalidArgument on NUL byte in prompt text"
     );
+    for opts in [
+        PromptOptions {
+            default_text: Some("bad\0initial".to_string()),
+            ..Default::default()
+        },
+        PromptOptions {
+            template: Some("display-message bad\0template".to_string()),
+            ..Default::default()
+        },
+        PromptOptions {
+            single_char: true,
+            numeric: true,
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            client.prompt("Name:", opts),
+            Err(Error::InvalidArgument(_))
+        ));
+    }
 
     conn.close().unwrap();
 }
@@ -377,7 +399,10 @@ fn test_control_client_popup_is_unsupported() {
     );
     assert!(matches!(result, Err(Error::TransportUnsupported(_))));
 
-    client.close_popup().unwrap();
+    assert!(matches!(
+        client.close_popup().unwrap_err().root_cause(),
+        Error::TransportUnsupported(_)
+    ));
 
     conn.close().unwrap();
 }

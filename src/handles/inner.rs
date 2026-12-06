@@ -1,10 +1,11 @@
 //! Internal handle representation with daemon provenance verification.
 
-use crate::command::{Command, CommandResult, CommandSequence, RunOptions};
+use crate::command::{Command, CommandArg, CommandResult, CommandSequence, RunOptions};
 use crate::config::StartPolicy;
 use crate::error::{Effect, Error, ObjectKind, Outcome, Result};
+use crate::executor::OperationBudget;
 use crate::guard::{self, ClientCheck, LinkCheck, format_bytes};
-use crate::server::{Server, ServerIdentity};
+use crate::server::{ReplyMode, Server, ServerIdentity, Transport};
 use crate::wire::{expressions_format, parse_records, valid_string};
 use std::time::Instant;
 
@@ -76,10 +77,68 @@ impl Handle {
         return &self.server;
     }
 
+    pub(crate) fn same_origin(&self, server: &Server) -> bool {
+        return self.server.endpoint() == server.endpoint()
+            && server
+                .bound_identity()
+                .is_none_or(|identity| return identity == &self.origin)
+            && self.server.observation_generation() == server.observation_generation();
+    }
+
+    pub(crate) fn guards(&self) -> guard::GuardSet {
+        let mut guards = guard::GuardSet::new(&self.origin);
+
+        // A handle contains at most one check of each kind.
+        if let Some(link) = &self.link {
+            #[expect(
+                clippy::expect_used,
+                reason = "guards starts with no links, so its sole link cannot conflict"
+            )]
+            guards
+                .add_link(link)
+                .expect("a single link cannot conflict");
+        }
+        if let Some(client) = &self.client {
+            #[expect(
+                clippy::expect_used,
+                reason = "guards starts with no clients, so its sole client cannot conflict"
+            )]
+            guards
+                .add_client(client)
+                .expect("a single client cannot conflict");
+        }
+        return guards;
+    }
+
     /// Dispatches one command against this handle's target, guarded by its identity.
     pub(crate) fn act(&self, cmd_name: &str, args: &[impl AsRef<str>]) -> Result<CommandResult> {
         let cmd = Command::with_args(cmd_name, args)?;
         return self.act_sequence(&CommandSequence::new(vec![cmd]));
+    }
+
+    pub(crate) fn read(&self, cmd_name: &str, args: &[impl AsRef<str>]) -> Result<CommandResult> {
+        let cmd = Command::with_args(cmd_name, args)?;
+        return self.read_sequence(&CommandSequence::new(vec![cmd]));
+    }
+
+    pub(crate) fn read_sequence(&self, seq: &CommandSequence) -> Result<CommandResult> {
+        return self.act_sequence_with(seq, None, false, true);
+    }
+
+    pub(crate) fn act_values(
+        &self,
+        cmd_name: &str,
+        args: &[String],
+        values: Vec<CommandArg>,
+        deadline: Option<Instant>,
+        popup: bool,
+    ) -> Result<CommandResult> {
+        let mut cmd = Command::with_args(cmd_name, args)?;
+        for value in values {
+            cmd.arg_value(value)?;
+        }
+
+        return self.act_sequence_with(&CommandSequence::new(vec![cmd]), deadline, popup, false);
     }
 
     /// Dispatches several commands in one tmux invocation, guarded by this handle's identity.
@@ -87,7 +146,7 @@ impl Handle {
     /// The identity check and the commands run in one command queue step, so neither a
     /// replacement daemon nor another client can interleave between them.
     pub(crate) fn act_sequence(&self, seq: &CommandSequence) -> Result<CommandResult> {
-        return self.act_sequence_with(seq, None, false);
+        return self.act_sequence_with(seq, None, false, false);
     }
 
     pub(crate) fn act_until(
@@ -98,7 +157,12 @@ impl Handle {
         popup: bool,
     ) -> Result<CommandResult> {
         let cmd = Command::with_args(cmd_name, args)?;
-        return self.act_sequence_with(&CommandSequence::new(vec![cmd]), Some(deadline), popup);
+        return self.act_sequence_with(
+            &CommandSequence::new(vec![cmd]),
+            Some(deadline),
+            popup,
+            false,
+        );
     }
 
     fn act_sequence_with(
@@ -106,6 +170,29 @@ impl Handle {
         seq: &CommandSequence,
         deadline: Option<Instant>,
         popup: bool,
+        read_only: bool,
+    ) -> Result<CommandResult> {
+        let budget = match deadline {
+            Some(deadline) => OperationBudget::until(self.server.limits(), deadline)?,
+            None => OperationBudget::new(self.server.limits())?,
+        };
+        return self.act_sequence_budget_with(seq, &budget, popup, read_only);
+    }
+
+    pub(crate) fn act_sequence_budget(
+        &self,
+        seq: &CommandSequence,
+        budget: &OperationBudget,
+    ) -> Result<CommandResult> {
+        return self.act_sequence_budget_with(seq, budget, false, false);
+    }
+
+    fn act_sequence_budget_with(
+        &self,
+        seq: &CommandSequence,
+        budget: &OperationBudget,
+        popup: bool,
+        read_only: bool,
     ) -> Result<CommandResult> {
         let name = match seq.commands() {
             [only] => only.name().to_string(),
@@ -120,24 +207,45 @@ impl Handle {
             return Err(Error::ServerChanged.into_operation(&name, Outcome::new(Effect::NotSent)));
         }
 
-        let guarded = guard::wrap(seq, &self.origin, self.link.as_ref(), self.client.as_ref())?;
+        let guarded = guard::wrap(seq, &self.guards())?;
         let opts = RunOptions {
             start: StartPolicy::ExistingOnly,
             input: None,
         };
-        let execution = match deadline {
-            Some(deadline) => self.server.run_with_until(&guarded, opts, deadline),
-            None => self.server.run_with(&guarded, opts),
-        };
+        if self.server.transport() == Transport::Control
+            && seq.commands().iter().any(|cmd| {
+                return matches!(
+                    cmd.name(),
+                    "display-popup" | "display-menu" | "command-prompt"
+                );
+            })
+        {
+            return Err(Error::TransportUnsupported("interactive UI".to_string())
+                .into_operation(&name, Outcome::new(Effect::NotSent)));
+        }
+
+        let execution = self.server.run_dispatched(
+            &CommandSequence::new(vec![guarded]),
+            opts,
+            budget,
+            if read_only {
+                ReplyMode::Records
+            } else {
+                ReplyMode::Mutation
+            },
+        );
         let mut res = match execution {
             Ok(res) => res,
             Err(err) => {
-                let outcome = match &err {
-                    Error::InvalidArgument(_) | Error::InputLimit | Error::NoServer => {
-                        Outcome::new(Effect::NotSent)
-                    }
-                    _ => Outcome::new(Effect::Unknown),
-                };
+                let outcome = err
+                    .outcome()
+                    .cloned()
+                    .unwrap_or_else(|| match err.root_cause() {
+                        Error::InvalidArgument(_) | Error::InputLimit | Error::NoServer => {
+                            return Outcome::new(Effect::NotSent);
+                        }
+                        _ => return Outcome::new(Effect::Unknown),
+                    });
                 return Err(err.into_operation(&name, outcome));
             }
         };
@@ -158,7 +266,7 @@ impl Handle {
         }
 
         if let Err(err) = res.check_success(&name) {
-            let effect = match &err {
+            let effect = match err.root_cause() {
                 Error::NotFound(_) | Error::AlreadyExists(_) | Error::AmbiguousTarget(_) => {
                     Effect::Rejected
                 }
@@ -197,7 +305,7 @@ impl Handle {
             Command::with_args("display-message", &["-p", "-t", target, &fmt])?
         };
 
-        let res = self.act_sequence(&CommandSequence::new(vec![cmd]))?;
+        let res = self.act_sequence_with(&CommandSequence::new(vec![cmd]), None, false, true)?;
         let rows = parse_records(&res.stdout, exprs.len())?;
 
         if is_client && rows.is_empty() {
