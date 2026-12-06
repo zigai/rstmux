@@ -32,7 +32,7 @@ testing = ["dep:tempfile"]
 clap = "4.6.7"
 crossbeam-channel = "0.5.17"
 getrandom = "=0.4.3"
-parking_lot = "0.12.5"
+parking_lot = "0.13.0"
 rustix = { version = "1.0", features = ["event", "fs", "pipe", "process", "pty", "termios", "net"] }
 tempfile = { version = "3.17", optional = true }
 thiserror = "2.0"
