@@ -48,20 +48,17 @@ impl TmuxTestServer {
     /// or a tmux error if the initial session cannot start.
     pub fn new() -> Result<Self> {
         let mut environment: HashMap<OsString, OsString> = HashMap::new();
-        for name in [
-            "PATH", "HOME", "SHELL", "TERM", "LANG", "LC_ALL", "LC_CTYPE",
-        ] {
-            if let Some(value) = env::var_os(name) {
-                environment.insert(name.into(), value);
-            }
-        }
 
-        environment
-            .entry("SHELL".into())
-            .or_insert_with(|| return "/bin/sh".into());
-        environment
-            .entry("TERM".into())
-            .or_insert_with(|| return "xterm-256color".into());
+        if let Some(path) = env::var_os("PATH") {
+            environment.insert("PATH".into(), path);
+        }
+        environment.insert("SHELL".into(), "/bin/sh".into());
+        environment.insert("TERM".into(), "xterm-256color".into());
+        #[cfg(target_os = "macos")]
+        let default_locale = "en_US.UTF-8";
+        #[cfg(not(target_os = "macos"))]
+        let default_locale = "C.UTF-8";
+        environment.insert("LC_ALL".into(), default_locale.into());
         let binary = env::var_os("TMUX_TEST_BINARY")
             .map_or_else(|| return PathBuf::from("tmux"), PathBuf::from);
         // Resolve binary/configuration errors before starting any daemon.
@@ -105,15 +102,12 @@ impl TmuxTestServer {
         config.socket = Some(Socket::Path(directory.join("s")));
         config.config_file = Some(config_file);
         config.dir = Some(directory.clone());
-        config
-            .env
-            .as_mut()
-            .ok_or_else(|| {
-                return Error::Inconsistent(
-                    "fixture configuration has no frozen environment".into(),
-                );
-            })?
-            .insert("TMUX_FIXTURE_ID".into(), token.clone().into());
+        let fixture_env = config.env.as_mut().ok_or_else(|| {
+            return Error::Inconsistent("fixture configuration has no frozen environment".into());
+        })?;
+        fixture_env.insert("HOME".into(), directory.as_os_str().to_owned());
+        fixture_env.insert("TMUX_FIXTURE_ID".into(), token.clone().into());
+
         let server = Server::new(config)?;
         let mut fixture = Self {
             server,
@@ -336,7 +330,7 @@ impl Drop for TmuxTestServer {
         // Unlike explicit close, Drop has one two-second total budget. Reserve
         // most of it for pidfd termination even when a stopped daemon cannot reply.
         let deadline = Instant::now() + Duration::from_secs(2);
-        let graceful = Instant::now() + Duration::from_millis(200);
+        let graceful = Instant::now() + Duration::from_millis(500);
         let cleaned = self.graceful(graceful) || self.force(deadline).is_ok();
 
         if cleaned && self.remove_directory().is_ok() {

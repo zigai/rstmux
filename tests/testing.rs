@@ -665,3 +665,49 @@ fn incomplete_ownership_retains_directory_on_close_and_drop() {
         }
     }
 }
+
+#[test]
+fn close_kills_detached_pane_grandchild() {
+    let _serial = FIXTURE_LOCK.lock().unwrap();
+    let mut fixture = TmuxTestServer::new().unwrap();
+    let dir = directory(&fixture);
+    let token = fixture_token(&fixture);
+    let pid_file = dir.join("grandchild.pid");
+    let script = format!(
+        "setsid /bin/sh -c 'echo $$ > \"{}\"; exec sleep 60' >/dev/null 2>&1 </dev/null & exec sleep 60",
+        pid_file.display()
+    );
+
+    fixture
+        .new_session(
+            NewSessionOptions::default()
+                .name("detached")
+                .program(Program::shell(script)),
+        )
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let grandchild_pid = loop {
+        if let Ok(text) = fs::read_to_string(&pid_file)
+            && let Ok(pid) = text.trim().parse::<u32>()
+            && pid > 1
+        {
+            break pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "detached grandchild did not record its PID"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+
+    let grandchild = ProcessWitness::owned(grandchild_pid, &token);
+
+    fixture.close().unwrap();
+
+    assert!(
+        grandchild.exited(),
+        "detached grandchild outlived fixture cleanup"
+    );
+    assert!(!dir.exists());
+}
