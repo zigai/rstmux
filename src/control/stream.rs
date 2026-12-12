@@ -93,6 +93,7 @@ struct QueueState {
     bytes: usize,
     terminal: Option<RecvError>,
     release: Option<Release>,
+    releasing: bool,
 }
 
 struct Queue {
@@ -135,6 +136,7 @@ impl EventSubscriber {
                 bytes: 0,
                 terminal: None,
                 release: Some(Box::new(release)),
+                releasing: false,
             }),
             ready: Condvar::new(),
             max_count,
@@ -168,19 +170,27 @@ impl EventSubscriber {
         if state.events.len() >= queue.max_count
             || size > queue.max_bytes.saturating_sub(state.bytes)
         {
-            state.terminal = Some(RecvError::EventsLost);
             let release = if state.events.is_empty() {
                 state.release.take()
             } else {
                 None
             };
-            drop(state);
+            if let Some(release) = release {
+                drop(state);
+
+                release();
+
+                let mut state = queue.state.lock();
+                if state.terminal.is_none() {
+                    state.terminal = Some(RecvError::EventsLost);
+                }
+                drop(state);
+            } else {
+                state.terminal = Some(RecvError::EventsLost);
+                drop(state);
+            }
 
             queue.ready.notify_all();
-
-            if let Some(release) = release {
-                release();
-            }
             return false;
         }
         state.events.push_back((event.clone(), size));
@@ -199,22 +209,30 @@ impl Drop for EventSubscriber {
         };
 
         let mut state = queue.state.lock();
-        if state.terminal.is_none() {
-            state.terminal = Some(RecvError::Disconnected);
-        }
 
         let release = if state.events.is_empty() {
             state.release.take()
         } else {
             None
         };
-        drop(state);
+        if let Some(release) = release {
+            drop(state);
+
+            release();
+
+            let mut state = queue.state.lock();
+            if state.terminal.is_none() {
+                state.terminal = Some(RecvError::Disconnected);
+            }
+            drop(state);
+        } else {
+            if state.terminal.is_none() {
+                state.terminal = Some(RecvError::Disconnected);
+            }
+            drop(state);
+        }
 
         queue.ready.notify_all();
-
-        if let Some(release) = release {
-            release();
-        }
     }
 }
 
@@ -228,7 +246,8 @@ impl EventStream {
     /// Reports whether this stream overflowed.
     #[must_use]
     pub fn events_lost(&self) -> bool {
-        return self.queue.state.lock().terminal == Some(RecvError::EventsLost);
+        let state = self.queue.state.lock();
+        return !state.releasing && state.terminal == Some(RecvError::EventsLost);
     }
 
     fn receive(&self, timeout: Option<Duration>) -> StdResult<Event, RecvTimeoutError> {
@@ -239,7 +258,11 @@ impl EventStream {
             if let Some((event, size)) = state.events.pop_front() {
                 state.bytes -= size;
                 let release = if state.events.is_empty() && state.terminal.is_some() {
-                    state.release.take()
+                    let release = state.release.take();
+                    if release.is_some() {
+                        state.releasing = true;
+                    }
+                    release
                 } else {
                     None
                 };
@@ -247,12 +270,20 @@ impl EventStream {
 
                 if let Some(release) = release {
                     release();
+
+                    let mut state = self.queue.state.lock();
+                    state.releasing = false;
+                    drop(state);
+
+                    self.queue.ready.notify_all();
                 }
 
                 return Ok(event);
             }
 
-            if let Some(error) = state.terminal {
+            if let Some(error) = state.terminal
+                && !state.releasing
+            {
                 return Err(match error {
                     RecvError::Disconnected => RecvTimeoutError::Disconnected,
                     RecvError::EventsLost => RecvTimeoutError::EventsLost,
@@ -349,6 +380,7 @@ impl IntoIterator for EventStream {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
     use std::time::SystemTime;
 
     fn message(value: &str) -> Event {
@@ -453,5 +485,45 @@ mod tests {
         drop(other);
         assert_eq!(releases.load(Ordering::SeqCst), 1);
         assert!(!subscriber.deliver(&message("abandoned")));
+    }
+
+    #[test]
+    fn releases_reservation_before_exposing_terminal_state() {
+        let quota_lock = Arc::new(Mutex::new(()));
+        let released = Arc::new(AtomicUsize::new(0));
+
+        let lock_for_release = Arc::clone(&quota_lock);
+        let released_for_closure = Arc::clone(&released);
+        let opts = EventOptions {
+            max_count: 1,
+            max_bytes: 40,
+            pane_id: None,
+        };
+        let (subscriber, stream) = EventSubscriber::new(&opts, move || {
+            let _guard = lock_for_release.lock();
+
+            released_for_closure.fetch_add(1, Ordering::SeqCst);
+        })
+        .unwrap();
+
+        let guard = quota_lock.lock();
+        let worker = thread::spawn(move || {
+            // Single event exceeds max_bytes so queue is empty on overflow.
+            assert!(!subscriber.deliver(&message(&"x".repeat(64))));
+        });
+
+        for _ in 0..50 {
+            assert!(
+                !stream.events_lost(),
+                "terminal state published while quota lock was still held"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        drop(guard);
+
+        worker.join().unwrap();
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+        assert_eq!(stream.recv(), Err(RecvError::EventsLost));
     }
 }
