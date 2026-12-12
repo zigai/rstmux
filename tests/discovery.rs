@@ -223,3 +223,64 @@ fn invalid_configuration_is_not_treated_as_an_empty_scan() {
     let config = Config::new().socket_path("relative/socket");
     assert!(discover_servers(config).is_err());
 }
+
+#[test]
+fn discover_servers_uses_relative_config_env_tmpdir_and_excludes_others() {
+    let dir = test_dir().unwrap();
+    let sub = dir.path().join("custom-tmp");
+    fs::create_dir_all(&sub).unwrap();
+
+    let other = dir.path().join("other-tmp");
+    fs::create_dir_all(&other).unwrap();
+
+    let mut env_sub = HashMap::new();
+    for key in ["PATH", "SHELL", "TERM", "LC_ALL"] {
+        if let Some(value) = env::var_os(key) {
+            env_sub.insert(key.into(), value);
+        }
+    }
+    env_sub.insert("HOME".into(), dir.path().as_os_str().to_owned());
+    env_sub.insert("TMUX_TMPDIR".into(), "custom-tmp".into());
+    env_sub.insert("TMPDIR".into(), other.as_os_str().to_owned());
+
+    let config_file = dir.path().join("tmux.conf");
+    fs::write(&config_file, b"").unwrap();
+    let binary = env::var_os("TMUX_TEST_BINARY").unwrap_or_else(|| return "tmux".into());
+    let cfg = Config::new()
+        .binary(&binary)
+        .dir(dir.path())
+        .env(env_sub)
+        .config_file(&config_file);
+
+    let server = Server::new(cfg.clone().socket_name("rel-probe")).unwrap();
+    server
+        .new_session(
+            NewSessionOptions::default()
+                .name("p")
+                .program(Program::exec("/bin/sh")),
+        )
+        .unwrap();
+
+    let other_cfg = configuration(&other).unwrap().socket_name("unrelated");
+    let other_server = Server::new(other_cfg).unwrap();
+    other_server
+        .new_session(
+            NewSessionOptions::default()
+                .name("o")
+                .program(Program::exec("/bin/sh")),
+        )
+        .unwrap();
+
+    let found = discover_servers(cfg).unwrap();
+    let paths: Vec<_> = found
+        .iter()
+        .map(|s| return s.endpoint().socket_path())
+        .collect();
+    assert_eq!(paths, vec![server.endpoint().socket_path()]);
+
+    server.run(&Command::new("kill-server").unwrap()).unwrap();
+
+    other_server
+        .run(&Command::new("kill-server").unwrap())
+        .unwrap();
+}

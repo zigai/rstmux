@@ -95,40 +95,70 @@ fn candidate_unchanged(candidate: &Candidate) -> bool {
         && socket_identity(&candidate.path) == Some(candidate.identity);
 }
 
-fn candidates(env_map: &HashMap<OsString, OsString>, cwd: &Path) -> Vec<Candidate> {
+fn resolve_env_socket_dir(
+    env_map: &HashMap<OsString, OsString>,
+    key: &str,
+    dirname: &str,
+    cwd: &Path,
+) -> Option<PathBuf> {
+    let value = env_map
+        .get(OsStr::new(key))
+        .filter(|value| return !value.is_empty())?;
+    let path = PathBuf::from(value);
+    let base = if path.is_absolute() {
+        path
+    } else {
+        cwd.join(path)
+    };
+    return Some(base.join(dirname));
+}
+
+fn socket_dirs(explicit_env: Option<&HashMap<OsString, OsString>>, cwd: &Path) -> Vec<PathBuf> {
     let uid = getuid().as_raw();
     let dirname = format!("tmux-{uid}");
+    let mut dirs = Vec::new();
 
-    let mut bases = Vec::new();
+    if let Some(env_map) = explicit_env {
+        if let Some(tmux_dir) = resolve_env_socket_dir(env_map, "TMUX_TMPDIR", &dirname, cwd) {
+            dirs.push(tmux_dir);
+            return dirs;
+        }
+        if let Some(tmp_dir) = resolve_env_socket_dir(env_map, "TMPDIR", &dirname, cwd) {
+            dirs.push(tmp_dir);
+        }
+        let default_dir = PathBuf::from("/tmp").join(&dirname);
 
-    if let Some(value) = env_map
-        .get(OsStr::new("TMUX_TMPDIR"))
-        .filter(|value| return !value.is_empty())
-    {
-        let path = PathBuf::from(value);
-        bases.push(if path.is_absolute() {
-            path
-        } else {
-            cwd.join(path)
-        });
+        if !dirs.contains(&default_dir) {
+            dirs.push(default_dir);
+        }
+        return dirs;
     }
 
-    // std::env::temp_dir is ambient; derive the same Unix choice from the frozen environment.
-    let temp = env_map
-        .get(OsStr::new("TMPDIR"))
-        .filter(|value| return !value.is_empty())
-        .map_or_else(|| return PathBuf::from("/tmp"), PathBuf::from);
-    bases.push(if temp.is_absolute() {
-        temp
-    } else {
-        cwd.join(temp)
-    });
-    bases.push(PathBuf::from("/tmp"));
+    let ambient: HashMap<OsString, OsString> = env::vars_os().collect();
+
+    if let Some(tmux_dir) = resolve_env_socket_dir(&ambient, "TMUX_TMPDIR", &dirname, cwd) {
+        dirs.push(tmux_dir);
+    }
+
+    let tmp_dir = resolve_env_socket_dir(&ambient, "TMPDIR", &dirname, cwd)
+        .unwrap_or_else(|| return PathBuf::from("/tmp").join(&dirname));
+    if !dirs.contains(&tmp_dir) {
+        dirs.push(tmp_dir);
+    }
+
+    let default_dir = PathBuf::from("/tmp").join(&dirname);
+
+    if !dirs.contains(&default_dir) {
+        dirs.push(default_dir);
+    }
+    return dirs;
+}
+
+fn candidates(explicit_env: Option<&HashMap<OsString, OsString>>, cwd: &Path) -> Vec<Candidate> {
     let mut paths = HashSet::new();
     let mut result = Vec::new();
-    for base in bases {
-        let dir = base.join(&dirname);
 
+    for dir in socket_dirs(explicit_env, cwd) {
         if !paths.insert(dir.clone()) {
             continue;
         }
@@ -186,8 +216,7 @@ fn candidates(env_map: &HashMap<OsString, OsString>, cwd: &Path) -> Vec<Candidat
 /// Returns an error when the current directory cannot be resolved.
 pub fn discover_sockets() -> Result<Vec<PathBuf>> {
     let cwd = env::current_dir()?;
-    let env_map = env::vars_os().collect();
-    return Ok(candidates(&env_map, &cwd)
+    return Ok(candidates(None, &cwd)
         .into_iter()
         .map(|candidate| return candidate.path)
         .collect());
@@ -322,19 +351,16 @@ fn inspect(
 /// # Errors
 /// Returns an error if the configuration, executable, or operation budget is invalid.
 pub fn discover_servers(config: Config) -> Result<Vec<Server>> {
+    let explicit_env = config.env.clone();
     let base = Server::new(config)?;
     let config = base.frozen_config().clone();
     let budget = OperationBudget::new(config.limits)?;
     let binary = FileIdentity::of(&fs::metadata(&config.binary)?);
-    let env_map = config
-        .env
-        .as_ref()
-        .ok_or_else(|| return Error::InvalidArgument("missing frozen environment".into()))?;
     let cwd = config
         .dir
         .as_deref()
         .ok_or_else(|| return Error::InvalidArgument("missing frozen working directory".into()))?;
-    let candidates = candidates(env_map, cwd);
+    let candidates = candidates(explicit_env.as_ref(), cwd);
     let present: HashSet<_> = candidates
         .iter()
         .map(|candidate| return &candidate.path)
@@ -376,4 +402,32 @@ pub fn discover_servers(config: Config) -> Result<Vec<Server>> {
         .into_iter()
         .map(|(_, server)| return server)
         .collect());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn socket_dirs_uses_config_env_and_dir_without_fallback() {
+        let uid_dir = format!("tmux-{}", getuid().as_raw());
+        let base = Path::new("/work/base");
+        let env_map = HashMap::from([
+            (OsString::from("TMUX_TMPDIR"), OsString::from("rel-tmp")),
+            (OsString::from("TMPDIR"), OsString::from("/ignored-tmp")),
+        ]);
+
+        let dirs = socket_dirs(Some(&env_map), base);
+        assert_eq!(dirs, vec![base.join("rel-tmp").join(&uid_dir)]);
+
+        let tmp_only = HashMap::from([(OsString::from("TMPDIR"), OsString::from("rel-other"))]);
+        let dirs = socket_dirs(Some(&tmp_only), base);
+        assert_eq!(
+            dirs,
+            vec![
+                base.join("rel-other").join(&uid_dir),
+                PathBuf::from("/tmp").join(&uid_dir),
+            ]
+        );
+    }
 }
