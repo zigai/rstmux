@@ -783,9 +783,9 @@ impl Server {
         let openbsd =
             parsed.major == 0 && parsed.minor == 0 && parsed.suffix.starts_with("openbsd-");
 
-        if !parsed.at_least(3, 6) && !(openbsd && !evidence.is_empty()) {
+        if !parsed.at_least(3, 7) && !(openbsd && !evidence.is_empty()) {
             return Err(Error::Unsupported(
-                "tmux version (requires 3.6+)".to_string(),
+                "tmux version (requires 3.7+)".to_string(),
             ));
         }
         let identity = ServerIdentity {

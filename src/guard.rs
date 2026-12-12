@@ -29,7 +29,7 @@ pub(crate) fn startup_condition() -> String {
 
 fn version_condition(version: &str, evidence: &str) -> String {
     return format!(
-        "#{{?#{{m:openbsd-*,{version}}},#{{?{evidence},1,0}},#{{m/r:^([a-zA-Z_-]+-)?(([4-9]|[1-9][0-9]+)[.][0-9]+|3[.]([6-9]|[1-9][0-9]+))([^0-9].*)?$|^master$|^next$,{version}}}}}"
+        "#{{?#{{m:openbsd-*,{version}}},#{{?{evidence},1,0}},#{{m/r:^([a-zA-Z_-]+-)?(([4-9]|[1-9][0-9]+)[.][0-9]+|3[.]([7-9]|[1-9][0-9]+))([^0-9].*)?$|^master$|^next$,{version}}}}}"
     );
 }
 
@@ -482,7 +482,7 @@ pub(crate) fn unwrap_raw(result: &mut CommandResult) -> Result<()> {
     }
     if result.stdout.starts_with(UNSUPPORTED_MARKER) {
         return Err(Error::Unsupported(
-            "tmux version (requires 3.6+)".to_string(),
+            "tmux version (requires 3.7+)".to_string(),
         ));
     }
     return Ok(());
@@ -524,7 +524,7 @@ pub(crate) fn unwrap(result: &mut CommandResult, scope: GuardScope) -> Result<()
     }
     if result.stdout.starts_with(UNSUPPORTED_MARKER) {
         return Err(Error::Unsupported(
-            "tmux version (requires 3.6+)".to_string(),
+            "tmux version (requires 3.7+)".to_string(),
         ));
     }
     if result.exit_code != Some(0) {
@@ -567,7 +567,7 @@ mod tests {
             pid: 42,
             start_time: 1_700_000_000,
             socket_path: PathBuf::from("/tmp/s"),
-            version: "3.6".to_string(),
+            version: "3.7".to_string(),
         };
     }
 
@@ -575,9 +575,9 @@ mod tests {
     fn daemon_version_condition_checks_openbsd_evidence() {
         let server = TmuxTestServer::new().unwrap();
         for (version, evidence, expected) in [
-            ("3.5", "#{l:}", "0"),
-            ("3.5", "#{l:1}", "0"),
-            ("3.6", "#{l:}", "1"),
+            ("3.6", "#{l:}", "0"),
+            ("3.6", "#{l:1}", "0"),
+            ("3.7", "#{l:}", "1"),
             ("3.8", "#{l:}", "1"),
             ("openbsd-7.8", "#{l:}", "0"),
             ("openbsd-7.8", "#{l:1}", "1"),

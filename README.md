@@ -19,7 +19,7 @@ rstmux is a modern, idiomatic Rust library for controlling, inspecting, and auto
 cargo add rstmux --git https://github.com/zigai/rstmux
 ```
 
-Requires Rust 1.96+ (Edition 2024) and tmux 3.2+.
+Requires Rust 1.96+ (Edition 2024) and tmux 3.7+.
 
 ## Examples
 

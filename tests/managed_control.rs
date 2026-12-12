@@ -307,7 +307,7 @@ completion = sys.stdin.buffer.readline()
 acknowledgment = sys.stdin.buffer.readline()
 startup_bytes = sum(len(os.fsencode(arg)) for arg in sys.argv) + len(bootstrap) + len(completion) + len(acknowledgment)
 marker = re.search(rb"TRST-STARTUP-[0-9a-f]+", completion).group()
-fields = [b"123", b"1", os.fsencode(root / "tmux.sock"), b"3.6", b"4096",
+fields = [b"123", b"1", os.fsencode(root / "tmux.sock"), b"3.7", b"4096",
           b"control-test", b"", str(os.getpid()).encode(), b"1", b"1",
           b"80", b"24", b"$1", b"1", b"0", b"no-output"]
 if mode == "budget":

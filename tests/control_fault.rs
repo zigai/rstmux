@@ -585,7 +585,7 @@ completion = sys.stdin.buffer.readline()
 acknowledgment = sys.stdin.buffer.readline()
 marker = re.search(rb"TRST-STARTUP-[0-9a-f]+", completion).group()
 fields = [
-    b"123", b"1", os.fsencode(directory / "tmux.sock"), b"3.6", b"4096",
+    b"123", b"1", os.fsencode(directory / "tmux.sock"), b"3.7", b"4096",
     b"control-test", b"", str(os.getpid()).encode(), b"1", b"1",
     b"80", b"24", b"$1", b"1", b"0", b"no-output",
 ]

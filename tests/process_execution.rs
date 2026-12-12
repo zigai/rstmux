@@ -126,8 +126,8 @@ fn explicit_environment_controls_binary_resolution() {
 #[test]
 fn daemon_version_requires_numeric_support_or_openbsd_evidence() {
     for (version, evidence, supported) in [
-        ("3.5", "1", false),
-        ("3.6", "", true),
+        ("3.6", "1", false),
+        ("3.7", "", true),
         ("openbsd-7.8", "", false),
         ("openbsd-7.8", "1", true),
     ] {

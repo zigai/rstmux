@@ -356,7 +356,7 @@ mod tests {
                 pid: 123,
                 start_time: 1000,
                 socket_path: PathBuf::from("/socket"),
-                version: "3.6".to_string(),
+                version: "3.7".to_string(),
             },
             endpoint: Endpoint {
                 socket: Some(Socket::Path(PathBuf::from("/socket"))),
