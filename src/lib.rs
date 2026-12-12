@@ -54,8 +54,8 @@ pub use batch::{Batch, SelectPaneOptions, SelectWindowOptions, SwitchOptions};
 pub use buffers::{BufferInfo, BufferRef, PasteOptions, SetBufferOptions};
 pub use capture::PaneCapture;
 pub use clients::{
-    ClientFlag, DisplayPanesOptions, Menu, MenuItem, MenuOptions, PopupOptions, PromptOptions,
-    RefreshOptions,
+    ClientFlag, DisplayPanesOptions, Menu, MenuItem, MenuOptions, MessageOptions, PopupOptions,
+    PromptOptions, RefreshOptions,
 };
 pub use command::{
     Command, CommandArg, CommandResult, CommandSequence, ParsedCommandLine, RootActionKind,

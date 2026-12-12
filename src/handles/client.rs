@@ -1,8 +1,8 @@
 //! Attached client terminal handle and UI presentation operations.
 
 use crate::clients::{
-    DisplayPanesOptions, Menu, MenuOptions, PopupOptions, PromptOptions, RefreshOptions, menu_args,
-    popup_args, prompt_args,
+    DisplayPanesOptions, Menu, MenuOptions, MessageOptions, PopupOptions, PromptOptions,
+    RefreshOptions, menu_args, popup_args, prompt_args,
 };
 use crate::control::PaneOutputAction;
 use crate::error::{Error, ObjectKind, Result};
@@ -12,7 +12,7 @@ use crate::handles::{ClientName, SessionId};
 use crate::query::QueryOptions;
 use crate::records::ClientInfo;
 use crate::server::Server;
-use crate::wire::{literal_format, valid_string};
+use crate::wire::{literal_time_format, valid_string};
 use std::time::Instant;
 
 /// An opaque handle to an attached client terminal.
@@ -316,14 +316,33 @@ impl Client {
     /// Fails if the message contains NUL, the client or daemon changed, or tmux rejects
     /// `display-message`.
     pub fn message(&self, text: &str) -> Result<()> {
+        return self.message_with(text, MessageOptions::default());
+    }
+
+    /// Displays a message on this client's status line with explicit options via `display-message`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the message contains NUL, the client or daemon changed, or tmux rejects
+    /// `display-message`.
+    pub fn message_with(&self, text: &str, opts: MessageOptions) -> Result<()> {
         if !valid_string(text) {
             return Err(Error::InvalidArgument("message contains NUL".to_string()));
         }
 
-        self.handle.act(
-            "display-message",
-            &["-c", self.name.as_str(), "--", &literal_format(text)],
-        )?;
+        let mut args = vec!["-c".to_string(), self.name.as_str().to_string()];
+        if let Some(duration) = opts.duration
+            && !duration.is_zero()
+        {
+            let millis = duration.as_nanos().div_ceil(1_000_000);
+
+            args.push("-d".to_string());
+            args.push(millis.to_string());
+        }
+        args.push("--".to_string());
+        args.push(literal_time_format(text));
+
+        self.handle.act("display-message", &args)?;
         return Ok(());
     }
 }

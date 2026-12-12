@@ -71,6 +71,12 @@ pub(crate) fn literal_format(s: &str) -> String {
     return s.replace('#', "#{a:35}");
 }
 
+/// Escapes `#` and `%` for commands that expand both tmux formats and `strftime`.
+#[must_use]
+pub(crate) fn literal_time_format(s: &str) -> String {
+    return literal_format(s).replace('%', "%%");
+}
+
 /// Protects literal path bytes from tmux format expansion.
 pub(crate) fn literal_format_path(path: &Path) -> Result<PathBuf> {
     if path_contains_nul(path) {
@@ -237,6 +243,10 @@ mod tests {
     #[test]
     fn test_literal_format() {
         assert_eq!(literal_format("pane #1"), "pane #{a:35}1");
+        assert_eq!(
+            literal_time_format("Progress: %d%% #{session_name}"),
+            "Progress: %%d%%%% #{a:35}{session_name}"
+        );
     }
 
     #[test]

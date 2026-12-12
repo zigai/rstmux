@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rstmux::clients::{
-    DisplayPanesOptions, Menu, MenuItem, MenuOptions, PopupOptions, PromptOptions, RefreshOptions,
+    DisplayPanesOptions, Menu, MenuItem, MenuOptions, MessageOptions, PopupOptions, PromptOptions,
+    RefreshOptions,
 };
 use rstmux::config::StartPolicy;
 use rstmux::control::ControlOptions;
@@ -365,4 +366,42 @@ fn test_pane_message() {
     let pane = win.active_pane().unwrap();
 
     pane.message("test status message").unwrap();
+}
+
+#[test]
+fn message_and_prompt_render_strftime_literally() {
+    let server = TmuxTestServer::new().unwrap();
+    let session = server.require_session("fixture").unwrap();
+    let pty = PtyClient::attach(&server, session.id().as_str());
+
+    pty.client
+        .message_with(
+            "TGO %s MSG",
+            MessageOptions {
+                duration: Some(Duration::from_millis(500)),
+            },
+        )
+        .unwrap();
+    pty.wait_for_output("TGO %s MSG").unwrap();
+
+    server.message("TGO %s SRV").unwrap();
+
+    pty.wait_for_output("TGO %s SRV").unwrap();
+
+    pty.client
+        .prompt(
+            "TGO %s PROMPT",
+            PromptOptions {
+                template: Some(format!("set-option -t {} @p ok", session.id())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    pty.wait_for_output("TGO %s PROMPT").unwrap();
+
+    let mut writer = pty.master.take_writer().unwrap();
+    writer.write_all(b"\x1b").unwrap();
+    writer.flush().unwrap();
+
+    pty.close();
 }

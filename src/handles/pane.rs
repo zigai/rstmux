@@ -24,7 +24,9 @@ use crate::query::QueryOptions;
 use crate::records::PaneInfo;
 use crate::server::{Server, ServerIdentity, Transport};
 use crate::wire::records::read_record_bytes_fields;
-use crate::wire::{literal_format, record_format, valid_string, valid_window_name};
+use crate::wire::{
+    literal_format, literal_time_format, record_format, valid_string, valid_window_name,
+};
 use std::str;
 use std::time::Instant;
 
@@ -33,11 +35,6 @@ use std::time::Instant;
 pub struct Pane {
     handle: Handle,
     id: PaneId,
-}
-
-// pipe-pane expands time directives after tmux formats, unlike program launchers.
-fn literal_time_format(value: &str) -> String {
-    return literal_format(value).replace('%', "%%");
 }
 
 impl Pane {
@@ -959,7 +956,7 @@ impl Pane {
         }
         self.handle.act(
             "display-message",
-            &["-t", self.id.as_str(), "--", &literal_format(text)],
+            &["-t", self.id.as_str(), "--", &literal_time_format(text)],
         )?;
         return Ok(());
     }

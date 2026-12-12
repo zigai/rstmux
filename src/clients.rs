@@ -2,13 +2,16 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
-use crate::command::CommandArg;
+use crate::command::{Command, CommandArg, RunOptions};
+use crate::config::StartPolicy;
 use crate::control::PaneOutputSetting;
 use crate::create::{Program, Size, build_program_args};
 use crate::error::{Error, Result};
 use crate::input::Key;
-use crate::wire::{literal_format, literal_format_path, valid_string};
+use crate::server::Server;
+use crate::wire::{literal_format, literal_format_path, literal_time_format, valid_string};
 
 /// Status flag assigned to an attached client terminal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -207,6 +210,13 @@ pub struct RefreshOptions {
     pub pane_actions: Vec<PaneOutputSetting>,
 }
 
+/// Options for displaying a status message on a client via `display-message`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MessageOptions {
+    /// Display duration (`-d` flag), rounded up to whole milliseconds when non-zero.
+    pub duration: Option<Duration>,
+}
+
 /// Options for displaying pane numbers via `display-panes`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DisplayPanesOptions {
@@ -326,7 +336,7 @@ pub(crate) fn prompt_args(prompt_text: &str, opts: &PromptOptions) -> Result<Vec
         "-b".to_string(),
         "-l".to_string(),
         "-p".to_string(),
-        literal_format(prompt_text),
+        literal_time_format(prompt_text),
     ];
     if opts.single_char {
         args.push("-1".to_string());
@@ -353,4 +363,42 @@ pub(crate) fn prompt_args(prompt_text: &str, opts: &PromptOptions) -> Result<Vec
         args.push(template.clone());
     }
     return Ok(args);
+}
+
+impl Server {
+    /// Displays a status message on the active client attached to this server via `display-message`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the message contains NUL or tmux rejects `display-message`.
+    pub fn message(&self, text: &str) -> Result<()> {
+        if !valid_string(text) {
+            return Err(Error::InvalidArgument("message contains NUL".to_string()));
+        }
+        let cmd = Command::with_args("display-message", &["--", &literal_time_format(text)])?;
+        self.run_checked(
+            &cmd,
+            RunOptions {
+                start: StartPolicy::ExistingOnly,
+                input: None,
+            },
+        )?;
+        return Ok(());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_label_escapes_strftime_and_format_syntax() {
+        let args =
+            prompt_args("Progress: %d%% #{session_name}", &PromptOptions::default()).unwrap();
+        let index = args.iter().position(|arg| return arg == "-p").unwrap();
+        assert_eq!(
+            args.get(index + 1).map(String::as_str),
+            Some("Progress: %%d%%%% #{a:35}{session_name}")
+        );
+    }
 }
