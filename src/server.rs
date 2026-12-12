@@ -417,6 +417,22 @@ impl Server {
         return &self.inner.config;
     }
 
+    pub(crate) fn resolve_path(&self, path: &Path) -> PathBuf {
+        if path.as_os_str().is_empty() || path.is_absolute() {
+            return path.to_path_buf();
+        }
+        return self
+            .inner
+            .config
+            .dir
+            .as_deref()
+            .map_or_else(|| return path.to_path_buf(), |dir| return dir.join(path));
+    }
+
+    pub(crate) fn resolve_optional_path(&self, path: Option<&Path>) -> Option<PathBuf> {
+        return path.map(|path| return self.resolve_path(path));
+    }
+
     /// Reports the active execution transport.
     #[must_use]
     pub fn transport(&self) -> Transport {

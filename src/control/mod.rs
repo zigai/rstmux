@@ -695,8 +695,9 @@ impl Server {
             args.push("-A".into());
         }
 
+        let dir = self.resolve_optional_path(opts.dir.as_deref());
         let prog_args = build_program_args(
-            opts.dir.as_deref(),
+            dir.as_deref(),
             opts.env.as_ref(),
             opts.tmux_env.as_ref(),
             opts.program.as_ref(),

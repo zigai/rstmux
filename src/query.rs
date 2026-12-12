@@ -174,8 +174,9 @@ impl Server {
             args.push(target);
         }
 
+        let dir = self.resolve_optional_path(opts.dir.as_deref());
         let prog_args = match build_program_args(
-            opts.dir.as_deref(),
+            dir.as_deref(),
             opts.env.as_ref(),
             opts.session_env.as_ref(),
             opts.program.as_ref(),

@@ -198,8 +198,9 @@ impl Pane {
             }
         }
 
+        let dir = self.server().resolve_optional_path(opts.dir.as_deref());
         let prog_args = build_program_args(
-            opts.dir.as_deref(),
+            dir.as_deref(),
             opts.env.as_ref(),
             opts.tmux_env.as_ref(),
             opts.program.as_ref(),
@@ -554,7 +555,8 @@ impl Pane {
     /// # Errors
     ///
     /// Returns an error for invalid program settings, a stale pane, or a failed tmux respawn.
-    pub fn respawn(&self, opts: RespawnOptions) -> Result<()> {
+    pub fn respawn(&self, mut opts: RespawnOptions) -> Result<()> {
+        opts.dir = self.server().resolve_optional_path(opts.dir.as_deref());
         let command = respawn_command(self.id.as_str(), &opts)?;
         self.handle
             .act_sequence(&CommandSequence::new(vec![command]))?;
@@ -919,7 +921,8 @@ impl Pane {
     ///
     /// Returns an error if the options are invalid, the daemon or pane changed,
     /// tmux rejects the popup, or the caller's deadline expires. An early dismissal succeeds.
-    pub fn popup(&self, opts: PopupOptions, deadline: Instant) -> Result<()> {
+    pub fn popup(&self, mut opts: PopupOptions, deadline: Instant) -> Result<()> {
+        opts.dir = self.server().resolve_optional_path(opts.dir.as_deref());
         let args = vec!["-t".to_string(), self.id.as_str().to_string()];
         self.handle.act_values(
             "display-popup",

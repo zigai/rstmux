@@ -354,8 +354,9 @@ impl Batch {
     /// # Errors
     ///
     /// Returns an error for invalid respawn options or a foreign or conflicting pane.
-    pub fn respawn_pane(mut self, p: &Pane, opts: RespawnOptions) -> Result<Self> {
+    pub fn respawn_pane(mut self, p: &Pane, mut opts: RespawnOptions) -> Result<Self> {
         self.pane(p)?;
+        opts.dir = self.server.resolve_optional_path(opts.dir.as_deref());
         return Ok(self.add(respawn_command(p.id().as_str(), &opts)?));
     }
 

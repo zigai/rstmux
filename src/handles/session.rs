@@ -245,8 +245,9 @@ impl Session {
             args.push("-d".to_string());
         }
 
+        let dir = self.server().resolve_optional_path(opts.dir.as_deref());
         let prog_args = build_program_args(
-            opts.dir.as_deref(),
+            dir.as_deref(),
             opts.env.as_ref(),
             opts.tmux_env.as_ref(),
             opts.program.as_ref(),

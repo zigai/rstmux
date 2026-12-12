@@ -265,7 +265,8 @@ impl Server {
         }
 
         // tmux expands formats in buffer file paths; `--` keeps a leading dash literal.
-        let literal_path = literal_format_path(path)?;
+        let resolved = self.resolve_path(path);
+        let literal_path = literal_format_path(&resolved)?;
 
         args.push("--");
         let mut cmd = Command::with_args("load-buffer", &args)?;
@@ -307,7 +308,8 @@ impl Server {
         }
 
         // tmux expands formats in buffer file paths; `--` keeps a leading dash literal.
-        let literal_path = literal_format_path(path)?;
+        let resolved = self.resolve_path(path);
+        let literal_path = literal_format_path(&resolved)?;
 
         args.push("--");
         let mut cmd = Command::with_args("save-buffer", &args)?;

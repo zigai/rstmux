@@ -114,8 +114,10 @@ impl Server {
             full_args.push("-x".into());
         }
         if let Some(d) = &opts.dir {
+            let resolved = self.resolve_path(d);
+
             full_args.push("-c".into());
-            full_args.push(literal_format_path(d)?.into_os_string());
+            full_args.push(literal_format_path(&resolved)?.into_os_string());
         }
         if !opts.flags.is_empty() {
             full_args.push("-f".into());

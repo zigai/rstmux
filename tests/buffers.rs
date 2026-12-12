@@ -266,3 +266,97 @@ fn invalid_paste_options_leave_buffer_intact() {
         assert_eq!(server.read_buffer(Some(&buffer)).unwrap(), b"original");
     }
 }
+
+#[test]
+fn control_buffer_files_resolve_relative_to_config_dir() {
+    use std::collections::HashMap;
+    use std::env;
+    use std::path::{Path, PathBuf};
+
+    use rstmux::{Command, Config, ControlOptions, NewSessionOptions, Program, Server};
+
+    let cache = PathBuf::from(env::var_os("HOME").unwrap()).join(".cache/rstmux-tests");
+    fs::create_dir_all(&cache).unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("buf-rel-")
+        .tempdir_in(cache)
+        .unwrap();
+    let daemon_dir = root.path().join("daemon");
+    let client_dir = root.path().join("client");
+
+    fs::create_dir_all(&daemon_dir).unwrap();
+
+    fs::create_dir_all(&client_dir).unwrap();
+
+    fs::write(daemon_dir.join("rel.txt"), b"FROM-DAEMON\n").unwrap();
+
+    fs::write(client_dir.join("rel.txt"), b"FROM-CLIENT\n").unwrap();
+
+    let config_file = root.path().join("tmux.conf");
+    fs::write(&config_file, b"").unwrap();
+
+    let sock = root.path().join("s");
+    let binary = env::var_os("TMUX_TEST_BINARY").unwrap_or_else(|| return "tmux".into());
+
+    let mut env_map = HashMap::new();
+    for key in ["PATH", "SHELL", "TERM", "LC_ALL"] {
+        if let Some(val) = env::var_os(key) {
+            env_map.insert(key.into(), val);
+        }
+    }
+    env_map.insert("HOME".into(), root.path().as_os_str().to_owned());
+
+    let daemon_srv = Server::new(
+        Config::new()
+            .binary(&binary)
+            .socket_path(&sock)
+            .config_file(&config_file)
+            .env(env_map.clone())
+            .dir(&daemon_dir),
+    )
+    .unwrap();
+    let sess = daemon_srv
+        .new_session(
+            NewSessionOptions::default()
+                .name("bufs")
+                .program(Program::exec("/bin/sh")),
+        )
+        .unwrap();
+
+    let client_srv = Server::new(
+        Config::new()
+            .binary(&binary)
+            .socket_path(&sock)
+            .config_file(&config_file)
+            .env(env_map)
+            .dir(&client_dir),
+    )
+    .unwrap();
+
+    let conn = client_srv
+        .open_control(sess.id(), ControlOptions::default())
+        .unwrap();
+    let buf = BufferRef::name("rel-buf").unwrap();
+
+    conn.server()
+        .load_buffer_file(Path::new("rel.txt"), Some("rel-buf"))
+        .unwrap();
+
+    let got = client_srv.read_buffer(Some(&buf)).unwrap();
+    assert_eq!(got, b"FROM-CLIENT\n");
+
+    conn.server()
+        .save_buffer_file(Path::new("saved-rel.txt"), Some("rel-buf"), false)
+        .unwrap();
+    assert_eq!(
+        fs::read(client_dir.join("saved-rel.txt")).unwrap(),
+        b"FROM-CLIENT\n"
+    );
+    assert!(!daemon_dir.join("saved-rel.txt").exists());
+
+    conn.close().unwrap();
+
+    daemon_srv
+        .run(&Command::new("kill-server").unwrap())
+        .unwrap();
+}

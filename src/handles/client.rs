@@ -243,12 +243,13 @@ impl Client {
     ///
     /// Returns an error if the client is in control mode, the options are invalid, the bound
     /// client changed, tmux rejects it, or the caller's deadline expires. An early dismissal succeeds.
-    pub fn popup(&self, opts: PopupOptions, deadline: Instant) -> Result<()> {
+    pub fn popup(&self, mut opts: PopupOptions, deadline: Instant) -> Result<()> {
         if self.info()?.control {
             return Err(Error::TransportUnsupported(
                 "popups require an interactive client".to_string(),
             ));
         }
+        opts.dir = self.server().resolve_optional_path(opts.dir.as_deref());
         let args = vec!["-c".to_string(), self.name.as_str().to_string()];
         self.handle.act_values(
             "display-popup",
