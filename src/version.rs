@@ -16,7 +16,7 @@ pub struct Version {
     pub major: u32,
     /// Numeric tmux minor version, or zero when unavailable.
     pub minor: u32,
-    /// Single lowercase release letter, such as `a` in `3.6a`.
+    /// Single lowercase release letter, such as `c` in `3.7c`.
     pub patch: String,
     /// Remaining vendor/development suffix, or the whole OpenBSD release string.
     pub suffix: String,
@@ -41,9 +41,9 @@ impl fmt::Display for Version {
     }
 }
 
-/// Parses reported text such as `tmux 3.6a`, `3.7c-vendor`, or `next-3.8`.
+/// Parses reported text such as `tmux 3.7c`, `3.7c-vendor`, or `next-3.8`.
 ///
-/// A leading `tmux ` is removed before trimming surrounding whitespace, while
+/// Surrounding whitespace and a leading `tmux ` prefix are stripped, while
 /// [`Version::raw`] always preserves the input. Unrecognized or overflowing
 /// numeric components do not panic and leave [`Version::recognized`] false.
 /// OpenBSD base builds retain their release string as the suffix, with no
@@ -58,7 +58,8 @@ pub fn parse_version(raw: &str) -> Version {
         suffix: String::new(),
         recognized: false,
     };
-    let text = raw.strip_prefix("tmux ").unwrap_or(raw).trim();
+    let trimmed = raw.trim();
+    let text = trimmed.strip_prefix("tmux ").unwrap_or(trimmed).trim();
 
     if text.eq_ignore_ascii_case("master") || text.eq_ignore_ascii_case("next") {
         version.major = 3;
@@ -146,7 +147,9 @@ mod tests {
             ("3.7c", 3, 7, "c", "", true),
             ("4.0", 4, 0, "", "", true),
             ("\u{2003}3.8\u{a0}", 3, 8, "", "", true),
-            ("tmux \t3.6a\n", 3, 6, "a", "", true),
+            ("tmux \t3.7c\n", 3, 7, "c", "", true),
+            ("  tmux 3.7  ", 3, 7, "", "", true),
+            (" tmux 3.6", 3, 6, "", "", true),
             ("03.006a", 3, 6, "a", "", true),
             ("3.6-rc1", 3, 6, "", "-rc1", false),
             ("tmux 3.7c-vendor", 3, 7, "c", "-vendor", false),
@@ -218,7 +221,6 @@ mod tests {
             "vendor3.6",
             "vendor.3.6",
             "vendor1-3.6",
-            " tmux 3.6",
             "TMUX 3.6",
         ] {
             assert_eq!(

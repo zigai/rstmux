@@ -391,3 +391,44 @@ fn test_config_validation_error_type() {
         other => panic!("expected Error::InvalidArgument, got {other:?}"),
     }
 }
+
+#[test]
+fn nul_binary_dir_and_nonsensical_limits_are_rejected() {
+    for bad in [
+        Config::new().binary("tm\0ux"),
+        Config::new().dir("/tmp/\0x"),
+        Config::new().limits(Limits {
+            concurrent: (1 << 20) + 1,
+            ..Limits::default()
+        }),
+    ] {
+        assert!(
+            matches!(Server::new(bad), Err(Error::InvalidArgument(_))),
+            "expected InvalidArgument"
+        );
+    }
+
+    if let Ok(too_big) = usize::try_from((1_u64 << 40) + 1) {
+        for bad in [
+            Config::new().limits(Limits {
+                output_bytes: too_big,
+                ..Limits::default()
+            }),
+            Config::new().limits(Limits {
+                input_bytes: too_big,
+                ..Limits::default()
+            }),
+        ] {
+            assert!(matches!(Server::new(bad), Err(Error::InvalidArgument(_))));
+        }
+    }
+
+    let endpoint_bad = Config::new()
+        .socket_name("s")
+        .dir("/tmp/\0x")
+        .env(HashMap::from([("TMUX_TMPDIR".into(), "rel".into())]));
+    assert!(matches!(
+        rstmux::resolve_endpoint(&endpoint_bad),
+        Err(Error::InvalidArgument(_))
+    ));
+}

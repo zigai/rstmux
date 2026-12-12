@@ -361,7 +361,7 @@ impl Server {
                 if mode != ReplyMode::Mutation {
                     return dispatcher.execute(seq, budget);
                 }
-                // tmux 3.6 permits commands nested in if-shell even for a
+                // tmux permits commands nested in if-shell even for a
                 // read-only client. Check its current flag in the same tmux
                 // command queue as the mutation, rather than relying on the
                 // startup observation, which can subsequently change.

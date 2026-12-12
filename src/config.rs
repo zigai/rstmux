@@ -383,6 +383,15 @@ impl Config {
             }
         }
 
+        if (self.limits.output_bytes as u128) > (1_u128 << 40)
+            || (self.limits.input_bytes as u128) > (1_u128 << 40)
+            || self.limits.concurrent > (1 << 20)
+        {
+            return Err(Error::InvalidArgument(
+                "nonsensical resource limit".to_string(),
+            ));
+        }
+
         return Ok(());
     }
 }
