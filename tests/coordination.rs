@@ -1,12 +1,17 @@
 //! Integration tests for coordination, synchronization channels, sourcing, and shell execution.
 
+use std::collections::HashMap;
+use std::env;
 use std::fs;
+use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rstmux::command::Command;
+use rstmux::command::{Command, CommandSequence};
 use rstmux::config::{Config, Limits};
-use rstmux::coordination::{ShellMode, SourceOptions};
+use rstmux::control::ControlOptions;
+use rstmux::coordination::{RunShellOptions, SourceOptions};
+use rstmux::create::{NewSessionOptions, Program};
 use rstmux::testing::TmuxTestServer;
 use rstmux::{Error, Server};
 use tempfile::NamedTempFile;
@@ -133,7 +138,7 @@ fn test_run_shell() {
     let server = TmuxTestServer::new().unwrap();
 
     let res = server
-        .run_shell("echo 'shell execution test'", ShellMode::Foreground)
+        .run_shell("echo 'shell execution test'", RunShellOptions::default())
         .unwrap();
     assert_eq!(res.exit_code, Some(0));
     assert!(
@@ -149,8 +154,171 @@ fn run_shell_preserves_shell_and_tmux_format_syntax() {
     let result = server
         .run_shell(
             "x=/a/b; printf '%s' \"${x##*/} #{session_name}\"",
-            ShellMode::Foreground,
+            RunShellOptions::default(),
         )
         .unwrap();
     assert_eq!(result.stdout, b"b #{session_name}\n");
+}
+
+#[test]
+fn if_shell_runs_literal_shell_command_and_branches() {
+    let server = TmuxTestServer::new().unwrap();
+    let yes = CommandSequence::new(vec![
+        Command::with_args("set-option", &["-g", "@if_shell_opt", "yes"]).unwrap(),
+    ]);
+    let no = CommandSequence::new(vec![
+        Command::with_args("set-option", &["-g", "@if_shell_opt", "no"]).unwrap(),
+    ]);
+
+    server
+        .if_shell(
+            "x=/a/b; [ \"${x##*/}\" = b ] && [ '#{session_name}' = '#{session_name}' ]",
+            &yes,
+            Some(&no),
+        )
+        .unwrap();
+    assert_eq!(
+        server
+            .global_session_options()
+            .user("@if_shell_opt")
+            .unwrap()
+            .effective
+            .as_deref(),
+        Some("yes")
+    );
+
+    server.if_shell("false", &yes, Some(&no)).unwrap();
+    assert_eq!(
+        server
+            .global_session_options()
+            .user("@if_shell_opt")
+            .unwrap()
+            .effective
+            .as_deref(),
+        Some("no")
+    );
+}
+
+#[test]
+fn relative_dir_resolves_to_config_dir() {
+    let cache = PathBuf::from(env::var_os("HOME").unwrap()).join(".cache/rstmux-tests");
+    fs::create_dir_all(&cache).unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("rel-")
+        .tempdir_in(cache)
+        .unwrap();
+    let daemon_dir = root.path().join("daemon");
+    let client_dir = root.path().join("client");
+    let hash_sub = client_dir.join("sub#dir");
+
+    for dir in [
+        daemon_dir.join("sub"),
+        client_dir.join("sub"),
+        hash_sub.clone(),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+    }
+
+    let config_file = root.path().join("tmux.conf");
+    fs::write(&config_file, b"").unwrap();
+
+    let sock = root.path().join("s");
+    let binary = env::var_os("TMUX_TEST_BINARY").unwrap_or_else(|| return "tmux".into());
+
+    let mut env_map = HashMap::new();
+    for key in ["PATH", "SHELL", "TERM", "LC_ALL"] {
+        if let Some(val) = env::var_os(key) {
+            env_map.insert(key.into(), val);
+        }
+    }
+    env_map.insert("HOME".into(), root.path().as_os_str().to_owned());
+
+    let daemon_srv = Server::new(
+        Config::new()
+            .binary(&binary)
+            .socket_path(&sock)
+            .config_file(&config_file)
+            .env(env_map.clone())
+            .dir(&daemon_dir),
+    )
+    .unwrap();
+    let sess = daemon_srv
+        .new_session(
+            NewSessionOptions::default()
+                .name("dirs")
+                .program(Program::exec("/bin/sh")),
+        )
+        .unwrap();
+
+    let client_srv = Server::new(
+        Config::new()
+            .binary(&binary)
+            .socket_path(&sock)
+            .config_file(&config_file)
+            .env(env_map)
+            .dir(&client_dir),
+    )
+    .unwrap();
+
+    let want_sub = fs::canonicalize(client_dir.join("sub")).unwrap();
+    let want_hash = fs::canonicalize(&hash_sub).unwrap();
+
+    let res = client_srv
+        .run_shell(
+            "pwd -P",
+            RunShellOptions {
+                dir: Some(PathBuf::from("sub")),
+                include_stderr: true,
+                ..RunShellOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        PathBuf::from(res.stdout_string().unwrap().trim()),
+        want_sub,
+        "RunShell(dir=sub) did not resolve against Config.dir"
+    );
+
+    let res_hash = client_srv
+        .run_shell(
+            "pwd -P",
+            RunShellOptions {
+                dir: Some(PathBuf::from("sub#dir")),
+                include_stderr: true,
+                ..RunShellOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        PathBuf::from(res_hash.stdout_string().unwrap().trim()),
+        want_hash,
+        "RunShell(dir=sub#dir) did not resolve against Config.dir"
+    );
+
+    let conn = client_srv
+        .open_control(sess.id(), ControlOptions::default())
+        .unwrap();
+    let created = conn
+        .server()
+        .new_session(
+            NewSessionOptions::default()
+                .name("control-rel")
+                .dir("sub")
+                .program(Program::exec("/bin/sh")),
+        )
+        .unwrap();
+    let panes = created.panes().unwrap();
+    assert_eq!(panes.len(), 1);
+    let got_pane_path = fs::canonicalize(&panes[0].current_path)
+        .unwrap_or_else(|_| return panes[0].current_path.clone());
+    assert_eq!(
+        got_pane_path, want_sub,
+        "control new_session(dir=sub) did not resolve against Config.dir"
+    );
+
+    conn.close().unwrap();
+
+    daemon_srv
+        .run(&Command::new("kill-server").unwrap())
+        .unwrap();
 }

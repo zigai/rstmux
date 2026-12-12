@@ -1,13 +1,14 @@
 //! Synchronization channels (`wait-for`), source files, format conditions, and shell scripts.
 
-use std::path::Path;
-use std::time::Instant;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use crate::command::{Command, CommandResult, RunOptions};
+use crate::command::{Command, CommandResult, CommandSequence, RunOptions};
 use crate::config::StartPolicy;
 use crate::error::{Error, Result};
 use crate::server::Server;
-use crate::wire::literal_format;
+use crate::wire::{literal_format, literal_format_path, path_contains_nul, valid_string};
 
 /// Options for sourcing a configuration file or text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -20,14 +21,21 @@ pub struct SourceOptions {
     pub verbose: bool,
 }
 
-/// Execution mode for [`Server::run_shell`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum ShellMode {
-    /// Executes synchronously in the foreground and waits for output (default).
-    #[default]
-    Foreground,
-    /// Executes asynchronously in the background (`-b` flag).
-    Background,
+/// Options for executing a shell script or tmux commands via [`Server::run_shell`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RunShellOptions {
+    /// Executes asynchronously in the background without blocking (`-b` flag).
+    pub background: bool,
+    /// Optional execution delay (`-d` flag), sent to tmux in fractional seconds.
+    pub delay: Option<Duration>,
+    /// Parses and executes the script as tmux commands rather than a shell command (`-C` flag).
+    pub tmux_commands: bool,
+    /// Includes standard error output in the captured result (`-E` flag).
+    pub include_stderr: bool,
+    /// Working directory for the command (`-c` flag).
+    pub dir: Option<PathBuf>,
+    /// Target pane for the command (`-t` flag).
+    pub target: Option<String>,
 }
 
 fn valid_channel_name(s: &str) -> bool {
@@ -148,6 +156,11 @@ impl Server {
     /// Returns an error for a path with NUL, a missing file unless
     /// `opts.quiet` is set, or a tmux parse or execution failure.
     pub fn source_file(&self, path: &Path, opts: SourceOptions) -> Result<()> {
+        if path.as_os_str().is_empty() || path == Path::new("-") {
+            return Err(Error::InvalidArgument("invalid config path".to_string()));
+        }
+
+        let resolved = self.resolve_path(path);
         let mut args = Vec::new();
 
         if opts.parse_only {
@@ -161,7 +174,7 @@ impl Server {
         }
         args.push("--");
         let mut cmd = Command::with_args("source-file", &args)?;
-        cmd.arg_path(path)?;
+        cmd.arg_path(resolved)?;
         self.run_checked(
             &cmd,
             RunOptions {
@@ -240,22 +253,89 @@ impl Server {
         return Ok(());
     }
 
-    /// Executes a shell script via `run-shell`.
+    /// Executes a shell command and runs `then_seq` on exit status zero or `else_seq` otherwise (`if-shell`).
     ///
     /// # Errors
     ///
-    /// Returns an error if the script contains NUL or tmux cannot execute the request.
-    pub fn run_shell(&self, script: &str, mode: ShellMode) -> Result<CommandResult> {
-        let mut args = Vec::new();
-
-        if mode == ShellMode::Background {
-            args.push("-b");
+    /// Returns an error if the shell command is empty or contains NUL, `then_seq` is empty,
+    /// command serialization fails, or tmux rejects the invocation.
+    pub fn if_shell(
+        &self,
+        shell_command: &str,
+        then_seq: &CommandSequence,
+        else_seq: Option<&CommandSequence>,
+    ) -> Result<()> {
+        if shell_command.is_empty() || !valid_string(shell_command) {
+            return Err(Error::InvalidArgument("invalid shell command".to_string()));
+        }
+        if then_seq.commands().is_empty() {
+            return Err(Error::InvalidArgument(
+                "then command sequence must not be empty".to_string(),
+            ));
         }
 
-        let script = literal_format(script);
-        args.extend(["--", script.as_str()]);
+        let literal_cmd = literal_format(shell_command);
+        let then_str = then_seq.to_command_text()?;
+        let mut args = vec!["--", literal_cmd.as_str(), then_str.as_str()];
+        let else_str;
 
-        let cmd = Command::with_args("run-shell", &args)?;
+        if let Some(seq) = else_seq
+            && !seq.commands().is_empty()
+        {
+            else_str = seq.to_command_text()?;
+            args.push(else_str.as_str());
+        }
+
+        let cmd = Command::with_args("if-shell", &args)?;
+        self.run_checked(
+            &cmd,
+            RunOptions {
+                start: StartPolicy::ExistingOnly,
+                input: None,
+            },
+        )?;
+
+        return Ok(());
+    }
+
+    /// Locks all clients attached to the server via `lock-server`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if tmux rejects `lock-server`.
+    pub fn lock_screen(&self) -> Result<()> {
+        let cmd = Command::new("lock-server")?;
+        self.run_checked(
+            &cmd,
+            RunOptions {
+                start: StartPolicy::ExistingOnly,
+                input: None,
+            },
+        )?;
+        return Ok(());
+    }
+
+    /// Executes a shell script or tmux commands via `run-shell`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the script or options contain NUL or tmux cannot execute the request.
+    pub fn run_shell(&self, script: &str, mut opts: RunShellOptions) -> Result<CommandResult> {
+        opts.dir = self.resolve_optional_path(opts.dir.as_deref());
+        validate_run_shell(script, &opts)?;
+
+        let escape_dir = if opts
+            .dir
+            .as_deref()
+            .is_some_and(|dir| return dir.as_os_str().as_bytes().contains(&b'#'))
+        {
+            // tmux 3.8+ expands formats in run-shell -c; 3.7 passes -c literally.
+            self.probe()?.version.at_least(3, 8)
+        } else {
+            false
+        };
+
+        let cmd = run_shell_command(script, &opts, escape_dir)?;
         return self.run_checked(
             &cmd,
             RunOptions {
@@ -263,5 +343,127 @@ impl Server {
                 input: None,
             },
         );
+    }
+}
+
+fn validate_run_shell(script: &str, opts: &RunShellOptions) -> Result<()> {
+    if !valid_string(script) {
+        return Err(Error::InvalidArgument(
+            "run-shell script contains NUL".to_string(),
+        ));
+    }
+    if let Some(dir) = &opts.dir
+        && path_contains_nul(dir)
+    {
+        return Err(Error::InvalidArgument(
+            "run-shell dir contains NUL".to_string(),
+        ));
+    }
+    if let Some(target) = &opts.target
+        && !valid_string(target)
+    {
+        return Err(Error::InvalidArgument(
+            "run-shell target contains NUL".to_string(),
+        ));
+    }
+    return Ok(());
+}
+
+fn format_delay_seconds(delay: Duration) -> String {
+    let secs = delay.as_secs();
+    let nanos = delay.subsec_nanos();
+    if nanos == 0 {
+        return secs.to_string();
+    }
+    let frac = format!("{nanos:09}");
+    let trimmed = frac.trim_end_matches('0');
+
+    return format!("{secs}.{trimmed}");
+}
+
+fn run_shell_command(script: &str, opts: &RunShellOptions, escape_dir: bool) -> Result<Command> {
+    validate_run_shell(script, opts)?;
+
+    let mut cmd = Command::new("run-shell")?;
+
+    if opts.background {
+        cmd.arg("-b")?;
+    }
+    if opts.tmux_commands {
+        cmd.arg("-C")?;
+    }
+    if opts.include_stderr {
+        cmd.arg("-E")?;
+    }
+    if let Some(delay) = opts.delay
+        && !delay.is_zero()
+    {
+        cmd.arg("-d")?;
+        cmd.arg(format_delay_seconds(delay))?;
+    }
+    if let Some(dir) = &opts.dir
+        && !dir.as_os_str().is_empty()
+    {
+        cmd.arg("-c")?;
+        if escape_dir {
+            cmd.arg_path(literal_format_path(dir)?)?;
+        } else {
+            cmd.arg_path(dir)?;
+        }
+    }
+    if let Some(target) = &opts.target
+        && !target.is_empty()
+    {
+        cmd.arg("-t")?;
+        cmd.arg(target)?;
+    }
+    cmd.arg("--")?;
+    cmd.arg(literal_format(script))?;
+    return Ok(cmd);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_shell_delay_formats_fractional_seconds() {
+        for (delay, expected) in [
+            (Duration::from_secs(2), "2"),
+            (Duration::from_millis(250), "0.25"),
+            (Duration::from_millis(1500), "1.5"),
+            (Duration::from_nanos(1), "0.000000001"),
+        ] {
+            assert_eq!(format_delay_seconds(delay), expected);
+        }
+    }
+
+    #[test]
+    fn run_shell_dir_escaping_follows_version_flag() {
+        let opts = RunShellOptions {
+            dir: Some(PathBuf::from("/tmp/dir#{session_name}")),
+            ..RunShellOptions::default()
+        };
+
+        let unescaped = run_shell_command("pwd", &opts, false).unwrap();
+        let unescaped_args: Vec<_> = unescaped
+            .args()
+            .iter()
+            .map(|arg| return arg.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let idx = unescaped_args
+            .iter()
+            .position(|a| return a == "-c")
+            .unwrap();
+        assert_eq!(unescaped_args[idx + 1], "/tmp/dir#{session_name}");
+
+        let escaped = run_shell_command("pwd", &opts, true).unwrap();
+        let escaped_args: Vec<_> = escaped
+            .args()
+            .iter()
+            .map(|arg| return arg.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let idx = escaped_args.iter().position(|a| return a == "-c").unwrap();
+        assert_eq!(escaped_args[idx + 1], "/tmp/dir#{a:35}{session_name}");
     }
 }
