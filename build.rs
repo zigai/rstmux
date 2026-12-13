@@ -10,6 +10,14 @@ fn git(args: &[&str]) -> Result<String, Box<dyn Error>> {
     return Ok(String::from_utf8(output.stdout)?.trim().to_owned());
 }
 
+fn env_var_optional(name: &str) -> Result<Option<String>, Box<dyn Error>> {
+    match env::var(name) {
+        Ok(value) => return Ok(Some(value)),
+        Err(env::VarError::NotPresent) => return Ok(None),
+        Err(err) => return Err(err.into()),
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     for name in [
         "RSTMUX_BUILD_VERSION",
@@ -19,29 +27,39 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("cargo:rerun-if-env-changed={name}");
     }
 
-    let version = match env::var("RSTMUX_BUILD_VERSION") {
-        Ok(value) => value,
-        Err(_) => git(&["describe", "--tags", "--dirty", "--always"])?,
-    };
-    let commit = match env::var("RSTMUX_BUILD_COMMIT") {
-        Ok(value) => value,
-        Err(_) => git(&["rev-parse", "--short", "HEAD"])?,
-    };
-    let dirty = match env::var("RSTMUX_BUILD_DIRTY") {
-        Ok(value) => value.parse::<bool>()?,
-        Err(_) => !git(&["diff", "--name-only", "HEAD"])?.is_empty(),
-    };
+    let version = env_var_optional("RSTMUX_BUILD_VERSION")?.map_or_else(
+        || {
+            return git(&["describe", "--tags", "--dirty", "--always"])
+                .or_else(|_| return env::var("CARGO_PKG_VERSION").map_err(Box::<dyn Error>::from));
+        },
+        Ok,
+    )?;
+    let commit = env_var_optional("RSTMUX_BUILD_COMMIT")?.unwrap_or_else(|| {
+        return git(&["rev-parse", "--short", "HEAD"])
+            .unwrap_or_else(|_| return "unknown".to_owned());
+    });
+    let dirty = env_var_optional("RSTMUX_BUILD_DIRTY")?.map_or_else(
+        || {
+            return Ok(
+                git(&["diff", "--name-only", "HEAD"]).is_ok_and(|output| return !output.is_empty())
+            );
+        },
+        |value| return value.parse::<bool>(),
+    )?;
     if let Ok(root) = git(&["rev-parse", "--show-toplevel"]) {
-        for path in git(&["-C", &root, "ls-files"])?.lines() {
-            println!("cargo:rerun-if-changed={root}/{path}");
+        if let Ok(files) = git(&["-C", &root, "ls-files"]) {
+            for path in files.lines() {
+                println!("cargo:rerun-if-changed={root}/{path}");
+            }
         }
 
         for name in ["HEAD", "index", "refs", "packed-refs"] {
-            println!(
-                "cargo:rerun-if-changed={}",
-                git(&["rev-parse", "--path-format=absolute", "--git-path", name])?
-            );
+            if let Ok(path) = git(&["rev-parse", "--path-format=absolute", "--git-path", name]) {
+                println!("cargo:rerun-if-changed={path}");
+            }
         }
+    } else {
+        println!("cargo:rerun-if-changed=Cargo.toml");
     }
 
     let suffix = if dirty { ", dirty" } else { "" };

@@ -7,6 +7,7 @@ use crate::executor::OperationBudget;
 use crate::guard::{self, GuardScope, GuardSet};
 use crate::handles::{PaneId, SessionId, WindowId};
 use crate::input::Key;
+use crate::options::{Scope, native_option_scope};
 use crate::reports::decode_messages;
 use crate::server::Server;
 use crate::server::{ReplyMode, ServerInfo};
@@ -167,15 +168,48 @@ impl HookScope {
         };
     }
 
+    fn validate_hook(&self, hook: &str) -> Result<()> {
+        if !valid_string(hook) || hook.is_empty() {
+            return Err(Error::InvalidArgument("invalid hook name".to_string()));
+        }
+        let base = hook.split_once('[').map_or(hook, |(base, _)| return base);
+        let native = native_option_scope(base);
+        let is_session = native == Some(Scope::Session)
+            || base.starts_with("after-")
+            || base.starts_with("session-")
+            || base.starts_with("client-")
+            || base.starts_with("alert-")
+            || matches!(
+                base,
+                "window-linked" | "window-unlinked" | "command-error" | "marked-pane-changed"
+            );
+        let is_window = native == Some(Scope::Window)
+            || (base.starts_with("window-")
+                && !matches!(base, "window-linked" | "window-unlinked"));
+        let is_server = native == Some(Scope::Server);
+
+        match self.flag {
+            Some("-w") if is_session || is_server => {
+                return Err(Error::InvalidArgument(format!(
+                    "hook {hook:?} is not window-scoped"
+                )));
+            }
+            Some("-p") if is_session || is_window || is_server => {
+                return Err(Error::InvalidArgument(format!(
+                    "hook {hook:?} is not pane-scoped"
+                )));
+            }
+            _ => return Ok(()),
+        }
+    }
+
     /// Sets or replaces a hook with the given command sequence.
     ///
     /// # Errors
     ///
-    /// Returns an error for an empty or NUL-containing hook name, invalid command text, or a failed tmux update.
+    /// Returns an error for an empty or NUL-containing hook name, scope mismatch, invalid command text, or a failed tmux update.
     pub fn set(&self, hook: &str, command: &CommandSequence) -> Result<()> {
-        if !valid_string(hook) || hook.is_empty() {
-            return Err(Error::InvalidArgument("invalid hook name".to_string()));
-        }
+        self.validate_hook(hook)?;
 
         let mut args = Vec::new();
 
@@ -204,11 +238,9 @@ impl HookScope {
     ///
     /// # Errors
     ///
-    /// Returns an error for an empty or NUL-containing hook name, invalid command text, or a failed tmux update.
+    /// Returns an error for an empty or NUL-containing hook name, scope mismatch, invalid command text, or a failed tmux update.
     pub fn append(&self, hook: &str, command: &CommandSequence) -> Result<()> {
-        if !valid_string(hook) || hook.is_empty() {
-            return Err(Error::InvalidArgument("invalid hook name".to_string()));
-        }
+        self.validate_hook(hook)?;
 
         let mut args = vec!["-a".to_string()];
         if let Some(f) = self.flag {
@@ -236,11 +268,9 @@ impl HookScope {
     ///
     /// # Errors
     ///
-    /// Returns an error for an empty or NUL-containing hook name or a failed tmux update.
+    /// Returns an error for an empty or NUL-containing hook name, scope mismatch, or a failed tmux update.
     pub fn unset(&self, hook: &str) -> Result<()> {
-        if !valid_string(hook) || hook.is_empty() {
-            return Err(Error::InvalidArgument("invalid hook name".to_string()));
-        }
+        self.validate_hook(hook)?;
 
         let mut args = vec!["-u".to_string()];
         if let Some(f) = self.flag {
@@ -267,11 +297,9 @@ impl HookScope {
     ///
     /// # Errors
     ///
-    /// Returns an error for an empty or NUL-containing hook name or if tmux refuses to run the hook.
+    /// Returns an error for an empty or NUL-containing hook name, scope mismatch, or if tmux refuses to run the hook.
     pub fn run(&self, hook: &str) -> Result<()> {
-        if !valid_string(hook) || hook.is_empty() {
-            return Err(Error::InvalidArgument("invalid hook name".to_string()));
-        }
+        self.validate_hook(hook)?;
 
         let mut args = vec!["-R".to_string()];
         if let Some(f) = self.flag {
@@ -300,10 +328,22 @@ impl HookScope {
     ///
     /// Returns an error if tmux cannot list the hooks or a returned hook record is malformed.
     pub fn list(&self) -> Result<Vec<HookEntry>> {
+        let mut out = self.list_entries(&[])?;
+
+        if self.flag == Some("-g") && self.target_id.is_none() {
+            out.extend(self.list_entries(&["-w"])?);
+        }
+        return Ok(out);
+    }
+
+    fn list_entries(&self, extra_flags: &[&str]) -> Result<Vec<HookEntry>> {
         let mut args = Vec::new();
 
         if let Some(f) = self.flag {
             args.push(f.to_string());
+        }
+        for flag in extra_flags {
+            args.push((*flag).to_string());
         }
         if let Some(t) = &self.target_id {
             args.push("-t".to_string());
@@ -856,5 +896,58 @@ mod binding_tests {
         assert_eq!(binding.table, "root");
         assert_eq!(commands.len(), 2);
         assert_eq!(commands[1].name(), "display-message");
+    }
+
+    #[test]
+    fn hook_scope_rejects_wider_scoped_hooks() {
+        use crate::config::Config;
+
+        let server = Server::new(Config::new().socket_name("rstmux-unit-unused")).unwrap();
+        let win_scope = HookScope::window(server.clone(), WindowId::new("@0").unwrap());
+        let pane_scope = HookScope::pane(server, PaneId::new("%0").unwrap());
+
+        for hook in [
+            "after-new-window",
+            "after-split-window[0]",
+            "session-created",
+            "client-attached",
+            "alert-bell",
+            "window-linked",
+            "window-unlinked",
+        ] {
+            assert!(
+                matches!(
+                    win_scope.validate_hook(hook),
+                    Err(Error::InvalidArgument(_))
+                ),
+                "window scope accepted {hook}"
+            );
+            assert!(
+                matches!(
+                    pane_scope.validate_hook(hook),
+                    Err(Error::InvalidArgument(_))
+                ),
+                "pane scope accepted {hook}"
+            );
+        }
+
+        for hook in ["window-renamed", "window-resized[0]"] {
+            assert!(
+                win_scope.validate_hook(hook).is_ok(),
+                "window scope rejected {hook}"
+            );
+            assert!(
+                matches!(
+                    pane_scope.validate_hook(hook),
+                    Err(Error::InvalidArgument(_))
+                ),
+                "pane scope accepted {hook}"
+            );
+        }
+
+        for hook in ["pane-died", "pane-exited[0]"] {
+            assert!(win_scope.validate_hook(hook).is_ok());
+            assert!(pane_scope.validate_hook(hook).is_ok());
+        }
     }
 }

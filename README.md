@@ -67,7 +67,7 @@ fn main() -> rstmux::Result<()> {
         None => server.new_session(NewSessionOptions::default().name("dev"))?,
     };
 
-    let conn = server.open_control(&session, ControlOptions::default())?;
+    let conn = server.open_control(session.id(), ControlOptions::default())?;
     let stream = conn.events(EventOptions::default())?;
 
     for event in &stream {

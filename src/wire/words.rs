@@ -7,12 +7,12 @@ const fn is_space(c: u8) -> bool {
     return c == b' ' || c == b'\t';
 }
 
-const fn is_word_separator(c: u8) -> bool {
-    return matches!(c, b'\n' | b';' | b'{' | b'}');
+const fn is_word_separator(c: u8, started: bool) -> bool {
+    return matches!(c, b'\n' | b';' | b'}') || (c == b'{' && !started);
 }
 
-const fn is_sequence_invalid(c: u8) -> bool {
-    return matches!(c, b'{' | b'}' | b'\n');
+const fn is_sequence_invalid(c: u8, word_started: bool) -> bool {
+    return matches!(c, b'}' | b'\n') || (c == b'{' && !word_started);
 }
 
 // An unquoted `#` at the start of a word begins a comment running to the end of the text.
@@ -147,7 +147,7 @@ pub(crate) fn next_word(text: &str) -> Result<Option<(String, &str)>> {
             return Ok(None);
         }
 
-        if quote == 0 && is_word_separator(c) {
+        if quote == 0 && is_word_separator(c, started) {
             return Err(Error::InvalidArgument(
                 "unsupported or malformed tmux command text".to_string(),
             ));
@@ -211,9 +211,32 @@ pub(crate) fn next_word(text: &str) -> Result<Option<(String, &str)>> {
 
 fn sequence_part(bytes: &[u8], start: usize, end: usize) -> Result<&str> {
     let part = bytes.get(start..end).ok_or_else(malformed)?;
-    return Ok(from_utf8(part)
-        .map_err(|source| return Error::invalid_argument_source("invalid utf-8 sequence", source))?
-        .trim_matches([' ', '\t']));
+
+    let mut lo = 0;
+    while part.get(lo).is_some_and(|&c| return is_space(c)) {
+        lo = lo.saturating_add(1);
+    }
+    let mut hi = part.len();
+
+    while hi > lo && part.get(hi - 1).is_some_and(|&c| return is_space(c)) {
+        let mut backslashes = 0usize;
+
+        let mut idx = hi - 1;
+
+        while idx > lo && part.get(idx - 1) == Some(&b'\\') {
+            backslashes = backslashes.saturating_add(1);
+            idx -= 1;
+        }
+        if backslashes % 2 == 1 {
+            break;
+        }
+        hi -= 1;
+    }
+    let trimmed = part.get(lo..hi).ok_or_else(malformed)?;
+
+    return from_utf8(trimmed).map_err(|source| {
+        return Error::invalid_argument_source("invalid utf-8 sequence", source);
+    });
 }
 
 fn malformed() -> Error {
@@ -249,7 +272,7 @@ fn split_sequence_with(text: &str, escaped_separator: bool) -> Result<Vec<String
         }
 
         if quote == 0 {
-            if is_sequence_invalid(c) {
+            if is_sequence_invalid(c, word_started) {
                 return Err(malformed());
             }
 
@@ -481,5 +504,96 @@ mod tests {
         ] {
             assert!(split_binding_sequence(text).is_err(), "accepted {text:?}");
         }
+    }
+
+    #[test]
+    fn mid_word_open_brace_is_literal_while_leading_open_and_close_reject() {
+        for (input, want) in [
+            (
+                "display-message -p a{b",
+                vec!["display-message", "-p", "a{b"],
+            ),
+            ("display-message -p a{", vec!["display-message", "-p", "a{"]),
+            (
+                "display-message -p \"\"{b",
+                vec!["display-message", "-p", "{b"],
+            ),
+        ] {
+            let parts = split_sequence(input).unwrap();
+            assert_eq!(parts.len(), 1);
+            assert_eq!(parse_words(&parts[0]).unwrap(), want);
+        }
+
+        for bad in [
+            "display-message -p {b",
+            "display-message -p a}b",
+            "display-message -p }b",
+        ] {
+            assert!(next_word(bad).is_ok());
+            assert!(parse_words(bad).is_err(), "accepted {bad:?}");
+            assert!(split_sequence(bad).is_err(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn sequence_split_preserves_escaped_trailing_whitespace() {
+        let seq = split_sequence(r"display-message -p a\ ; display-message -p y").unwrap();
+        assert_eq!(seq, vec![r"display-message -p a\ ", "display-message -p y"]);
+        assert_eq!(
+            parse_words(&seq[0]).unwrap(),
+            vec!["display-message", "-p", "a "]
+        );
+
+        let extra_space = split_sequence(r"display-message -p a\  ; display-message -p y").unwrap();
+        assert_eq!(
+            extra_space,
+            vec![r"display-message -p a\ ", "display-message -p y"]
+        );
+
+        let escaped_tab = split_sequence("display-message -p a\\\t; display-message -p y").unwrap();
+        assert_eq!(
+            escaped_tab,
+            vec!["display-message -p a\\\t", "display-message -p y"]
+        );
+        assert_eq!(
+            parse_words(&escaped_tab[0]).unwrap(),
+            vec!["display-message", "-p", "a\t"]
+        );
+
+        let escaped_backslash =
+            split_sequence(r"display-message -p a\\ ; display-message -p y").unwrap();
+        assert_eq!(
+            escaped_backslash,
+            vec![r"display-message -p a\\", "display-message -p y"]
+        );
+        assert_eq!(
+            parse_words(&escaped_backslash[0]).unwrap(),
+            vec!["display-message", "-p", r"a\"]
+        );
+
+        let three_backslashes =
+            split_sequence(r"display-message -p a\\\ ; display-message -p y").unwrap();
+        assert_eq!(
+            three_backslashes,
+            vec![r"display-message -p a\\\ ", "display-message -p y"]
+        );
+        assert_eq!(
+            parse_words(&three_backslashes[0]).unwrap(),
+            vec!["display-message", "-p", r"a\ "]
+        );
+
+        let at_eof = split_sequence(r"display-message -p a\ ").unwrap();
+        assert_eq!(at_eof, vec![r"display-message -p a\ "]);
+        assert_eq!(
+            parse_words(&at_eof[0]).unwrap(),
+            vec!["display-message", "-p", "a "]
+        );
+
+        let binding =
+            split_binding_sequence(r"display-message -p a\ \; display-message -p y").unwrap();
+        assert_eq!(
+            binding,
+            vec![r"display-message -p a\ ", "display-message -p y"]
+        );
     }
 }

@@ -4,6 +4,10 @@ mod accessors;
 
 pub use accessors::*;
 
+pub(crate) fn native_option_scope(name: &str) -> Option<Scope> {
+    return accessors::native_scope(name);
+}
+
 use crate::command::{Command, CommandSequence, RunOptions};
 use crate::config::StartPolicy;
 use crate::error::{Effect, Error, Outcome, Result, StepOutcome};

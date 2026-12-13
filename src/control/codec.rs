@@ -365,13 +365,15 @@ fn parse_notification(body: &[u8], received: SystemTime) -> Result<Event> {
             let (window_index, rest) = next_field(rest);
             let (pane, _) = next_field(rest);
             let (target_session, value) = subscription_value(value)?;
+            let window_index = match field_str(window_index, "window index")? {
+                "-" => None,
+                value => Some(parse_number::<usize>(Some(value), "window index")?),
+            };
             return Ok(Event::SubscriptionChanged {
                 name: text(name),
                 session_id: target_session.or(optional_id(session, session_id)?),
                 window_id: optional_id(window, window_id)?,
-                window_index: field_str(window_index, "window index")?
-                    .parse::<usize>()
-                    .ok(),
+                window_index,
                 pane_id: optional_id(pane, pane_id)?,
                 value,
                 received,
@@ -511,5 +513,29 @@ mod tests {
                 flags: 1
             }
         );
+    }
+
+    #[test]
+    fn subscription_window_index_rejects_malformed_values() {
+        for bad in ["99999999999999999999999999", "+1", "-1", "abc"] {
+            let line = format!("%subscription-changed sub $0 - {bad} %1 : v");
+            let parsed = parse_control_line(line.as_bytes(), SystemTime::UNIX_EPOCH);
+            assert!(parsed.is_err(), "{bad} -> {parsed:?}");
+        }
+
+        assert!(
+            parse_control_line(
+                b"%subscription-changed sub $0 - : v",
+                SystemTime::UNIX_EPOCH
+            )
+            .is_err()
+        );
+        assert!(matches!(
+            event(b"%subscription-changed sub $0 - 0 %1 : v"),
+            Event::SubscriptionChanged {
+                window_index: Some(0),
+                ..
+            }
+        ));
     }
 }

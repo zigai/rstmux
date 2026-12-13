@@ -67,6 +67,41 @@ fn test_session_and_window_hooks() {
 }
 
 #[test]
+fn test_hook_scope_boundaries_and_global_window_hooks() {
+    let server = TmuxTestServer::new().unwrap();
+    let sess = server.require_session("fixture").unwrap();
+    let win = sess
+        .windows()
+        .unwrap()
+        .first()
+        .unwrap()
+        .handle(server.server().clone())
+        .unwrap()
+        .window()
+        .unwrap();
+    let pane = win.active_pane().unwrap();
+
+    let seq = CommandSequence::new(vec![
+        Command::with_args("display-message", &["-p", "hook"]).unwrap(),
+    ]);
+
+    assert!(win.hooks().set("after-new-window", &seq).is_err());
+    assert!(pane.hooks().set("after-new-window", &seq).is_err());
+    assert!(pane.hooks().set("window-renamed", &seq).is_err());
+
+    server.global_hooks().set("pane-died", &seq).unwrap();
+    assert!(
+        server
+            .global_hooks()
+            .list()
+            .unwrap()
+            .iter()
+            .any(|entry| return entry.name.starts_with("pane-died["))
+    );
+    server.global_hooks().unset("pane-died").unwrap();
+}
+
+#[test]
 fn test_key_bindings() {
     let server = TmuxTestServer::new().unwrap();
 
