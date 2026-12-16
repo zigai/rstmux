@@ -367,7 +367,7 @@ impl Server {
                 // startup observation, which can subsequently change.
                 let mut random = [0_u8; 16];
                 getrandom::fill(&mut random)
-                    .map_err(|error| return Error::Protocol(format!("random marker: {error}")))?;
+                    .map_err(|error| return Error::protocol_source("random marker", error))?;
                 let marker = format!(
                     "TRST-READONLY-{}",
                     random
@@ -906,7 +906,7 @@ fn absolute_path(path: &Path, cwd: &Path) -> PathBuf {
 }
 
 fn resolve_cwd(config: &Config) -> Result<PathBuf> {
-    let cwd = env::current_dir()?;
+    let cwd = env::current_dir().map_err(Error::Io)?;
     let dir = config
         .dir
         .as_deref()
@@ -942,7 +942,7 @@ fn resolve_binary(
                     Err(error) if error == Errno::NOENT || error == Errno::NOTDIR => {
                         return Ok(None);
                     }
-                    Err(error) => return Err(IoError::from(error).into()),
+                    Err(error) => return Err(Error::Io(IoError::from(error))),
                 }
             }
             Ok(_) => {
@@ -959,7 +959,7 @@ fn resolve_binary(
                 denied = true;
                 return Ok(None);
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(Error::Io(error)),
         }
     };
     if binary.as_os_str().as_bytes().contains(&b'/') {
@@ -980,11 +980,10 @@ fn resolve_binary(
         ErrorKind::NotFound
     };
 
-    return Err(IoError::new(
+    return Err(Error::Io(IoError::new(
         kind,
         format!("executable not found or not executable: {binary:?}"),
-    )
-    .into());
+    )));
 }
 
 /// Resolves the selected endpoint without contacting tmux or requiring its socket to exist.

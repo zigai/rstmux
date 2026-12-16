@@ -72,8 +72,8 @@ impl ControlFailure {
 
 impl fmt::Display for ControlFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(source) = &self.source {
-            return write!(f, "control connection terminated: {source}");
+        if self.source.is_some() {
+            return f.write_str("control connection terminated");
         }
         return write!(f, "control connection terminated: {:?}", self.kind);
     }
@@ -213,10 +213,9 @@ pub enum Error {
     Closed,
 
     /// Retains one shared terminal cause for every observer of a control connection.
-    #[error("{cause}")]
+    #[error(transparent)]
     ControlTerminated {
         /// The immutable original terminal cause.
-        #[source]
         cause: Arc<ControlFailure>,
     },
 
@@ -237,15 +236,15 @@ pub enum Error {
     Timeout,
 
     /// Indicates an underlying I/O error occurred while interacting with the tmux process or socket.
-    #[error("io error: {0}")]
-    Io(#[from] io::Error),
+    #[error("io error")]
+    Io(#[source] io::Error),
 
     /// Indicates an otherwise unclassified tmux command failure.
     #[error("tmux command failed")]
     CommandFailed,
 
     /// Retains bounded process diagnostics and status alongside the classified cause.
-    #[error("command '{command}' failed: {source}")]
+    #[error("command '{command}' failed")]
     Command {
         /// The semantic command label, without argument payloads.
         command: String,
@@ -257,7 +256,7 @@ pub enum Error {
     },
 
     /// Retains partial terminal output and title after a failed capture.
-    #[error("capture failed: {source}")]
+    #[error("capture failed")]
     Capture {
         /// The capture data observed before failure.
         result: Box<CaptureResult>,
@@ -267,7 +266,7 @@ pub enum Error {
     },
 
     /// Retains the original failure when cleanup also fails.
-    #[error("{primary}; cleanup failed: {cleanup}")]
+    #[error("operation failed; cleanup failed: {cleanup}")]
     Cleanup {
         /// The failure that caused cleanup.
         #[source]
@@ -277,7 +276,7 @@ pub enum Error {
     },
 
     /// Wraps an error from a mutating operation with side-effect outcome information.
-    #[error("{operation}: {source}")]
+    #[error("{operation} failed")]
     Operation {
         /// Name of the operation that failed.
         operation: String,

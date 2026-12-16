@@ -193,7 +193,7 @@ struct Work {
 fn fresh_marker() -> Result<String> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random)
-        .map_err(|error| return Error::Protocol(format!("capture marker entropy: {error}")))?;
+        .map_err(|error| return Error::protocol_source("capture marker entropy", error))?;
 
     let mut marker = String::from("TRST-CAPTURE-1:");
     for byte in random {

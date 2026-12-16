@@ -57,7 +57,7 @@ impl PreparedCommand {
     /// Returns an I/O error if the process cannot be spawned.
     pub fn spawn(&mut self) -> Result<Child> {
         self.server.check_lifetime()?;
-        return Ok(self.cmd.spawn()?);
+        return self.cmd.spawn().map_err(Error::Io);
     }
 
     /// Spawns the prepared process and waits for its completion.
@@ -68,7 +68,7 @@ impl PreparedCommand {
     /// A nonzero exit status is returned, not treated as an error.
     pub fn status(&mut self) -> Result<ExitStatus> {
         self.server.check_lifetime()?;
-        return Ok(self.cmd.status()?);
+        return self.cmd.status().map_err(Error::Io);
     }
 }
 

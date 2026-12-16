@@ -215,7 +215,7 @@ fn candidates(explicit_env: Option<&HashMap<OsString, OsString>>, cwd: &Path) ->
 /// # Errors
 /// Returns an error when the current directory cannot be resolved.
 pub fn discover_sockets() -> Result<Vec<PathBuf>> {
-    let cwd = env::current_dir()?;
+    let cwd = env::current_dir().map_err(Error::Io)?;
     return Ok(candidates(None, &cwd)
         .into_iter()
         .map(|candidate| return candidate.path)
@@ -355,7 +355,7 @@ pub fn discover_servers(config: Config) -> Result<Vec<Server>> {
     let base = Server::new(config)?;
     let config = base.frozen_config().clone();
     let budget = OperationBudget::new(config.limits)?;
-    let binary = FileIdentity::of(&fs::metadata(&config.binary)?);
+    let binary = FileIdentity::of(&fs::metadata(&config.binary).map_err(Error::Io)?);
     let cwd = config
         .dir
         .as_deref()

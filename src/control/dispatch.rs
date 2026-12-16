@@ -277,7 +277,7 @@ impl Read for Output {
 fn random_prefix() -> Result<String> {
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random).map_err(|error| {
-        return Error::Io(IoError::other(error.to_string()));
+        return Error::Io(IoError::other(error));
     })?;
     let mut prefix = String::with_capacity(32);
     use std::fmt::Write as _;
@@ -1664,7 +1664,8 @@ mod tests {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()?;
+            .spawn()
+            .map_err(Error::Io)?;
         return Dispatcher::spawn(child, limits, false);
     }
 

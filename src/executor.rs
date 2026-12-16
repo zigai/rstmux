@@ -399,7 +399,7 @@ impl Runner {
         });
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
-        let mut child = cmd.spawn()?;
+        let mut child = cmd.spawn().map_err(Error::Io)?;
         let mut output = CommandResult {
             stdout: Vec::new(),
             stderr: Vec::new(),
@@ -465,7 +465,7 @@ impl Runner {
             if stdout_pipe.is_none()
                 && stderr_pipe.is_none()
                 && stdin.is_none()
-                && let Some(status) = child.try_wait()?
+                && let Some(status) = child.try_wait().map_err(Error::Io)?
             {
                 output.exit_code = status.code();
                 return Ok(());
@@ -628,10 +628,10 @@ pub(crate) fn write_pipe(
 }
 
 pub(crate) fn terminate(child: &mut Child) -> Result<()> {
-    if child.try_wait()?.is_none() {
-        child.kill()?;
+    if child.try_wait().map_err(Error::Io)?.is_none() {
+        child.kill().map_err(Error::Io)?;
     }
-    child.wait()?;
+    child.wait().map_err(Error::Io)?;
     return Ok(());
 }
 

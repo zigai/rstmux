@@ -779,7 +779,7 @@ impl Server {
             None
         };
         std_cmd.stderr(Stdio::piped());
-        let child = std_cmd.spawn()?;
+        let child = std_cmd.spawn().map_err(Error::Io)?;
         drop(std_cmd);
 
         let mut fields = IDENTITY_FIELDS.to_vec();
@@ -1031,7 +1031,11 @@ fn prepare_pty(command: &mut ProcessCommand) -> Result<(File, File)> {
     unlockpt(&master).map_err(|e| return Error::Io(e.into()))?;
     let name = ptsname(&master, Vec::new()).map_err(|e| return Error::Io(e.into()))?;
     let path = OsStr::from_bytes(name.to_bytes());
-    let slave = OpenOptions::new().read(true).write(true).open(path)?;
+    let slave = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(Error::Io)?;
     tcsetwinsize(
         &slave,
         Winsize {
@@ -1052,11 +1056,11 @@ fn prepare_pty(command: &mut ProcessCommand) -> Result<(File, File)> {
         .map_err(|e| Error::Io(e.into()))?;
     tcsetattr(&slave, OptionalActions::Now, &settings).map_err(|e| return Error::Io(e.into()))?;
     command
-        .stdin(Stdio::from(slave.try_clone()?))
+        .stdin(Stdio::from(slave.try_clone().map_err(Error::Io)?))
         .stdout(Stdio::from(slave));
 
     let read = File::from(master);
-    let write = read.try_clone()?;
+    let write = read.try_clone().map_err(Error::Io)?;
     return Ok((read, write));
 }
 

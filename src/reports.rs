@@ -134,7 +134,7 @@ fn history_args(prompt_type: Option<&str>) -> Result<Vec<String>> {
 
 pub(crate) fn decode_messages(stdout: &[u8]) -> Result<Vec<String>> {
     let text = str::from_utf8(stdout)
-        .map_err(|error| return Error::Protocol(format!("invalid report UTF-8: {error}")))?;
+        .map_err(|error| return Error::protocol_source("invalid report UTF-8", error))?;
     return Ok(text
         .split('\n')
         .filter(|line| return !line.is_empty())
@@ -144,7 +144,7 @@ pub(crate) fn decode_messages(stdout: &[u8]) -> Result<Vec<String>> {
 
 fn decode_history(stdout: &[u8]) -> Result<Vec<String>> {
     let text = str::from_utf8(stdout)
-        .map_err(|error| return Error::Protocol(format!("invalid history UTF-8: {error}")))?;
+        .map_err(|error| return Error::protocol_source("invalid history UTF-8", error))?;
     return Ok(text
         .split('\n')
         .filter_map(|line| {

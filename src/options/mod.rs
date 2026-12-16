@@ -198,7 +198,7 @@ pub(crate) fn parse_scalar(output: &str, name: &str) -> Result<Option<String>> {
         return Error::Protocol("unterminated scalar option response".to_string());
     })?;
     let mut words = parse_words(output).map_err(|error| {
-        return Error::Protocol(format!("malformed scalar option response: {error}"));
+        return Error::protocol_source("malformed scalar option response", error);
     })?;
     if words.len() != 2
         || !words.first().is_some_and(|word| {
@@ -355,7 +355,7 @@ impl OptionTarget {
                 return Error::InvalidArgument(format!("not an array option: {name}"));
             })?;
             let mut words = parse_words(value).map_err(|error| {
-                return Error::Protocol(format!("malformed array value: {error}"));
+                return Error::protocol_source("malformed array value", error);
             })?;
             if words.len() != 1 {
                 return Err(Error::Protocol(format!("malformed array value: {value:?}")));

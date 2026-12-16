@@ -49,11 +49,11 @@ fn wait_until_executable(path: &Path) -> io::Result<()> {
 }
 
 fn scripted_server(script: &str, limits: Limits) -> Result<(TempDir, Server)> {
-    let directory = tempdir()?;
+    let directory = tempdir().map_err(Error::Io)?;
     let binary = directory.path().join("tmux-test");
-    write(&binary, format!("#!/bin/sh\n{script}\n"))?;
-    set_permissions(&binary, Permissions::from_mode(0o700))?;
-    wait_until_executable(&binary)?;
+    write(&binary, format!("#!/bin/sh\n{script}\n")).map_err(Error::Io)?;
+    set_permissions(&binary, Permissions::from_mode(0o700)).map_err(Error::Io)?;
+    wait_until_executable(&binary).map_err(Error::Io)?;
     let server = Server::new(Config {
         binary,
         env: Some(HashMap::from([(

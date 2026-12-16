@@ -543,13 +543,14 @@ struct GatedControlPeer {
 
 impl GatedControlPeer {
     fn new(options: ControlOptions) -> rstmux::Result<Self> {
-        fs::create_dir_all(".cache")?;
+        fs::create_dir_all(".cache").map_err(Error::Io)?;
 
         let directory = tempfile::Builder::new()
             .prefix("control-queue-")
-            .tempdir_in(".cache")?;
-        let directory_path = fs::canonicalize(directory.path())?;
-        let listener = UnixListener::bind(directory_path.join("peer.sock"))?;
+            .tempdir_in(".cache")
+            .map_err(Error::Io)?;
+        let directory_path = fs::canonicalize(directory.path()).map_err(Error::Io)?;
+        let listener = UnixListener::bind(directory_path.join("peer.sock")).map_err(Error::Io)?;
         let binary = directory_path.join("tmux-control");
         fs::write(
             &binary,
@@ -609,8 +610,9 @@ while True:
     block(marker, 1)
     block(marker + b"-ACK", 1)
 "#,
-        )?;
-        fs::set_permissions(&binary, Permissions::from_mode(0o700))?;
+        )
+        .map_err(Error::Io)?;
+        fs::set_permissions(&binary, Permissions::from_mode(0o700)).map_err(Error::Io)?;
         let server = Server::new(
             Config::new()
                 .binary(binary)
@@ -623,32 +625,34 @@ while True:
         let connection = server.open_control(&rstmux::SessionId::new("$1")?, options)?;
         // The peer connects before emitting startup, so accept cannot wait on
         // request scheduling after open_control has returned.
-        let (release, _) = listener.accept()?;
-        release.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let (release, _) = listener.accept().map_err(Error::Io)?;
+        release
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .map_err(Error::Io)?;
 
         return Ok(Self {
             connection,
-            received: BufReader::new(release.try_clone()?),
+            received: BufReader::new(release.try_clone().map_err(Error::Io)?),
             release,
             _directory: directory,
         });
     }
 
-    fn received(&mut self, expected: &str) -> io::Result<()> {
+    fn received(&mut self, expected: &str) -> rstmux::Result<()> {
         use std::io::BufRead as _;
         let mut line = String::new();
-        self.received.read_line(&mut line)?;
+        self.received.read_line(&mut line).map_err(Error::Io)?;
         if line != format!("{expected}\n") {
-            return Err(io::Error::other(format!(
+            return Err(Error::Io(io::Error::other(format!(
                 "expected request {expected:?}, received {line:?}"
-            )));
+            ))));
         }
         return Ok(());
     }
 
-    fn reply(&mut self, value: &str) -> io::Result<()> {
+    fn reply(&mut self, value: &str) -> rstmux::Result<()> {
         use std::io::Write as _;
-        writeln!(self.release, "{value}")?;
+        writeln!(self.release, "{value}").map_err(Error::Io)?;
         return Ok(());
     }
 
@@ -840,7 +844,9 @@ fn close_wakes_blocked_control_admission_without_dispatch() -> rstmux::Result<()
     // request may have been written behind that first request.
     use std::io::Read as _;
     let mut remaining = String::new();
-    peer.received.read_to_string(&mut remaining)?;
+    peer.received
+        .read_to_string(&mut remaining)
+        .map_err(Error::Io)?;
     assert_eq!(remaining, "");
     return Ok(());
 }

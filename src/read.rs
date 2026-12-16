@@ -329,7 +329,7 @@ fn target(
 fn marker() -> Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)
-        .map_err(|error| return Error::Protocol(format!("random marker: {error}")))?;
+        .map_err(|error| return Error::protocol_source("random marker", error))?;
 
     let mut result = String::from("TRST-READ-");
     for byte in bytes {
@@ -747,8 +747,9 @@ impl Server {
                     let field = row.get(index).ok_or_else(|| {
                         return Error::Record("buffer record field count mismatch".to_string());
                     })?;
-                    return str::from_utf8(field)
-                        .map_err(|error| return Error::Protocol(error.to_string()));
+                    return str::from_utf8(field).map_err(|error| {
+                        return Error::protocol_source("invalid UTF-8 in buffer record", error);
+                    });
                 };
                 let size = parse_field(Some(text(1)?), "buffer_size")?;
                 let created = parse_optional_field(Some(text(2)?), "buffer_created")?;
@@ -795,8 +796,9 @@ impl Server {
             let bytes = output
                 .next()
                 .ok_or_else(|| return Error::Record("missing scalar".to_string()))?;
-            let text = str::from_utf8(&bytes)
-                .map_err(|error| return Error::Protocol(error.to_string()))?;
+            let text = str::from_utf8(&bytes).map_err(|error| {
+                return Error::protocol_source("invalid UTF-8 in scalar option", error);
+            })?;
             let (local, effective) = text
                 .split_once(&format!("{pair_boundary}\n"))
                 .ok_or_else(|| return Error::Record("missing scalar boundary".to_string()))?;
@@ -833,10 +835,9 @@ impl Server {
             let bytes = output
                 .next()
                 .ok_or_else(|| return Error::Record("missing option list".to_string()))?;
-            option_lists.push(parse_option_list(
-                str::from_utf8(&bytes)
-                    .map_err(|error| return Error::Protocol(error.to_string()))?,
-            ));
+            option_lists.push(parse_option_list(str::from_utf8(&bytes).map_err(
+                |error| return Error::protocol_source("invalid UTF-8 in option list", error),
+            )?));
         }
 
         let mut environments = Vec::new();
@@ -846,8 +847,9 @@ impl Server {
                 .next()
                 .ok_or_else(|| return Error::Record("missing environment".to_string()))?;
             environments.push(parse_shell_environment(
-                str::from_utf8(&bytes)
-                    .map_err(|error| return Error::Protocol(error.to_string()))?,
+                str::from_utf8(&bytes).map_err(|error| {
+                    return Error::protocol_source("invalid UTF-8 in environment", error);
+                })?,
                 environment.options.hidden,
             )?);
         }

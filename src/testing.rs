@@ -70,30 +70,33 @@ impl TmuxTestServer {
         let cache = match env::var_os("XDG_CACHE_HOME").filter(|value| return !value.is_empty()) {
             Some(path) => PathBuf::from(path),
             None => PathBuf::from(env::var_os("HOME").ok_or_else(|| {
-                return io::Error::new(
+                return Error::Io(io::Error::new(
                     io::ErrorKind::NotFound,
                     "fixture cache requires HOME or XDG_CACHE_HOME",
-                );
+                ));
             })?)
             .join(".cache"),
         };
         let cache = if cache.is_absolute() {
             cache
         } else {
-            env::current_dir()?.join(cache)
+            env::current_dir().map_err(Error::Io)?.join(cache)
         };
         let cache = cache.join("rstmux-tests");
-        fs::create_dir_all(&cache)?;
-        let dir = tempfile::Builder::new().prefix("f").tempdir_in(cache)?;
+        fs::create_dir_all(&cache).map_err(Error::Io)?;
+        let dir = tempfile::Builder::new()
+            .prefix("f")
+            .tempdir_in(cache)
+            .map_err(Error::Io)?;
         let directory = dir.path().to_path_buf();
         let config_file = directory.join("c");
-        fs::write(&config_file, b"")?;
+        fs::write(&config_file, b"").map_err(Error::Io)?;
 
         // A pre-token snapshot distinguishes unrelated pre-existing processes
         // whose environments this user is not permitted to inspect.
         let baseline = ownership::Baseline::snapshot().ok();
         let mut random = [0_u8; 16];
-        getrandom::fill(&mut random).map_err(io::Error::other)?;
+        getrandom::fill(&mut random).map_err(|error| return Error::Io(io::Error::other(error)))?;
         let token = random
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -186,7 +189,7 @@ impl TmuxTestServer {
         self.processes
             .retain(|process| return process.is_alive().unwrap_or(true));
         let baseline = self.baseline.as_ref().ok_or(Error::ShutdownIncomplete)?;
-        let sweep = ownership::sweep(baseline, &self.token, deadline)?;
+        let sweep = ownership::sweep(baseline, &self.token, deadline).map_err(Error::Io)?;
         let mut complete = sweep.complete;
         for process in sweep.processes {
             let mut duplicate = false;
@@ -276,7 +279,7 @@ impl TmuxTestServer {
         while Instant::now() < deadline {
             let complete = self.capture(deadline).unwrap_or(false);
             for process in &self.processes {
-                process.kill()?;
+                process.kill().map_err(Error::Io)?;
             }
             let absent = self.request_shutdown(deadline).unwrap_or(false);
 
@@ -298,7 +301,7 @@ impl TmuxTestServer {
         match fs::remove_dir_all(&self.directory) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(Error::Io(error)),
         }
         if let Some(dir) = self.dir.take() {
             let _retained = dir.keep();

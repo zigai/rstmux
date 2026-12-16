@@ -608,7 +608,7 @@ impl Server {
         }
         let mut entropy = [0u8; 16];
         getrandom::fill(&mut entropy)
-            .map_err(|error| return Error::Protocol(format!("binding marker entropy: {error}")))?;
+            .map_err(|error| return Error::protocol_source("binding marker entropy", error))?;
 
         let mut marker = String::from("TRST-KEYS-");
         for byte in entropy {
