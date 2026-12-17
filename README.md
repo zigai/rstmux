@@ -8,7 +8,7 @@ rstmux is a modern, idiomatic Rust library for controlling, inspecting, and auto
 ## Features
 
 - **Deep tmux coverage:** Controls sessions, windows, shared window links, pane splits, layouts, paste buffer stacks, and terminal history capture.
-- **Control mode streaming:** Connects via tmux control mode (`-C` / `-CC`) for push-based automation, command dispatch, and real-time event notifications without polling.
+- **Control mode streaming:** Connects through tmux control mode (`-C` / `-CC`) for push-based automation, command dispatch, and real-time event notifications without polling.
 - **Typed options:** Reads and sets native tmux options and custom `@user` options using native Rust types across server, session, window, and pane scopes.
 - **Environment discovery:** Detects the ambient session, window, and pane from `$TMUX` and `$TMUX_PANE`.
 - **Testing fixtures:** With the `testing` feature, launches isolated tmux daemons via [`TmuxTestServer`](#testing-fixtures-tmuxtestserver) with automatic RAII cleanup for reliable integration tests.
