@@ -42,10 +42,6 @@ coverage *args:
 build:
     cargo build --workspace --all-features
 
-# Install executable to ~/.local/bin
-install:
-    RSTMUX_BUILD_VERSION="$(git describe --tags --dirty --always)" cargo +"$(rustup show active-toolchain | cut -d' ' -f1)" install --locked --path . --force --root "$HOME/.local"
-
 # Build API documentation and reject rustdoc warnings
 docs:
     cargo doc --workspace --all-features --no-deps

@@ -17,7 +17,6 @@ include = [
     "benches/**",
     "schema/options.json",
     "tools/generate_options.py",
-    "build.rs",
     "Cargo.toml",
     "README.md",
     "LICENSE*",
@@ -29,7 +28,6 @@ default = []
 testing = ["dep:tempfile"]
 
 [dependencies]
-clap = "4.6.7"
 crossbeam-channel = "0.5.17"
 getrandom = "=0.4.3"
 parking_lot = "0.12.5"
