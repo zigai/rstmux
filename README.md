@@ -137,18 +137,6 @@ fn test_my_tmux_integration() {
 }
 ```
 
-## Development
-
-```sh
-# Run code check
-just check
-
-# Run Clippy with warnings treated as errors
-just lint
-
-# Run all unit and integration tests
-just test
-```
 
 ## License
 
