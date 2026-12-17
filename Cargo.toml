@@ -29,7 +29,7 @@ testing = ["dep:tempfile"]
 
 [dependencies]
 crossbeam-channel = "0.5.17"
-getrandom = "=0.4.3"
+getrandom = "0.4.3"
 parking_lot = "0.12.5"
 rustix = { version = "1.0", features = ["event", "fs", "pipe", "process", "pty", "termios", "net"] }
 tempfile = { version = "3.17", optional = true }
