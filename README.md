@@ -1,5 +1,7 @@
 # rstmux
 
+[![docs.rs](https://img.shields.io/docsrs/rstmux?label=docs.rs&logo=docsdotrs&labelColor=30363d)](https://docs.rs/rstmux)
+[![crates.io](https://img.shields.io/crates/v/rstmux?label=crates.io&color=blue&logo=rust&labelColor=30363d)](https://crates.io/crates/rstmux)
 [![Rust](https://img.shields.io/badge/Rust-1.96.0+-blue?logo=rust&logoColor=white&labelColor=30363d)](Cargo.toml)
 [![license](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-green?labelColor=30363d)](#license)
 
@@ -16,7 +18,7 @@ rstmux is a modern, idiomatic Rust library for controlling, inspecting, and auto
 ## Installation
 
 ```sh
-cargo add rstmux --git https://github.com/zigai/rstmux
+cargo add rstmux
 ```
 
 Requires Rust 1.96+ (Edition 2024) and tmux 3.7+.

@@ -9,7 +9,6 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/zigai/rstmux"
 homepage = "https://github.com/zigai/rstmux"
 readme = "README.md"
-publish = false
 include = [
     "src/**",
     "tests/**",
