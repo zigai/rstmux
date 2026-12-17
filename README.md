@@ -139,7 +139,6 @@ fn test_my_tmux_integration() {
 }
 ```
 
-
 ## License
 
 [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT).
