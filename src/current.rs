@@ -88,12 +88,14 @@ pub fn parse_environment(tmux: &OsStr, tmux_pane: Option<&str>) -> Result<Enviro
         if !last.is_ascii() {
             return Err(malformed());
         }
-        let session: String = last.iter().copied().map(char::from).collect();
-        (
-            socket,
-            candidate,
-            Some(SessionId::new(format!("${session}"))?),
-        )
+        // tmux writes -1 for a client without a session, as while it loads its configuration.
+        let session_id = if last == b"-1" {
+            None
+        } else {
+            let session: String = last.iter().copied().map(char::from).collect();
+            Some(SessionId::new(format!("${session}"))?)
+        };
+        (socket, candidate, session_id)
     } else {
         (before, last, None)
     };
@@ -326,6 +328,14 @@ mod tests {
         for value in ["/tmp/socket,1,1", "/tmp/socket,2147483647,1"] {
             assert!(parse_environment(OsStr::new(value), None).is_ok());
         }
+    }
+
+    #[test]
+    fn sessionless_client_environment_has_no_session() {
+        let parsed = parse_environment(OsStr::new("/tmp/a,b/socket,123,-1"), None).unwrap();
+        assert_eq!(parsed.socket_path, PathBuf::from("/tmp/a,b/socket"));
+        assert_eq!(parsed.pid, 123);
+        assert_eq!(parsed.session_id, None);
     }
 
     #[test]
