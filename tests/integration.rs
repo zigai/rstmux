@@ -243,7 +243,7 @@ fn test_format_evaluation() {
     let res = server
         .format(Some(sess.id().as_str()), "#{session_name}")
         .unwrap();
-    assert_eq!(res, "fixture");
+    assert_eq!(res, b"fixture");
 
     let multi = server
         .format_multi(
@@ -252,7 +252,7 @@ fn test_format_evaluation() {
         )
         .unwrap();
     assert_eq!(multi.len(), 2);
-    assert_eq!(multi.first().unwrap(), "fixture");
+    assert_eq!(multi.first().unwrap(), b"fixture");
 }
 
 #[test]

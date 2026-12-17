@@ -22,8 +22,8 @@ use crate::records::{
 use crate::server::{IDENTITY_FIELDS, ReplyMode, Server, Transport};
 use crate::wire::records::{parse_records_bytes, read_record_bytes_fields};
 use crate::wire::{
-    expressions_format, literal_format, parse_field, parse_optional_field, parse_records,
-    record_format, valid_session_name, valid_string, valid_window_name,
+    expressions_format, literal_format, parse_field, parse_optional_field, record_format,
+    valid_session_name, valid_string, valid_window_name,
 };
 
 pub(crate) const SESSION_FIELDS: [&str; 8] = [
@@ -589,7 +589,7 @@ impl Server {
     ///
     /// Returns an error for an invalid target or expression, failed tmux command,
     /// malformed response, or missing format expansion.
-    pub fn format(&self, target: Option<&str>, expr: &str) -> Result<String> {
+    pub fn format(&self, target: Option<&str>, expr: &str) -> Result<Vec<u8>> {
         let results = self.format_multi(target, &[expr])?;
         return results
             .into_iter()
@@ -603,7 +603,7 @@ impl Server {
     ///
     /// Returns an error for an invalid target or generated format argument, a failed
     /// `display-message` command, malformed records, or an empty response.
-    pub fn format_multi(&self, target: Option<&str>, exprs: &[&str]) -> Result<Vec<String>> {
+    pub fn format_multi(&self, target: Option<&str>, exprs: &[&str]) -> Result<Vec<Vec<u8>>> {
         let fmt = expressions_format(exprs);
 
         let mut args = Vec::new();
@@ -624,7 +624,7 @@ impl Server {
             },
         )?;
 
-        let rows = parse_records(&res.stdout, exprs.len())?;
+        let rows = parse_records_bytes(&res.stdout, exprs.len())?;
         return rows
             .into_iter()
             .next()

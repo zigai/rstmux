@@ -5,6 +5,7 @@
 
 use rstmux::buffers::BufferRef;
 use rstmux::testing::TmuxTestServer;
+use std::ffi::OsStr;
 
 const METAMORPHIC_CORPUS: &[&str] = &[
     // Semicolons
@@ -56,7 +57,7 @@ fn test_metamorphic_user_options_roundtrip() {
         let retrieved = opts.user(&opt_name).unwrap();
         assert_eq!(
             retrieved.effective.as_deref(),
-            Some(val),
+            Some(OsStr::new(val)),
             "user option roundtrip mismatch for partition value {val:?}"
         );
     }

@@ -447,14 +447,14 @@ fn test_server_format_and_format_multi() {
     let sid_str = sess.id().as_str();
 
     let evaluated_name = server.format(Some(sid_str), "#{session_name}").unwrap();
-    assert_eq!(evaluated_name, "fixture");
+    assert_eq!(evaluated_name, b"fixture");
 
     let evaluated_multi = server
         .format_multi(Some(sid_str), &["#{session_id}", "#{session_name}"])
         .unwrap();
     assert_eq!(evaluated_multi.len(), 2);
-    assert_eq!(evaluated_multi[0], sid_str);
-    assert_eq!(evaluated_multi[1], "fixture");
+    assert_eq!(evaluated_multi[0], sid_str.as_bytes());
+    assert_eq!(evaluated_multi[1], b"fixture");
 }
 
 /// Tests that format expressions with unbalanced braces cannot break the record wrapper.

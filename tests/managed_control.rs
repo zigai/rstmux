@@ -2,6 +2,7 @@
 
 use rustix::process::{Pid, Signal, kill_process};
 use std::error::Error as StdError;
+use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -100,7 +101,7 @@ fn raw_reads_do_not_attach_and_capture_uses_subprocess() {
         .unwrap();
     assert_eq!(
         raw.global_session_options["@managed"].as_deref(),
-        Some("value")
+        Some(OsStr::new("value"))
     );
     assert!(
         raw.environments[0]

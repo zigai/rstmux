@@ -7,6 +7,7 @@ use rstmux::buffers::BufferRef;
 use rstmux::config::Config;
 use rstmux::create::{NewSessionOptions, NewWindowOptions};
 use rstmux::testing::TmuxTestServer;
+use std::ffi::OsStr;
 use tempfile::TempDir;
 
 #[test]
@@ -109,7 +110,7 @@ fn test_security_user_option_command_injection() {
     let retrieved = opts.user("@evil_opt").unwrap();
     assert_eq!(
         retrieved.effective.as_deref(),
-        Some(evil_payload.as_str()),
+        Some(OsStr::new(evil_payload.as_str())),
         "user option must preserve literal text"
     );
 

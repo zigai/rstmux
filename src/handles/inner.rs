@@ -6,7 +6,8 @@ use crate::error::{Effect, Error, ObjectKind, Outcome, Result};
 use crate::executor::OperationBudget;
 use crate::guard::{self, ClientCheck, LinkCheck, format_bytes};
 use crate::server::{ReplyMode, Server, ServerIdentity, Transport};
-use crate::wire::{expressions_format, parse_records, valid_string};
+use crate::wire::records::parse_records_bytes;
+use crate::wire::{expressions_format, valid_string};
 use std::time::Instant;
 
 /// An internal handle bound to the daemon instance that created or resolved its object.
@@ -306,7 +307,7 @@ impl Handle {
         };
 
         let res = self.act_sequence_with(&CommandSequence::new(vec![cmd]), None, false, true)?;
-        let rows = parse_records(&res.stdout, exprs.len())?;
+        let rows = parse_records_bytes(&res.stdout, exprs.len())?;
 
         if is_client && rows.is_empty() {
             return Err(Error::NotFound(target.to_string()));
@@ -319,8 +320,7 @@ impl Handle {
             .into_iter()
             .next()
             .ok_or_else(|| return Error::Protocol("missing format record row".to_string()))?;
-
-        return Ok(row.into_iter().map(|s| return s.into_bytes()).collect());
+        return Ok(row);
     }
 
     /// Evaluates a single format expression in the target's context, guarded by identity.

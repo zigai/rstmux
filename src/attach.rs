@@ -8,7 +8,7 @@ use crate::config::StartPolicy;
 use crate::error::{Error, Result};
 use crate::handles::SessionId;
 use crate::server::{Server, Transport};
-use crate::wire::{literal_format_path, valid_string};
+use crate::wire::{literal_format_os, valid_string};
 
 /// Options for attaching an interactive terminal client to a session via `attach-session`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -117,7 +117,7 @@ impl Server {
             let resolved = self.resolve_path(d);
 
             full_args.push("-c".into());
-            full_args.push(literal_format_path(&resolved)?.into_os_string());
+            full_args.push(literal_format_os(resolved.as_os_str())?);
         }
         if !opts.flags.is_empty() {
             full_args.push("-f".into());

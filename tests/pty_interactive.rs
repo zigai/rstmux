@@ -1,6 +1,7 @@
 //! Integration tests using portable-pty for real pseudo-terminal interactive testing.
 
 use std::env;
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::thread;
@@ -120,7 +121,7 @@ fn test_interactive_pty_terminal_and_menu() {
         .global_session_options()
         .user("@menu_result")
         .unwrap();
-    assert_eq!(res.effective.as_deref(), Some("opt2"));
+    assert_eq!(res.effective.as_deref(), Some(OsStr::new("opt2")));
 
     // Cleanup: detach client and kill PTY process
     client.detach().unwrap();

@@ -70,7 +70,7 @@ pub use control::{
     ControlOptions, Event, EventOptions, EventStream, PaneOutputAction, PaneOutputSetting,
     RecvError, RecvTimeoutError, SubscriptionTarget,
 };
-pub use coordination::{RunShellOptions, SourceOptions};
+pub use coordination::{ChannelWait, RunShellOptions, SourceOptions};
 pub use create::{
     Direction, NewSessionOptions, NewWindowOptions, Placement, Program, RespawnOptions, Size,
     SplitOptions, SplitSize,

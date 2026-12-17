@@ -11,7 +11,7 @@ use crate::create::{Program, Size, build_program_args};
 use crate::error::{Error, Result};
 use crate::input::Key;
 use crate::server::Server;
-use crate::wire::{literal_format, literal_format_path, literal_time_format, valid_string};
+use crate::wire::{literal_format, literal_format_os, literal_time_format, valid_string};
 
 /// Status flag assigned to an attached client terminal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -310,7 +310,7 @@ pub(crate) fn popup_args(opts: &PopupOptions) -> Result<Vec<CommandArg>> {
 
     if let Some(dir) = &opts.dir {
         args.push(CommandArg::Text("-d".to_string()));
-        args.push(CommandArg::Path(literal_format_path(dir)?));
+        args.push(CommandArg::Os(literal_format_os(dir.as_os_str())?));
     }
     args.extend(build_program_args(
         None,

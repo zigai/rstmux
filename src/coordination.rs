@@ -1,14 +1,21 @@
 //! Synchronization channels (`wait-for`), source files, format conditions, and shell scripts.
 
+use std::ffi::OsStr;
+use std::fmt;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::command::{Command, CommandResult, CommandSequence, RunOptions};
 use crate::config::StartPolicy;
 use crate::error::{Error, Result};
-use crate::server::Server;
-use crate::wire::{literal_format, literal_format_path, path_contains_nul, valid_string};
+use crate::executor::{OperationBudget, Runner, terminate};
+use crate::guard::{self, GuardScope};
+use crate::server::{Server, Transport};
+use crate::wire::{literal_format, literal_format_os, path_contains_nul, valid_string};
 
 /// Options for sourcing a configuration file or text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -59,6 +66,9 @@ impl Server {
             });
         }
 
+        if self.transport() != Transport::Control {
+            return self.spawn_wait_for(channel)?.wait(deadline);
+        }
         let cmd = Command::with_args("wait-for", &[channel])?;
         let result = self.run_typed_until(
             &cmd,
@@ -70,6 +80,49 @@ impl Server {
         )?;
         result.check_success(cmd.name())?;
         return Ok(());
+    }
+
+    /// Starts waiting on the named channel in a separate tmux client without blocking.
+    ///
+    /// The returned [`ChannelWait`] is readable through [`AsFd`] once the waiter exits.
+    /// Cancelling or dropping it kills the waiter, but until tmux notices the closed client,
+    /// a signal wakes the abandoned request instead of being kept for the next waiter.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidName`] for an invalid channel, an unsupported-transport error
+    /// on the control transport, or an I/O error if the tmux client cannot start.
+    pub fn spawn_wait_for(&self, channel: &str) -> Result<ChannelWait> {
+        if !valid_channel_name(channel) {
+            return Err(Error::InvalidName {
+                kind: "channel",
+                value: channel.to_string(),
+            });
+        }
+        let cmd = Command::with_args("wait-for", &[channel])?;
+        let (mut child, runner) = self.spawn_typed(&cmd)?;
+        // The guard writes to stdout before the wait starts; stderr closes only on exit.
+        let exit = child.stderr.as_ref().ok_or(Error::Closed).and_then(|pipe| {
+            return pipe.as_fd().try_clone_to_owned().map_err(Error::Io);
+        });
+        let exit = match exit {
+            Ok(fd) => fd,
+            Err(primary) => {
+                return Err(match terminate(&mut child) {
+                    Ok(()) => primary,
+                    Err(cleanup) => Error::Cleanup {
+                        primary: Box::new(primary),
+                        cleanup: Box::new(cleanup),
+                    },
+                });
+            }
+        };
+
+        return Ok(ChannelWait {
+            child: Some(child),
+            runner,
+            exit,
+        });
     }
 
     /// Wakes all waiters on the named channel (`wait-for -S`).
@@ -174,7 +227,7 @@ impl Server {
         }
         args.push("--");
         let mut cmd = Command::with_args("source-file", &args)?;
-        cmd.arg_path(resolved)?;
+        cmd.arg_os(resolved)?;
         self.run_checked(
             &cmd,
             RunOptions {
@@ -320,7 +373,12 @@ impl Server {
     /// # Errors
     ///
     /// Returns an error if the script or options contain NUL or tmux cannot execute the request.
-    pub fn run_shell(&self, script: &str, mut opts: RunShellOptions) -> Result<CommandResult> {
+    pub fn run_shell(
+        &self,
+        script: impl AsRef<OsStr>,
+        mut opts: RunShellOptions,
+    ) -> Result<CommandResult> {
+        let script = script.as_ref();
         opts.dir = self.resolve_optional_path(opts.dir.as_deref());
         validate_run_shell(script, &opts)?;
 
@@ -346,8 +404,8 @@ impl Server {
     }
 }
 
-fn validate_run_shell(script: &str, opts: &RunShellOptions) -> Result<()> {
-    if !valid_string(script) {
+fn validate_run_shell(script: &OsStr, opts: &RunShellOptions) -> Result<()> {
+    if script.as_bytes().contains(&0) {
         return Err(Error::InvalidArgument(
             "run-shell script contains NUL".to_string(),
         ));
@@ -381,7 +439,7 @@ fn format_delay_seconds(delay: Duration) -> String {
     return format!("{secs}.{trimmed}");
 }
 
-fn run_shell_command(script: &str, opts: &RunShellOptions, escape_dir: bool) -> Result<Command> {
+fn run_shell_command(script: &OsStr, opts: &RunShellOptions, escape_dir: bool) -> Result<Command> {
     validate_run_shell(script, opts)?;
 
     let mut cmd = Command::new("run-shell")?;
@@ -406,9 +464,9 @@ fn run_shell_command(script: &str, opts: &RunShellOptions, escape_dir: bool) -> 
     {
         cmd.arg("-c")?;
         if escape_dir {
-            cmd.arg_path(literal_format_path(dir)?)?;
+            cmd.arg_os(literal_format_os(dir.as_os_str())?)?;
         } else {
-            cmd.arg_path(dir)?;
+            cmd.arg_os(dir)?;
         }
     }
     if let Some(target) = &opts.target
@@ -418,8 +476,84 @@ fn run_shell_command(script: &str, opts: &RunShellOptions, escape_dir: bool) -> 
         cmd.arg(target)?;
     }
     cmd.arg("--")?;
-    cmd.arg(literal_format(script))?;
+    cmd.arg_os(literal_format_os(script)?)?;
     return Ok(cmd);
+}
+
+/// A `wait-for` running in its own tmux client, from [`Server::spawn_wait_for`].
+pub struct ChannelWait {
+    child: Option<Child>,
+    runner: Arc<Runner>,
+    exit: OwnedFd,
+}
+
+impl ChannelWait {
+    /// Waits until the channel is signalled or `deadline` passes, then reaps the waiter.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Timeout`] once `deadline` passes, after killing the waiter, or an
+    /// error if tmux rejected the wait or the server changed identity.
+    pub fn wait(mut self, deadline: Instant) -> Result<()> {
+        let budget = OperationBudget::until(self.runner.limits(), deadline)?;
+        let Some(mut child) = self.child.take() else {
+            return Err(Error::Closed);
+        };
+        let mut result = CommandResult {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            exit_code: None,
+        };
+        if let Err(error) = self
+            .runner
+            .collect_output(&mut child, &[], &budget, &mut result)
+        {
+            return match terminate(&mut child) {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(Error::Cleanup {
+                    primary: Box::new(error),
+                    cleanup: Box::new(cleanup),
+                }),
+            };
+        }
+        guard::unwrap(&mut result, GuardScope::Server)?;
+        return result.check_success("wait-for");
+    }
+
+    /// Kills the waiter and reaps it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the waiter cannot be killed or reaped.
+    pub fn cancel(mut self) -> Result<()> {
+        return self
+            .child
+            .take()
+            .map_or(Ok(()), |mut child| return terminate(&mut child));
+    }
+}
+
+impl AsFd for ChannelWait {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        return self.exit.as_fd();
+    }
+}
+
+impl Drop for ChannelWait {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            drop(terminate(&mut child));
+        }
+    }
+}
+
+impl fmt::Debug for ChannelWait {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        return f
+            .debug_struct("ChannelWait")
+            .field("pid", &self.child.as_ref().map(Child::id))
+            .finish();
+    }
 }
 
 #[cfg(test)]
@@ -445,7 +579,7 @@ mod tests {
             ..RunShellOptions::default()
         };
 
-        let unescaped = run_shell_command("pwd", &opts, false).unwrap();
+        let unescaped = run_shell_command(OsStr::new("pwd"), &opts, false).unwrap();
         let unescaped_args: Vec<_> = unescaped
             .args()
             .iter()
@@ -457,7 +591,7 @@ mod tests {
             .unwrap();
         assert_eq!(unescaped_args[idx + 1], "/tmp/dir#{session_name}");
 
-        let escaped = run_shell_command("pwd", &opts, true).unwrap();
+        let escaped = run_shell_command(OsStr::new("pwd"), &opts, true).unwrap();
         let escaped_args: Vec<_> = escaped
             .args()
             .iter()

@@ -11,7 +11,7 @@ use std::io::{Error as IoError, ErrorKind};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command as StdCommand;
+use std::process::{Child, Command as StdCommand, Stdio};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -279,6 +279,24 @@ impl Server {
             dispatcher.ensure_live()?;
         }
         return Ok(());
+    }
+
+    pub(crate) fn spawn_typed(&self, cmd: &Command) -> Result<(Child, Arc<Runner>)> {
+        self.ensure_subprocess()?;
+
+        let sequence = CommandSequence::new(vec![cmd.clone()]);
+        let guarded = match &self.inner.bound {
+            Some(bound) => guard::wrap(&sequence, &guard::GuardSet::new(bound))?,
+            None => guard::wrap_version(&sequence)?,
+        };
+        let mut args = self.base_args(StartPolicy::ExistingOnly);
+        args.extend(CommandSequence::new(vec![guarded]).to_wire_args());
+        let mut process = self.inner.runner.prepare(&args);
+        process.stdin(Stdio::null());
+        process.stdout(Stdio::piped());
+        process.stderr(Stdio::piped());
+        let child = process.spawn().map_err(Error::Io)?;
+        return Ok((child, Arc::clone(&self.inner.runner)));
     }
 
     pub(crate) fn check_lifetime(&self) -> Result<()> {

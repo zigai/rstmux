@@ -1,6 +1,7 @@
 //! Combined reads preserve section ordering, absence, daemon provenance, and retry budgets.
 
 use std::env::var_os;
+use std::ffi::OsStr;
 use std::fs::{Permissions, read, set_permissions, write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -45,9 +46,12 @@ fn mixed_reads_keep_order_and_absence_distinct() {
         })
         .unwrap();
     assert_eq!(result.records[0].rows, result.records[1].rows);
-    assert_eq!(result.server_user_options["@empty"].as_deref(), Some(""));
+    assert_eq!(
+        result.server_user_options["@empty"].as_deref(),
+        Some(OsStr::new(""))
+    );
     assert_eq!(result.server_user_options["@missing"], None);
-    assert_eq!(result.options[0].effective.as_deref(), Some(""));
+    assert_eq!(result.options[0].effective.as_deref(), Some(OsStr::new("")));
     assert!(
         result
             .buffers
@@ -275,4 +279,31 @@ fn sessionless_daemon_returns_empty_lists_and_other_sections() {
         matches!(error.root_cause(), rstmux::Error::NoServer),
         "{error:?}"
     );
+}
+
+#[test]
+fn read_of_many_user_options_returns_each_value() {
+    let server = TmuxTestServer::new().unwrap();
+    let names = (0..1200)
+        .map(|index| return format!("@r{index}"))
+        .collect::<Vec<_>>();
+    for name in names.iter().step_by(100) {
+        server.options().set_user(name, name).unwrap();
+    }
+
+    let result = server
+        .read(ReadRequest {
+            server_user_options: names.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+
+    for (index, name) in names.iter().enumerate() {
+        let expected = (index % 100 == 0).then(|| return OsStr::new(name));
+        assert_eq!(
+            result.server_user_options[name].as_deref(),
+            expected,
+            "{name}"
+        );
+    }
 }

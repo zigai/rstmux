@@ -10,6 +10,7 @@ use rstmux::create::{NewSessionOptions, NewWindowOptions, Program};
 use rstmux::input::Key;
 use rstmux::testing::TmuxTestServer;
 use rstmux::{BindOptions, UnbindOptions};
+use std::ffi::OsStr;
 
 /// Tests hook execution order by appending commands to a hook with `append()` and running it.
 #[test]
@@ -35,11 +36,11 @@ fn test_hook_execution_order_append() {
     // Both step options should be set
     assert_eq!(
         sess.options().user("@step1").unwrap().effective.as_deref(),
-        Some("first")
+        Some(OsStr::new("first"))
     );
     assert_eq!(
         sess.options().user("@step2").unwrap().effective.as_deref(),
-        Some("second")
+        Some(OsStr::new("second"))
     );
 }
 
@@ -74,7 +75,7 @@ fn test_hook_set_replaces_appended_commands() {
             .unwrap()
             .effective
             .as_deref(),
-        Some("replaced")
+        Some(OsStr::new("replaced"))
     );
 }
 
@@ -101,7 +102,7 @@ fn test_hook_execution_after_new_window() {
 
     // Option should be updated by the hook
     let val = sess.options().user("@after_win_hook").unwrap();
-    assert_eq!(val.effective.as_deref(), Some("triggered"));
+    assert_eq!(val.effective.as_deref(), Some(OsStr::new("triggered")));
 
     // Cleanup hook
     sess.hooks().unset("after-new-window").unwrap();
@@ -131,7 +132,7 @@ fn test_hook_execution_session_created() {
         .global_session_options()
         .user("@g_sess_created_ran")
         .unwrap();
-    assert_eq!(val.effective.as_deref(), Some("done"));
+    assert_eq!(val.effective.as_deref(), Some(OsStr::new("done")));
 
     sess2.kill().unwrap();
 
@@ -158,7 +159,7 @@ fn test_hook_run_immediate() {
             .unwrap()
             .effective
             .as_deref(),
-        Some("immediate")
+        Some(OsStr::new("immediate"))
     );
 
     sess.hooks().unset("client-attached").unwrap();
@@ -522,7 +523,7 @@ fn test_global_hooks_lifecycle() {
         .global_session_options()
         .user("@g_probe_hook")
         .unwrap();
-    assert_eq!(val.effective.as_deref(), Some("ran"));
+    assert_eq!(val.effective.as_deref(), Some(OsStr::new("ran")));
 
     // Unset global hook
     hooks.unset("client-attached").unwrap();
@@ -532,4 +533,61 @@ fn test_global_hooks_lifecycle() {
             .iter()
             .any(|h| return h.name == "client-attached")
     );
+}
+
+#[test]
+fn batch_sets_and_unsets_hooks() {
+    let server = TmuxTestServer::new().unwrap();
+    let sess = server.require_session("fixture").unwrap();
+    let window = sess
+        .windows()
+        .unwrap()
+        .first()
+        .unwrap()
+        .handle(server.server().clone())
+        .unwrap()
+        .window()
+        .unwrap();
+    let mark = CommandSequence::new(vec![
+        Command::with_args("set-option", &["-s", "@hooked", "yes"]).unwrap(),
+    ]);
+
+    server
+        .batch()
+        .set_hook(&sess.hooks(), "after-rename-window", &mark)
+        .unwrap()
+        .set_hook(&server.global_hooks(), "pane-exited[3]", &mark)
+        .unwrap()
+        .run()
+        .unwrap();
+
+    window.rename("renamed").unwrap();
+    assert_eq!(
+        server
+            .options()
+            .user("@hooked")
+            .unwrap()
+            .effective
+            .as_deref(),
+        Some(OsStr::new("yes"))
+    );
+    assert!(
+        server
+            .global_hooks()
+            .list()
+            .unwrap()
+            .iter()
+            .any(|hook| return hook.name == "pane-exited[3]")
+    );
+
+    server.options().unset_user("@hooked").unwrap();
+    server
+        .batch()
+        .unset_hook(&sess.hooks(), "after-rename-window")
+        .unwrap()
+        .run()
+        .unwrap();
+
+    window.rename("again").unwrap();
+    assert_eq!(server.options().user("@hooked").unwrap().effective, None);
 }

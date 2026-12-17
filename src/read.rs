@@ -1,6 +1,7 @@
 //! Batched tmux list queries and raw record reads.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::str;
 
 use crate::buffers::BufferInfo;
@@ -28,8 +29,9 @@ use crate::records::{
 use crate::server::{IDENTITY_FIELDS, ReplyMode, Server, ServerIdentity, ServerInfo, Transport};
 use crate::version::{Version, parse_version};
 use crate::wire::records::read_record_bytes_fields;
-use crate::wire::{parse_field, parse_optional_field, record_format, valid_string};
-use std::os::unix::ffi::OsStrExt;
+use crate::wire::{
+    fits_client_command, parse_field, parse_optional_field, record_format, valid_string,
+};
 
 /// Selects lists to read in one tmux command sequence. `None` skips a list.
 #[derive(Debug, Clone, Default)]
@@ -78,11 +80,11 @@ pub struct ReadResult {
     /// Requested projections in order.
     pub records: Vec<RecordSet>,
     /// Effective server user options.
-    pub server_user_options: HashMap<String, Option<String>>,
+    pub server_user_options: HashMap<String, Option<OsString>>,
     /// Effective global session user options.
-    pub global_session_options: HashMap<String, Option<String>>,
+    pub global_session_options: HashMap<String, Option<OsString>>,
     /// Scalar options in request order.
-    pub options: Vec<OptionValue<String>>,
+    pub options: Vec<OptionValue<OsString>>,
     /// Option listings in request order.
     pub option_lists: Vec<Vec<OptionEntry>>,
     /// Environment listings in request order.
@@ -341,15 +343,6 @@ fn marker() -> Result<String> {
     return Ok(result);
 }
 
-fn command_size(server: &Server, sequence: &CommandSequence) -> usize {
-    return server
-        .base_args(StartPolicy::ExistingOnly)
-        .iter()
-        .chain(sequence.to_wire_args().iter())
-        .map(|arg| return arg.as_os_str().as_bytes().len() + 1)
-        .sum();
-}
-
 type RecordRows = Vec<Vec<Vec<u8>>>;
 
 impl Server {
@@ -433,7 +426,7 @@ impl Server {
                 } else {
                     seq
                 };
-                if !control && command_size(self, &wire) > 12 * 1024 {
+                if !control && !fits_client_command(&wire.to_wire_args()) {
                     if index == first {
                         return Err(Error::InputLimit);
                     }

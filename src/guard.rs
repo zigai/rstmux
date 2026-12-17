@@ -100,6 +100,10 @@ impl GuardSet {
         };
     }
 
+    pub(crate) const fn has_identity(&self) -> bool {
+        return self.identity.is_some();
+    }
+
     pub(crate) fn add_identity(&mut self, identity: &ServerIdentity) -> Result<()> {
         if self
             .identity
@@ -585,7 +589,7 @@ mod tests {
             let expression = version_condition(version, evidence);
             assert_eq!(
                 server.format(None, &expression).unwrap(),
-                expected,
+                expected.as_bytes(),
                 "{version} {evidence}"
             );
         }

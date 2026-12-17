@@ -203,12 +203,11 @@ impl HookScope {
         }
     }
 
-    /// Sets or replaces a hook with the given command sequence.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for an empty or NUL-containing hook name, scope mismatch, invalid command text, or a failed tmux update.
-    pub fn set(&self, hook: &str, command: &CommandSequence) -> Result<()> {
+    pub(crate) fn server(&self) -> &Server {
+        return &self.server;
+    }
+
+    pub(crate) fn set_command(&self, hook: &str, command: &CommandSequence) -> Result<Command> {
         self.validate_hook(hook)?;
 
         let mut args = Vec::new();
@@ -222,8 +221,31 @@ impl HookScope {
         }
         args.push(hook.to_string());
         args.push(command.to_command_text()?);
+        return Command::with_args("set-hook", &args);
+    }
 
-        let cmd = Command::with_args("set-hook", &args)?;
+    pub(crate) fn unset_command(&self, hook: &str) -> Result<Command> {
+        self.validate_hook(hook)?;
+
+        let mut args = vec!["-u".to_string()];
+        if let Some(f) = self.flag {
+            args.push(f.to_string());
+        }
+        if let Some(t) = &self.target_id {
+            args.push("-t".to_string());
+            args.push(t.clone());
+        }
+        args.push(hook.to_string());
+        return Command::with_args("set-hook", &args);
+    }
+
+    /// Sets or replaces a hook with the given command sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty or NUL-containing hook name, scope mismatch, invalid command text, or a failed tmux update.
+    pub fn set(&self, hook: &str, command: &CommandSequence) -> Result<()> {
+        let cmd = self.set_command(hook, command)?;
         self.server.run_checked(
             &cmd,
             RunOptions {
@@ -270,19 +292,7 @@ impl HookScope {
     ///
     /// Returns an error for an empty or NUL-containing hook name, scope mismatch, or a failed tmux update.
     pub fn unset(&self, hook: &str) -> Result<()> {
-        self.validate_hook(hook)?;
-
-        let mut args = vec!["-u".to_string()];
-        if let Some(f) = self.flag {
-            args.push(f.to_string());
-        }
-        if let Some(t) = &self.target_id {
-            args.push("-t".to_string());
-            args.push(t.clone());
-        }
-        args.push(hook.to_string());
-
-        let cmd = Command::with_args("set-hook", &args)?;
+        let cmd = self.unset_command(hook)?;
         self.server.run_checked(
             &cmd,
             RunOptions {

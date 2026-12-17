@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::command::CommandArg;
 use crate::config::StartPolicy;
 use crate::error::{Error, Result};
-use crate::wire::{literal_format_path, valid_string};
+use crate::wire::{literal_format_os, valid_string};
 
 /// Split orientation for panes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -560,7 +560,9 @@ pub fn build_program_args(
     tmux_env: Option<&HashMap<String, String>>,
     program: Option<&Program>,
 ) -> Result<Vec<CommandArg>> {
-    let dir = dir.map(literal_format_path).transpose()?;
+    let dir = dir
+        .map(|dir| return literal_format_os(dir.as_os_str()))
+        .transpose()?;
     let mut args = Vec::new();
 
     if let Some(tenv) = tmux_env {
@@ -597,7 +599,7 @@ pub fn build_program_args(
 
     if let Some(dir) = dir {
         result.push(CommandArg::Text("-c".to_string()));
-        result.push(CommandArg::Path(dir));
+        result.push(CommandArg::Os(dir));
     }
     result.extend(args.into_iter().map(CommandArg::Text));
     return Ok(result);

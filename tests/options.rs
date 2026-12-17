@@ -1,6 +1,7 @@
 //! Integration tests for scoped configuration options across all scopes.
 
 use std::error::Error as StdError;
+use std::ffi::OsStr;
 
 use rstmux::options::{ArrayUpdate, ListOptionOptions, Scope};
 use rstmux::testing::TmuxTestServer;
@@ -108,7 +109,7 @@ fn test_user_options() {
     opts.set_user("@my-user-opt", "custom-value").unwrap();
     assert_eq!(
         opts.user("@my-user-opt").unwrap().effective.as_deref(),
-        Some("custom-value")
+        Some(OsStr::new("custom-value"))
     );
 }
 
@@ -120,8 +121,8 @@ fn empty_user_value_and_explicit_names() {
     assert!(opts.set_user("missing-prefix", "x").is_err());
     opts.set_user("@empty", "").unwrap();
     let value = opts.user("@empty").unwrap();
-    assert_eq!(value.local.as_deref(), Some(""));
-    assert_eq!(value.effective.as_deref(), Some(""));
+    assert_eq!(value.local.as_deref(), Some(OsStr::new("")));
+    assert_eq!(value.effective.as_deref(), Some(OsStr::new("")));
     assert_eq!(value.origin, Some(Scope::Session));
     opts.unset_user("@empty").unwrap();
     assert_eq!(opts.user("@empty").unwrap().effective, None);
@@ -135,8 +136,8 @@ fn scalar_option_preserves_boundary_like_multiline_value() {
     let text = "before\nTRST-OPTION-LOCAL-END\nafter";
     options.set_user("@multiline", text).unwrap();
     let value = options.user("@multiline").unwrap();
-    assert_eq!(value.local.as_deref(), Some(text));
-    assert_eq!(value.effective.as_deref(), Some(text));
+    assert_eq!(value.local.as_deref(), Some(OsStr::new(text)));
+    assert_eq!(value.effective.as_deref(), Some(OsStr::new(text)));
 }
 
 #[test]

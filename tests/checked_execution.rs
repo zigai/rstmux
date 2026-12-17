@@ -1,5 +1,6 @@
 //! High-level operations must report tmux failures while raw commands retain status.
 
+use std::ffi::OsStr;
 use std::time::{Duration, Instant};
 
 use rstmux::clients::{Menu, MenuItem, MenuOptions};
@@ -19,7 +20,7 @@ fn rejected_option_value_is_an_error_but_raw_status_is_inspectable() {
     let result = session.options().set_with(
         "mouse",
         SetOptionOptions {
-            value: Some("not-a-boolean".to_string()),
+            value: Some("not-a-boolean".into()),
             ..Default::default()
         },
     );
@@ -190,7 +191,7 @@ fn nested_commands_preserve_argument_boundaries() {
             .unwrap()
             .effective
             .as_deref(),
-        Some(value)
+        Some(OsStr::new(value))
     );
     assert_eq!(
         fixture
@@ -199,7 +200,7 @@ fn nested_commands_preserve_argument_boundaries() {
             .unwrap()
             .effective
             .as_deref(),
-        Some("")
+        Some(OsStr::new(""))
     );
 
     let then_command = Command::with_args("set-option", &["-g", "@branch", value]).unwrap();
@@ -214,7 +215,7 @@ fn nested_commands_preserve_argument_boundaries() {
             .unwrap()
             .effective
             .as_deref(),
-        Some(value)
+        Some(OsStr::new(value))
     );
     fixture
         .if_format("0", &then_command, Some(&else_command))
@@ -226,7 +227,7 @@ fn nested_commands_preserve_argument_boundaries() {
             .unwrap()
             .effective
             .as_deref(),
-        Some("")
+        Some(OsStr::new(""))
     );
 }
 

@@ -1,6 +1,7 @@
 //! End-to-end regressions for defects found by comparing rstmux against gotmux and
 //! against live tmux behavior.
 
+use std::ffi::OsStr;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -68,7 +69,7 @@ fn user_text_is_not_format_expanded() {
         server
             .format(Some(pane.id().as_str()), "#{pane_title}")
             .unwrap(),
-        "T#{session_name} ~/x $HOME"
+        b"T#{session_name} ~/x $HOME"
     );
 
     let other = pane.split(Default::default()).unwrap();
@@ -202,7 +203,7 @@ fn option_listings_are_decoded_like_get() {
     assert_eq!(listed.value.as_deref(), Some("a \"b\" ~/c"));
     assert_eq!(
         options.user("@rstmux-list").unwrap().effective.as_deref(),
-        Some("a \"b\" ~/c")
+        Some(OsStr::new("a \"b\" ~/c"))
     );
 }
 
@@ -459,7 +460,7 @@ fn stderr_is_redacted_from_error_display() {
         .set_with(
             "pane-base-index",
             SetOptionOptions {
-                value: Some(secret.to_string()),
+                value: Some(secret.into()),
                 ..Default::default()
             },
         )

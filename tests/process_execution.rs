@@ -91,7 +91,7 @@ fn native_socket_config_and_command_paths_reach_the_process() {
     )
     .unwrap();
     let mut command = Command::new("source-file").unwrap();
-    command.arg_path(&path).unwrap();
+    command.arg_os(&path).unwrap();
     let output = server.run(&command).unwrap();
     let lines: Vec<_> = output.stdout.split(|byte| return *byte == b'\n').collect();
     assert!(lines.contains(&socket.as_os_str().as_bytes()));

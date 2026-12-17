@@ -4,6 +4,7 @@ use rstmux::command::{Command, CommandSequence};
 use rstmux::input::Key;
 use rstmux::testing::TmuxTestServer;
 use rstmux::{BindOptions, BindingsOptions, UnbindOptions};
+use std::ffi::OsStr;
 
 #[test]
 fn test_global_hooks() {
@@ -28,7 +29,7 @@ fn test_global_hooks() {
     hooks.run("session-created").unwrap();
 
     let opt_val = server.global_session_options().user("@hook_fired").unwrap();
-    assert_eq!(opt_val.effective.as_deref(), Some("1"));
+    assert_eq!(opt_val.effective.as_deref(), Some(OsStr::new("1")));
 
     // Unset hook
     hooks.unset("session-created").unwrap();

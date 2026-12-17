@@ -14,7 +14,9 @@ use crate::error::{Effect, Error, Outcome, Result, StepOutcome};
 use crate::executor::OperationBudget;
 use crate::guard::{self, GuardScope, GuardSet};
 use crate::server::Server;
-use crate::wire::{parse_words, valid_string};
+use crate::wire::{parse_byte_words, parse_words};
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 /// Native or selected scope of a configuration option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -87,7 +89,7 @@ pub struct ArrayUpdateResult {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SetOptionOptions {
     /// Value to assign, or `None` for native toggle behavior.
-    pub value: Option<String>,
+    pub value: Option<OsString>,
     /// Append to the existing value.
     pub append: bool,
     /// Expand tmux formats in the value.
@@ -190,26 +192,26 @@ pub(crate) fn known_array(name: &str) -> bool {
 }
 
 /// Decodes one scalar response without collapsing present-empty into absence.
-pub(crate) fn parse_scalar(output: &str, name: &str) -> Result<Option<String>> {
+pub(crate) fn parse_scalar(output: &str, name: &str) -> Result<Option<OsString>> {
     if output.is_empty() {
         return Ok(None);
     }
     let output = output.strip_suffix('\n').ok_or_else(|| {
         return Error::Protocol("unterminated scalar option response".to_string());
     })?;
-    let mut words = parse_words(output).map_err(|error| {
+    let mut words = parse_byte_words(output).map_err(|error| {
         return Error::protocol_source("malformed scalar option response", error);
     })?;
     if words.len() != 2
         || !words.first().is_some_and(|word| {
-            return word.strip_suffix('*').unwrap_or(word) == name;
+            return word.strip_suffix(b"*").unwrap_or(word) == name.as_bytes();
         })
     {
         return Err(Error::Protocol(format!(
             "malformed scalar option response for {name}"
         )));
     }
-    return Ok(words.pop());
+    return Ok(words.pop().map(OsString::from_vec));
 }
 
 #[derive(Debug, Clone)]
@@ -248,7 +250,7 @@ impl OptionTarget {
         return Ok(());
     }
 
-    fn get(&self, name: &str) -> Result<OptionValue<String>> {
+    fn get(&self, name: &str) -> Result<OptionValue<OsString>> {
         self.require_reads()?;
         // A separate fixed line is unambiguous: every nonempty scalar reply begins
         // with its validated name, and embedded newlines are quoted by tmux.
@@ -292,13 +294,15 @@ impl OptionTarget {
         args.push("--".to_string());
         args.push(name.to_string());
 
+        let mut command = Command::with_args("set-option", &args)?;
+
         if let Some(value) = opts.value {
-            if !valid_string(&value) {
+            if value.as_bytes().contains(&0) {
                 return Err(Error::InvalidArgument("value contains NUL".to_string()));
             }
-            args.push(value);
+            command.arg_os(value)?;
         }
-        return Command::with_args("set-option", &args);
+        return Ok(command);
     }
 
     fn set(&self, name: &str, opts: SetOptionOptions) -> Result<()> {
@@ -389,7 +393,7 @@ impl OptionTarget {
                 Some(value) => self.set_command(
                     &indexed,
                     SetOptionOptions {
-                        value: Some(value.clone()),
+                        value: Some(OsString::from(value)),
                         ..Default::default()
                     },
                 )?,
@@ -514,7 +518,7 @@ impl OptionTarget {
         name: &str,
         local: &str,
         effective: &str,
-    ) -> Result<OptionValue<String>> {
+    ) -> Result<OptionValue<OsString>> {
         let (base, _) = validate_name(name)?;
         let local = parse_scalar(local, name)?;
         let effective = parse_scalar(effective, name)?;
@@ -569,6 +573,10 @@ pub(crate) fn parse_option_list(output: &str) -> Vec<OptionEntry> {
     return entries;
 }
 
+fn option_text(value: OsString) -> Result<String> {
+    return String::from_utf8(value.into_vec()).map_err(Error::RecordEncoding);
+}
+
 fn existing() -> RunOptions {
     return RunOptions {
         start: StartPolicy::ExistingOnly,
@@ -579,20 +587,23 @@ fn existing() -> RunOptions {
 macro_rules! generic_options {
     ($receiver:ident) => {
         impl $receiver {
-            /// Reads a scalar option's local and effective values.
+            /// Reads a scalar option's local and effective values as native bytes.
             /// # Errors
             /// Rejects invalid names, arrays, malformed replies, and failed queries.
-            pub fn get(&self, name: &str) -> Result<OptionValue<String>> {
+            pub fn get(&self, name: &str) -> Result<OptionValue<OsString>> {
                 return self.target.get(name);
             }
-            /// Sets a scalar or indexed option.
+            fn text(&self, name: &str) -> Result<OptionValue<String>> {
+                return self.get(name)?.try_map(option_text);
+            }
+            /// Sets a scalar or indexed option to native bytes.
             /// # Errors
             /// Rejects invalid names or values and native mutation failures.
-            pub fn set(&self, name: &str, value: &str) -> Result<()> {
+            pub fn set(&self, name: &str, value: impl AsRef<OsStr>) -> Result<()> {
                 return self.set_with(
                     name,
                     SetOptionOptions {
-                        value: Some(value.to_string()),
+                        value: Some(value.as_ref().to_owned()),
                         ..Default::default()
                     },
                 );
@@ -618,14 +629,14 @@ macro_rules! generic_options {
             /// Reads an explicitly prefixed user option.
             /// # Errors
             /// Requires an explicit valid `@` name and a valid scalar response.
-            pub fn user(&self, name: &str) -> Result<OptionValue<String>> {
+            pub fn user(&self, name: &str) -> Result<OptionValue<OsString>> {
                 validate_user(name)?;
                 return self.get(name);
             }
             /// Sets an explicitly prefixed user option.
             /// # Errors
             /// Requires a valid `@` name and NUL-free value.
-            pub fn set_user(&self, name: &str, value: &str) -> Result<()> {
+            pub fn set_user(&self, name: &str, value: impl AsRef<OsStr>) -> Result<()> {
                 validate_user(name)?;
                 return self.set(name, value);
             }

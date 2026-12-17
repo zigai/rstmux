@@ -1,21 +1,26 @@
 //! Ordered, preflight-guarded typed mutations.
 
+use std::ffi::OsStr;
+
 use crate::buffers::{BufferRef, PasteOptions};
 use crate::command::{Command, CommandSequence, RunOptions};
 use crate::config::StartPolicy;
 use crate::create::{RespawnOptions, Size, build_program_args};
 use crate::environment::EnvironmentScope;
-use crate::error::{Effect, Error, Outcome, Result};
+use crate::error::{Effect, Error, Outcome, Result, StepOutcome};
 use crate::executor::OperationBudget;
 use crate::guard::{self, GuardScope, GuardSet};
 use crate::handles::{Client, Pane, Session, Window};
+use crate::hooks::HookScope;
 use crate::input::{Key, SendKeysOptions};
 use crate::layout::Layout;
 use crate::options::{OptionTarget, Scope, SetOptionOptions, UnsetOptionOptions, validate_user};
 use crate::read::{EnvironmentReadTarget, OptionReadTarget};
 use crate::records::{ClientInfo, PaneInfo};
 use crate::server::{ReplyMode, Server, ServerIdentity, Transport};
-use crate::wire::{literal_format, valid_session_name, valid_string, valid_window_name};
+use crate::wire::{
+    fits_client_command, literal_format, valid_session_name, valid_string, valid_window_name,
+};
 
 /// Client switching flags.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -503,14 +508,14 @@ impl Batch {
         self,
         target: OptionReadTarget,
         name: &str,
-        value: &str,
+        value: impl AsRef<OsStr>,
     ) -> Result<Self> {
         validate_user(name)?;
         return self.set_option(
             target,
             name,
             SetOptionOptions {
-                value: Some(value.to_string()),
+                value: Some(value.as_ref().to_owned()),
                 ..Default::default()
             },
         );
@@ -594,51 +599,81 @@ impl Batch {
         return Ok(self.add(cmd));
     }
 
-    /// Execute once, preserving effects of any earlier commands on native rejection.
+    /// Queue installing `command` on `hook` in `scope`, such as `after-new-window[3]`.
     ///
     /// # Errors
     ///
-    /// Returns an error if guards fail, limits are exceeded, or dispatch fails. Commands
-    /// executed before a failure can retain their effects.
+    /// Returns an error for an invalid hook name, a scope mismatch, invalid command text, or
+    /// a scope of another server.
+    pub fn set_hook(
+        self,
+        scope: &HookScope,
+        hook: &str,
+        command: &CommandSequence,
+    ) -> Result<Self> {
+        self.require_server(scope.server())?;
+        let cmd = scope.set_command(hook, command).map_err(not_sent)?;
+        return Ok(self.add(cmd));
+    }
+
+    /// Queue removing `hook` in `scope`, such as `after-new-window[3]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid hook name, a scope mismatch, or a scope of another
+    /// server.
+    pub fn unset_hook(self, scope: &HookScope, hook: &str) -> Result<Self> {
+        self.require_server(scope.server())?;
+        let cmd = scope.unset_command(hook).map_err(not_sent)?;
+        return Ok(self.add(cmd));
+    }
+
+    fn require_server(&self, server: &Server) -> Result<()> {
+        if server.endpoint() != self.server.endpoint() {
+            return Err(not_sent(Error::InvalidArgument(
+                "hook scope belongs to another server".to_string(),
+            )));
+        }
+        return Ok(());
+    }
+
+    /// Execute in order, in as few tmux command lists as tmux's client command limits allow.
+    ///
+    /// Every command list carries the batch's guards; a batch that needs more than one is
+    /// pinned to the daemon that answers first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if guards fail, limits are exceeded, or dispatch fails. tmux stops a
+    /// command list at its first failure, and command lists that already ran keep their
+    /// effects; the error's [`Outcome::steps`] reports each queued command.
     pub fn run(mut self) -> Result<()> {
         if self.commands.is_empty() {
             return Ok(());
         }
         let budget = OperationBudget::new(self.server.limits())?;
-
-        if self.input.is_some() {
-            let identity = self.server.probe_budget(&budget)?.identity;
-            self.guards.add_identity(&identity)?;
-        }
         let split = self
             .input
             .as_ref()
             .map_or(self.commands.len(), |(i, _)| return i + 1);
-        let (prefix, suffix) = self.commands.split_at_checked(split).ok_or_else(|| {
-            return Error::Protocol("invalid batch input position".to_string());
-        })?;
-        let first = guard::wrap(&CommandSequence::new(prefix.to_vec()), &self.guards)?;
-        let second = if suffix.is_empty() {
-            None
-        } else {
-            Some(guard::wrap(
-                &CommandSequence::new(suffix.to_vec()),
-                &self.guards.identity_only(),
-            )?)
-        };
-        // Preflight both phases and stdin together before dispatching either.
-        use std::os::unix::ffi::OsStrExt;
-        let cost = |cmd: &Command| -> usize {
-            return self
-                .server
-                .base_args(StartPolicy::ExistingOnly)
-                .iter()
-                .chain(cmd.wire_args().iter())
-                .map(|a| return a.as_os_str().as_bytes().len())
-                .sum();
-        };
-        let total = cost(&first)
-            .saturating_add(second.as_ref().map_or(0, cost))
+        if split > self.commands.len() {
+            return Err(Error::Protocol("invalid batch input position".to_string()));
+        }
+
+        let mut parts = self.parts(split)?;
+
+        if (self.input.is_some() || parts.len() > 1) && !self.guards.has_identity() {
+            let identity = self.server.probe_budget(&budget)?.identity;
+            self.guards.add_identity(&identity)?;
+            parts = self.parts(split)?;
+        }
+
+        // Preflight every command list and stdin together before dispatching any.
+        let total = parts
+            .iter()
+            .flat_map(|part| return part.command.wire_args())
+            .chain(self.server.base_args(StartPolicy::ExistingOnly))
+            .fold(0usize, |size, arg| return size.saturating_add(arg.len()))
             .saturating_add(
                 self.input
                     .as_ref()
@@ -647,18 +682,125 @@ impl Batch {
         if total > budget.remaining_input() {
             return Err(Error::InputLimit.into_operation("batch", Outcome::new(Effect::NotSent)));
         }
-        execute(
-            &self.server,
-            first,
-            self.input.map(|(_, bytes)| return bytes),
-            &budget,
-            self.guards.scope(),
-        )?;
-        if let Some(second) = second {
-            execute(&self.server, second, None, &budget, GuardScope::Server)?;
+
+        let mut input = self.input.take().map(|(_, bytes)| return bytes);
+        let mut steps = (0..self.commands.len())
+            .map(|index| {
+                return StepOutcome {
+                    index,
+                    effect: Effect::NotSent,
+                };
+            })
+            .collect::<Vec<_>>();
+
+        for part in parts {
+            let part_input = if part.input { input.take() } else { None };
+            let range = part.start..part.start + part.len;
+            if let Err(error) = execute(&self.server, part.command, part_input, &budget, part.scope)
+            {
+                let effect = error.outcome().map_or(Effect::Unknown, |o| return o.effect);
+                for step in steps.get_mut(range).unwrap_or_default() {
+                    step.effect = effect;
+                }
+
+                let aggregate = if part.start > 0 && effect == Effect::NotSent {
+                    Effect::Unknown
+                } else {
+                    effect
+                };
+                return Err(batch_error(
+                    error,
+                    Outcome::new(aggregate).with_steps(steps),
+                ));
+            }
+
+            for step in steps.get_mut(range).unwrap_or_default() {
+                step.effect = Effect::Confirmed;
+            }
         }
         return Ok(());
     }
+
+    fn parts(&self, split: usize) -> Result<Vec<Part>> {
+        let (prefix, suffix) = self.commands.split_at_checked(split).ok_or_else(|| {
+            return Error::Protocol("invalid batch input position".to_string());
+        })?;
+        let mut parts = self.chunk(prefix, 0, &self.guards)?;
+
+        if self.input.is_some()
+            && let Some(last) = parts.last_mut()
+        {
+            last.input = true;
+        }
+        if !suffix.is_empty() {
+            parts.extend(self.chunk(suffix, split, &self.guards.identity_only())?);
+        }
+        return Ok(parts);
+    }
+
+    fn chunk(&self, commands: &[Command], start: usize, guards: &GuardSet) -> Result<Vec<Part>> {
+        let wrap = |commands: &[Command]| {
+            return guard::wrap(&CommandSequence::new(commands.to_vec()), guards);
+        };
+        if self.server.transport() == Transport::Control {
+            return Ok(vec![Part {
+                start,
+                len: commands.len(),
+                command: wrap(commands)?,
+                scope: guards.scope(),
+                input: false,
+            }]);
+        }
+
+        let mut parts = Vec::new();
+        let mut from = 0;
+
+        while from < commands.len() {
+            let mut to = from.saturating_add(1);
+            let mut command = wrap(commands.get(from..to).unwrap_or_default())?;
+            if !fits_client_command(&command.wire_args()) {
+                return Err(not_sent(Error::InputLimit));
+            }
+            while let Some(candidate) = commands.get(from..to.saturating_add(1)) {
+                let wrapped = wrap(candidate)?;
+                if !fits_client_command(&wrapped.wire_args()) {
+                    break;
+                }
+                command = wrapped;
+                to = to.saturating_add(1);
+            }
+            parts.push(Part {
+                start: start.saturating_add(from),
+                len: to.saturating_sub(from),
+                command,
+                scope: guards.scope(),
+                input: false,
+            });
+            from = to;
+        }
+        return Ok(parts);
+    }
+}
+
+struct Part {
+    start: usize,
+    len: usize,
+    command: Command,
+    scope: GuardScope,
+    input: bool,
+}
+
+fn batch_error(error: Error, outcome: Outcome) -> Error {
+    return match error {
+        Error::Operation {
+            operation, source, ..
+        } if operation == "batch" => Error::Operation {
+            operation,
+            outcome,
+            source,
+        },
+        other => other.into_operation("batch", outcome),
+    };
 }
 
 fn not_sent(error: Error) -> Error {

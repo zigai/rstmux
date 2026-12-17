@@ -1,5 +1,6 @@
 //! Integration tests for control mode (`-C` / `-CC`) streaming and event notifications.
 
+use std::ffi::OsStr;
 use std::time::Duration;
 
 use rstmux::command::Command;
@@ -94,7 +95,7 @@ fn typed_control_operations_and_explicit_subprocess_lifetime() {
             .unwrap()
             .effective
             .as_deref(),
-        Some("present")
+        Some(OsStr::new("present"))
     );
     assert_eq!(
         subprocess.probe().unwrap().identity,

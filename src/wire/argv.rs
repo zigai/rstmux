@@ -2,7 +2,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::str::from_utf8;
 
 use crate::error::{Error, Result};
@@ -77,14 +77,27 @@ pub(crate) fn literal_time_format(s: &str) -> String {
     return literal_format(s).replace('%', "%%");
 }
 
-/// Protects literal path bytes from tmux format expansion.
-pub(crate) fn literal_format_path(path: &Path) -> Result<PathBuf> {
-    if path_contains_nul(path) {
-        return Err(Error::InvalidArgument("path contains NUL".to_string()));
+// tmux's client sends a command's arguments in one 16 KiB message, which also carries its
+// framing, and its server rejects a command with more than 1000 arguments.
+const CLIENT_COMMAND_BYTES: usize = 12 << 10;
+const CLIENT_COMMAND_ARGS: usize = 1000;
+
+/// Whether one tmux client invocation can send these command arguments.
+pub(crate) fn fits_client_command(args: &[OsString]) -> bool {
+    let bytes = args.iter().fold(0usize, |size, arg| {
+        return size.saturating_add(arg.len()).saturating_add(1);
+    });
+    return args.len() <= CLIENT_COMMAND_ARGS && bytes <= CLIENT_COMMAND_BYTES;
+}
+
+/// Protects literal native bytes, such as a path, from tmux format expansion.
+pub(crate) fn literal_format_os(value: &OsStr) -> Result<OsString> {
+    let bytes = value.as_bytes();
+    if bytes.contains(&0) {
+        return Err(Error::InvalidArgument("value contains NUL".to_string()));
     }
-    let bytes = path.as_os_str().as_bytes();
     if !bytes.contains(&b'#') {
-        return Ok(path.to_path_buf());
+        return Ok(value.to_owned());
     }
     let mut out = Vec::with_capacity(bytes.len());
     for &byte in bytes {
@@ -94,7 +107,7 @@ pub(crate) fn literal_format_path(path: &Path) -> Result<PathBuf> {
             out.push(byte);
         }
     }
-    return Ok(PathBuf::from(OsString::from_vec(out)));
+    return Ok(OsString::from_vec(out));
 }
 
 // Printable ASCII passes through inside double quotes except the bytes tmux's parser
@@ -290,11 +303,11 @@ mod tests {
 
     #[test]
     fn literal_path_formats_preserve_non_utf8_bytes() {
-        let path = Path::new(OsStr::from_bytes(b"/native/\xff#{pane_id}#"));
+        let path = OsStr::from_bytes(b"/native/\xff#{pane_id}#");
         assert_eq!(
-            literal_format_path(path).unwrap().as_os_str().as_bytes(),
+            literal_format_os(path).unwrap().as_bytes(),
             b"/native/\xff#{a:35}{pane_id}#{a:35}"
         );
-        assert!(literal_format_path(Path::new(OsStr::from_bytes(b"x\0#"))).is_err());
+        assert!(literal_format_os(OsStr::from_bytes(b"x\0#")).is_err());
     }
 }

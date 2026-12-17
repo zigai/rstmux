@@ -1,6 +1,7 @@
 //! Integration tests for UI dialogs, menus, popups, and prompts.
 
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
 use std::sync::mpsc::{self, Receiver};
@@ -345,7 +346,7 @@ fn menu_selected_style_accepts_native_style_and_preserves_selection() {
             .unwrap()
             .effective
             .as_deref(),
-        Some("chosen")
+        Some(OsStr::new("chosen"))
     );
     pty.close();
 }

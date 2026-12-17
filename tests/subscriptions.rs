@@ -411,7 +411,7 @@ fn test_subscription_value_preserves_line_breaks() {
         .set_with(
             "@multi",
             SetOptionOptions {
-                value: Some(expected.to_string()),
+                value: Some(expected.into()),
                 ..Default::default()
             },
         )

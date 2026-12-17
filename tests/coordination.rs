@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 use std::env;
+use std::error::Error as StdError;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::PathBuf;
 use std::thread;
@@ -13,7 +15,8 @@ use rstmux::control::ControlOptions;
 use rstmux::coordination::{RunShellOptions, SourceOptions};
 use rstmux::create::{NewSessionOptions, Program};
 use rstmux::testing::TmuxTestServer;
-use rstmux::{Error, Server};
+use rstmux::{ChannelWait, Error, Server};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use tempfile::NamedTempFile;
 
 #[test]
@@ -69,6 +72,78 @@ fn wait_for_uses_the_caller_deadline_instead_of_command_timeout() {
     ));
 }
 
+fn exited(wait: &ChannelWait, timeout: Duration) -> Result<bool, Box<dyn StdError>> {
+    let mut fds = [PollFd::new(wait, PollFlags::IN)];
+    let timeout = Timespec::try_from(timeout)?;
+    return Ok(poll(&mut fds, Some(&timeout))? > 0);
+}
+
+#[test]
+fn spawned_wait_becomes_readable_only_after_signal() {
+    let server = TmuxTestServer::new().unwrap();
+    let wait = server.spawn_wait_for("spawned").unwrap();
+
+    assert!(!exited(&wait, Duration::from_millis(200)).unwrap());
+    server.signal("spawned").unwrap();
+    assert!(exited(&wait, Duration::from_secs(2)).unwrap());
+    wait.wait(Instant::now() + Duration::from_secs(2)).unwrap();
+}
+
+#[test]
+fn spawned_wait_returns_signal_sent_before_it_was_polled() {
+    let server = TmuxTestServer::new().unwrap();
+    let wait = server.spawn_wait_for("early").unwrap();
+
+    thread::sleep(Duration::from_millis(100));
+
+    server.signal("early").unwrap();
+
+    wait.wait(Instant::now() + Duration::from_secs(2)).unwrap();
+}
+
+#[test]
+fn spawned_wait_times_out_at_deadline() {
+    let server = TmuxTestServer::new().unwrap();
+    let wait = server.spawn_wait_for("silent").unwrap();
+    let started = Instant::now();
+
+    assert!(matches!(
+        wait.wait(started + Duration::from_millis(150)),
+        Err(Error::Timeout)
+    ));
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn cancelled_wait_leaves_later_waiters_working() {
+    let server = TmuxTestServer::new().unwrap();
+    server.spawn_wait_for("reused").unwrap().cancel().unwrap();
+    drop(server.spawn_wait_for("reused").unwrap());
+
+    thread::sleep(Duration::from_millis(100));
+
+    let wait = server.spawn_wait_for("reused").unwrap();
+    let notifier = server.server().clone();
+    let signal = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+
+        notifier.signal("reused").unwrap();
+    });
+    wait.wait(Instant::now() + Duration::from_secs(2)).unwrap();
+
+    signal.join().unwrap();
+}
+
+#[test]
+fn spawn_wait_for_rejects_invalid_channel() {
+    let server = TmuxTestServer::new().unwrap();
+
+    assert!(matches!(
+        server.spawn_wait_for("bad channel"),
+        Err(Error::InvalidName { .. })
+    ));
+}
+
 #[test]
 fn test_lock_and_unlock() {
     let server = TmuxTestServer::new().unwrap();
@@ -98,7 +173,7 @@ fn test_source_file_and_source_text() {
         .global_session_options()
         .user("@sourced_opt")
         .unwrap();
-    assert_eq!(val.effective.as_deref(), Some("42"));
+    assert_eq!(val.effective.as_deref(), Some(OsStr::new("42")));
 
     // Test source_text via stdin
     server
@@ -112,7 +187,7 @@ fn test_source_file_and_source_text() {
         .global_session_options()
         .user("@dynamic_opt")
         .unwrap();
-    assert_eq!(val2.effective.as_deref(), Some("hello dynamic"));
+    assert_eq!(val2.effective.as_deref(), Some(OsStr::new("hello dynamic")));
 }
 
 #[test]
@@ -125,12 +200,12 @@ fn test_if_format() {
     // Condition is true (non-zero / non-empty)
     server.if_format("1", &then_cmd, Some(&else_cmd)).unwrap();
     let val = server.global_session_options().user("@if_result").unwrap();
-    assert_eq!(val.effective.as_deref(), Some("then"));
+    assert_eq!(val.effective.as_deref(), Some(OsStr::new("then")));
 
     // Condition is false (0 or empty)
     server.if_format("0", &then_cmd, Some(&else_cmd)).unwrap();
     let val2 = server.global_session_options().user("@if_result").unwrap();
-    assert_eq!(val2.effective.as_deref(), Some("else"));
+    assert_eq!(val2.effective.as_deref(), Some(OsStr::new("else")));
 }
 
 #[test]
@@ -184,7 +259,7 @@ fn if_shell_runs_literal_shell_command_and_branches() {
             .unwrap()
             .effective
             .as_deref(),
-        Some("yes")
+        Some(OsStr::new("yes"))
     );
 
     server.if_shell("false", &yes, Some(&no)).unwrap();
@@ -195,7 +270,7 @@ fn if_shell_runs_literal_shell_command_and_branches() {
             .unwrap()
             .effective
             .as_deref(),
-        Some("no")
+        Some(OsStr::new("no"))
     );
 }
 

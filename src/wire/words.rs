@@ -114,9 +114,30 @@ pub(crate) fn parse_words(text: &str) -> Result<Vec<String>> {
     return Ok(words);
 }
 
+/// Like [`parse_words`], keeping each word's bytes, which octal escapes may leave non-UTF-8.
+pub(crate) fn parse_byte_words(text: &str) -> Result<Vec<Vec<u8>>> {
+    let mut words = Vec::new();
+    let mut rest = text;
+    while let Some((word, next)) = next_byte_word(rest)? {
+        words.push(word);
+        rest = next;
+    }
+    return Ok(words);
+}
+
 /// Decodes one word without inspecting the remaining command or evaluating expansions.
 /// The returned remainder is an exact suffix, including its delimiter whitespace.
 pub(crate) fn next_word(text: &str) -> Result<Option<(String, &str)>> {
+    let Some((word, rest)) = next_byte_word(text)? else {
+        return Ok(None);
+    };
+    let word = String::from_utf8(word).map_err(|source| {
+        return Error::invalid_argument_source("invalid utf-8 word", source);
+    })?;
+    return Ok(Some((word, rest)));
+}
+
+fn next_byte_word(text: &str) -> Result<Option<(Vec<u8>, &str)>> {
     let bytes = text.as_bytes();
     let mut current = Vec::new();
     let mut quote = 0u8;
@@ -132,10 +153,7 @@ pub(crate) fn next_word(text: &str) -> Result<Option<(String, &str)>> {
 
         if quote == 0 && is_space(c) {
             if started {
-                let s = String::from_utf8(current).map_err(|source| {
-                    return Error::invalid_argument_source("invalid utf-8 word", source);
-                })?;
-                return Ok(Some((s, text.get(i..).ok_or_else(malformed)?)));
+                return Ok(Some((current, text.get(i..).ok_or_else(malformed)?)));
             }
 
             fresh = true;
@@ -200,10 +218,7 @@ pub(crate) fn next_word(text: &str) -> Result<Option<(String, &str)>> {
     }
 
     if started {
-        let s = String::from_utf8(current).map_err(|source| {
-            return Error::invalid_argument_source("invalid utf-8 word", source);
-        })?;
-        return Ok(Some((s, "")));
+        return Ok(Some((current, "")));
     }
 
     return Ok(None);

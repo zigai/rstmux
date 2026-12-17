@@ -722,7 +722,7 @@ impl Server {
                     command.arg(&text)?;
                 }
                 Err(_) => {
-                    command.arg_path(PathBuf::from(OsString::from_vec(value.into_vec())))?;
+                    command.arg_os(OsString::from_vec(value.into_vec()))?;
                 }
             }
         }

@@ -4,8 +4,11 @@ use rstmux::Error;
 use rstmux::buffers::BufferRef;
 use rstmux::control::ControlOptions;
 use rstmux::create::RespawnOptions;
+use rstmux::error::Effect;
+use rstmux::options::SetOptionOptions;
 use rstmux::read::{EnvironmentReadTarget, OptionReadTarget};
 use rstmux::testing::TmuxTestServer;
+use std::ffi::{OsStr, OsString};
 use std::{fs, thread};
 
 #[test]
@@ -36,7 +39,7 @@ fn batch_applies_ordered_mutations_and_rejects_bad_final_input() {
             .unwrap()
             .effective
             .as_deref(),
-        Some("set")
+        Some(OsStr::new("set"))
     );
     assert_eq!(
         session
@@ -249,4 +252,129 @@ fn binary_load_followed_by_paste_delivers_exact_bytes() {
         assert!(Instant::now() < deadline, "pane did not receive paste");
         thread::yield_now();
     }
+}
+
+fn user_options(batch: rstmux::Batch, count: usize, value: &str) -> rstmux::Result<rstmux::Batch> {
+    return (0..count).try_fold(batch, |batch, index| {
+        return batch.set_user_option(OptionReadTarget::Server, &format!("@split{index}"), value);
+    });
+}
+
+fn user_option_values(
+    fixture: &TmuxTestServer,
+    count: usize,
+) -> rstmux::Result<Vec<Option<OsString>>> {
+    return (0..count)
+        .map(|index| return Ok(fixture.options().user(&format!("@split{index}"))?.effective))
+        .collect();
+}
+
+#[test]
+fn batch_larger_than_one_client_command_applies_every_step() {
+    let fixture = TmuxTestServer::new().unwrap();
+    let value = "v".repeat(64);
+
+    user_options(fixture.batch(), 400, &value)
+        .unwrap()
+        .run()
+        .unwrap();
+
+    assert_eq!(
+        user_option_values(&fixture, 400).unwrap(),
+        vec![Some(OsString::from(&value)); 400]
+    );
+}
+
+#[test]
+fn batch_of_many_short_commands_applies_every_step() {
+    let fixture = TmuxTestServer::new().unwrap();
+
+    user_options(fixture.batch(), 1500, "x")
+        .unwrap()
+        .run()
+        .unwrap();
+
+    assert_eq!(
+        user_option_values(&fixture, 1500).unwrap(),
+        vec![Some(OsString::from("x")); 1500]
+    );
+}
+
+#[test]
+fn split_batch_feeds_buffer_input_to_its_write() {
+    let fixture = TmuxTestServer::new().unwrap();
+    let buffer = BufferRef::name("split-input").unwrap();
+    let value = "v".repeat(64);
+
+    let batch = user_options(fixture.batch(), 300, &value)
+        .unwrap()
+        .write_buffer(&buffer, b"payload\xff")
+        .unwrap();
+    user_options(batch, 300, &value).unwrap().run().unwrap();
+
+    assert_eq!(fixture.read_buffer(Some(&buffer)).unwrap(), b"payload\xff");
+    assert_eq!(
+        user_option_values(&fixture, 300).unwrap(),
+        vec![Some(OsString::from(&value)); 300]
+    );
+}
+
+#[test]
+fn command_over_client_limit_is_not_sent() {
+    let fixture = TmuxTestServer::new().unwrap();
+
+    let error = fixture
+        .batch()
+        .set_user_option(OptionReadTarget::Server, "@first", "set")
+        .unwrap()
+        .set_user_option(OptionReadTarget::Server, "@huge", "v".repeat(17 << 10))
+        .unwrap()
+        .run()
+        .unwrap_err();
+
+    assert!(matches!(error.root_cause(), Error::InputLimit));
+    assert_eq!(error.outcome().unwrap().effect, Effect::NotSent);
+    assert_eq!(fixture.options().user("@first").unwrap().effective, None);
+}
+
+#[test]
+fn failure_in_later_command_list_reports_each_step() {
+    let fixture = TmuxTestServer::new().unwrap();
+    let value = "v".repeat(64);
+    let applied = 300;
+
+    let error = user_options(fixture.batch(), applied, &value)
+        .unwrap()
+        .set_option(
+            OptionReadTarget::GlobalSession,
+            "status",
+            SetOptionOptions {
+                value: Some("bogus".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .set_user_option(OptionReadTarget::Server, "@after", "set")
+        .unwrap()
+        .run()
+        .unwrap_err();
+
+    let outcome = error.outcome().unwrap();
+    let steps = &outcome.steps;
+    assert_eq!(steps.len(), applied + 2);
+    let confirmed = steps
+        .iter()
+        .take_while(|step| return step.effect == Effect::Confirmed)
+        .count();
+    assert!(confirmed > 0 && confirmed < applied, "{confirmed}");
+    assert!(
+        steps[confirmed..]
+            .iter()
+            .all(|step| return step.effect == Effect::Unknown)
+    );
+    assert_eq!(
+        user_option_values(&fixture, confirmed).unwrap(),
+        vec![Some(OsString::from(&value)); confirmed]
+    );
+    assert_eq!(fixture.options().user("@after").unwrap().effective, None);
 }

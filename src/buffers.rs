@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 use crate::guard;
 use crate::read::ReadRequest;
 use crate::server::{Server, Transport};
-use crate::wire::{literal_format_path, valid_string};
+use crate::wire::{literal_format_os, valid_string};
 
 /// Identifies a tmux paste buffer by explicit name or the automatic most recent stack top.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -266,11 +266,11 @@ impl Server {
 
         // tmux expands formats in buffer file paths; `--` keeps a leading dash literal.
         let resolved = self.resolve_path(path);
-        let literal_path = literal_format_path(&resolved)?;
+        let literal_path = literal_format_os(resolved.as_os_str())?;
 
         args.push("--");
         let mut cmd = Command::with_args("load-buffer", &args)?;
-        cmd.arg_path(literal_path)?;
+        cmd.arg_os(literal_path)?;
         self.run_checked(
             &cmd,
             RunOptions {
@@ -309,11 +309,11 @@ impl Server {
 
         // tmux expands formats in buffer file paths; `--` keeps a leading dash literal.
         let resolved = self.resolve_path(path);
-        let literal_path = literal_format_path(&resolved)?;
+        let literal_path = literal_format_os(resolved.as_os_str())?;
 
         args.push("--");
         let mut cmd = Command::with_args("save-buffer", &args)?;
-        cmd.arg_path(literal_path)?;
+        cmd.arg_os(literal_path)?;
         self.run_checked(
             &cmd,
             RunOptions {

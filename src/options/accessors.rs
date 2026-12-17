@@ -943,7 +943,7 @@ impl PaneOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn allow_passthrough(&self) -> Result<OptionValue<AllowPassthrough>> {
-        return self.get("allow-passthrough")?.try_map(|value| {
+        return self.text("allow-passthrough")?.try_map(|value| {
             return Ok(AllowPassthrough::from_wire(value));
         });
     }
@@ -966,7 +966,7 @@ impl PaneOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn allow_rename(&self) -> Result<OptionValue<bool>> {
-        return self.get("allow-rename")?.try_map(parse_bool);
+        return self.text("allow-rename")?.try_map(parse_bool);
     }
     /// Sets `allow-rename`.
     ///
@@ -987,7 +987,7 @@ impl PaneOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn allow_set_title(&self) -> Result<OptionValue<bool>> {
-        return self.get("allow-set-title")?.try_map(parse_bool);
+        return self.text("allow-set-title")?.try_map(parse_bool);
     }
     /// Sets `allow-set-title`.
     ///
@@ -1008,7 +1008,7 @@ impl PaneOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn alternate_screen(&self) -> Result<OptionValue<bool>> {
-        return self.get("alternate-screen")?.try_map(parse_bool);
+        return self.text("alternate-screen")?.try_map(parse_bool);
     }
     /// Sets `alternate-screen`.
     ///
@@ -1029,7 +1029,7 @@ impl PaneOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn copy_mode_position_format(&self) -> Result<OptionValue<String>> {
-        return self.get("copy-mode-position-format");
+        return self.text("copy-mode-position-format");
     }
     /// Sets `copy-mode-position-format`.
     ///
@@ -1050,7 +1050,7 @@ impl PaneOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn cursor_colour(&self) -> Result<OptionValue<String>> {
-        return self.get("cursor-colour");
+        return self.text("cursor-colour");
     }
     /// Sets `cursor-colour`.
     ///
@@ -1071,7 +1071,7 @@ impl PaneOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn cursor_style(&self) -> Result<OptionValue<CursorStyle>> {
-        return self.get("cursor-style")?.try_map(|value| {
+        return self.text("cursor-style")?.try_map(|value| {
             return Ok(CursorStyle::from_wire(value));
         });
     }
@@ -1094,7 +1094,7 @@ impl PaneOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn pane_border_format(&self) -> Result<OptionValue<String>> {
-        return self.get("pane-border-format");
+        return self.text("pane-border-format");
     }
     /// Sets `pane-border-format`.
     ///
@@ -1115,7 +1115,7 @@ impl PaneOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn pane_scrollbars_style(&self) -> Result<OptionValue<String>> {
-        return self.get("pane-scrollbars-style");
+        return self.text("pane-scrollbars-style");
     }
     /// Sets `pane-scrollbars-style`.
     ///
@@ -1136,7 +1136,7 @@ impl PaneOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn remain_on_exit(&self) -> Result<OptionValue<RemainOnExit>> {
-        return self.get("remain-on-exit")?.try_map(|value| {
+        return self.text("remain-on-exit")?.try_map(|value| {
             return Ok(RemainOnExit::from_wire(value));
         });
     }
@@ -1159,7 +1159,7 @@ impl PaneOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn remain_on_exit_format(&self) -> Result<OptionValue<String>> {
-        return self.get("remain-on-exit-format");
+        return self.text("remain-on-exit-format");
     }
     /// Sets `remain-on-exit-format`.
     ///
@@ -1180,7 +1180,7 @@ impl PaneOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn scroll_on_clear(&self) -> Result<OptionValue<bool>> {
-        return self.get("scroll-on-clear")?.try_map(parse_bool);
+        return self.text("scroll-on-clear")?.try_map(parse_bool);
     }
     /// Sets `scroll-on-clear`.
     ///
@@ -1201,7 +1201,7 @@ impl PaneOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn synchronize_panes(&self) -> Result<OptionValue<bool>> {
-        return self.get("synchronize-panes")?.try_map(parse_bool);
+        return self.text("synchronize-panes")?.try_map(parse_bool);
     }
     /// Sets `synchronize-panes`.
     ///
@@ -1222,7 +1222,7 @@ impl PaneOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn window_active_style(&self) -> Result<OptionValue<String>> {
-        return self.get("window-active-style");
+        return self.text("window-active-style");
     }
     /// Sets `window-active-style`.
     ///
@@ -1243,7 +1243,7 @@ impl PaneOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn window_style(&self) -> Result<OptionValue<String>> {
-        return self.get("window-style");
+        return self.text("window-style");
     }
     /// Sets `window-style`.
     ///
@@ -1266,7 +1266,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn backspace(&self) -> Result<OptionValue<Key>> {
-        return self.get("backspace")?.try_map(parse_key);
+        return self.text("backspace")?.try_map(parse_key);
     }
     /// Sets `backspace`.
     ///
@@ -1287,7 +1287,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn buffer_limit(&self) -> Result<OptionValue<i64>> {
-        return self.get("buffer-limit")?.try_map(|value| {
+        return self.text("buffer-limit")?.try_map(|value| {
             return parse_integer(value, 1, 2_147_483_647);
         });
     }
@@ -1297,7 +1297,7 @@ impl ServerOptions {
     /// Returns validation or native mutation errors.
     pub fn set_buffer_limit(&self, value: i64) -> Result<()> {
         validate_integer(value, 1, 2_147_483_647)?;
-        return self.set("buffer-limit", &value.to_string());
+        return self.set("buffer-limit", value.to_string());
     }
     /// Unsets the local `buffer-limit` value, restoring inheritance.
     ///
@@ -1311,7 +1311,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn clipboard(&self) -> Result<OptionValue<Clipboard>> {
-        return self.get("set-clipboard")?.try_map(|value| {
+        return self.text("set-clipboard")?.try_map(|value| {
             return Ok(Clipboard::from_wire(value));
         });
     }
@@ -1334,7 +1334,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn copy_command(&self) -> Result<OptionValue<String>> {
-        return self.get("copy-command");
+        return self.text("copy-command");
     }
     /// Sets `copy-command`.
     ///
@@ -1355,7 +1355,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn default_client_command(&self) -> Result<OptionValue<String>> {
-        return self.get("default-client-command");
+        return self.text("default-client-command");
     }
     /// Sets `default-client-command`.
     ///
@@ -1376,7 +1376,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn default_terminal(&self) -> Result<OptionValue<String>> {
-        return self.get("default-terminal");
+        return self.text("default-terminal");
     }
     /// Sets `default-terminal`.
     ///
@@ -1397,7 +1397,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn editor(&self) -> Result<OptionValue<String>> {
-        return self.get("editor");
+        return self.text("editor");
     }
     /// Sets `editor`.
     ///
@@ -1418,7 +1418,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn escape_time(&self) -> Result<OptionValue<i64>> {
-        return self.get("escape-time")?.try_map(|value| {
+        return self.text("escape-time")?.try_map(|value| {
             return parse_integer(value, 0, 2_147_483_647);
         });
     }
@@ -1428,7 +1428,7 @@ impl ServerOptions {
     /// Returns validation or native mutation errors.
     pub fn set_escape_time(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 2_147_483_647)?;
-        return self.set("escape-time", &value.to_string());
+        return self.set("escape-time", value.to_string());
     }
     /// Unsets the local `escape-time` value, restoring inheritance.
     ///
@@ -1442,7 +1442,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn exit_empty(&self) -> Result<OptionValue<bool>> {
-        return self.get("exit-empty")?.try_map(parse_bool);
+        return self.text("exit-empty")?.try_map(parse_bool);
     }
     /// Sets `exit-empty`.
     ///
@@ -1463,7 +1463,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn exit_unattached(&self) -> Result<OptionValue<bool>> {
-        return self.get("exit-unattached")?.try_map(parse_bool);
+        return self.text("exit-unattached")?.try_map(parse_bool);
     }
     /// Sets `exit-unattached`.
     ///
@@ -1484,7 +1484,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn extended_keys(&self) -> Result<OptionValue<ExtendedKeys>> {
-        return self.get("extended-keys")?.try_map(|value| {
+        return self.text("extended-keys")?.try_map(|value| {
             return Ok(ExtendedKeys::from_wire(value));
         });
     }
@@ -1507,7 +1507,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn extended_keys_format(&self) -> Result<OptionValue<ExtendedKeysFormat>> {
-        return self.get("extended-keys-format")?.try_map(|value| {
+        return self.text("extended-keys-format")?.try_map(|value| {
             return Ok(ExtendedKeysFormat::from_wire(value));
         });
     }
@@ -1530,7 +1530,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn focus_events(&self) -> Result<OptionValue<bool>> {
-        return self.get("focus-events")?.try_map(parse_bool);
+        return self.text("focus-events")?.try_map(parse_bool);
     }
     /// Sets `focus-events`.
     ///
@@ -1551,7 +1551,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn history_file(&self) -> Result<OptionValue<String>> {
-        return self.get("history-file");
+        return self.text("history-file");
     }
     /// Sets `history-file`.
     ///
@@ -1572,7 +1572,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn input_buffer_size(&self) -> Result<OptionValue<i64>> {
-        return self.get("input-buffer-size")?.try_map(|value| {
+        return self.text("input-buffer-size")?.try_map(|value| {
             return parse_integer(value, 1_048_576, 4_294_967_295);
         });
     }
@@ -1582,7 +1582,7 @@ impl ServerOptions {
     /// Returns validation or native mutation errors.
     pub fn set_input_buffer_size(&self, value: i64) -> Result<()> {
         validate_integer(value, 1_048_576, 4_294_967_295)?;
-        return self.set("input-buffer-size", &value.to_string());
+        return self.set("input-buffer-size", value.to_string());
     }
     /// Unsets the local `input-buffer-size` value, restoring inheritance.
     ///
@@ -1596,7 +1596,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn message_limit(&self) -> Result<OptionValue<i64>> {
-        return self.get("message-limit")?.try_map(|value| {
+        return self.text("message-limit")?.try_map(|value| {
             return parse_integer(value, 0, 2_147_483_647);
         });
     }
@@ -1606,7 +1606,7 @@ impl ServerOptions {
     /// Returns validation or native mutation errors.
     pub fn set_message_limit(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 2_147_483_647)?;
-        return self.set("message-limit", &value.to_string());
+        return self.set("message-limit", value.to_string());
     }
     /// Unsets the local `message-limit` value, restoring inheritance.
     ///
@@ -1620,7 +1620,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn prefix_timeout(&self) -> Result<OptionValue<i64>> {
-        return self.get("prefix-timeout")?.try_map(|value| {
+        return self.text("prefix-timeout")?.try_map(|value| {
             return parse_integer(value, 0, 2_147_483_647);
         });
     }
@@ -1630,7 +1630,7 @@ impl ServerOptions {
     /// Returns validation or native mutation errors.
     pub fn set_prefix_timeout(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 2_147_483_647)?;
-        return self.set("prefix-timeout", &value.to_string());
+        return self.set("prefix-timeout", value.to_string());
     }
     /// Unsets the local `prefix-timeout` value, restoring inheritance.
     ///
@@ -1644,7 +1644,7 @@ impl ServerOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn prompt_history_limit(&self) -> Result<OptionValue<i64>> {
-        return self.get("prompt-history-limit")?.try_map(|value| {
+        return self.text("prompt-history-limit")?.try_map(|value| {
             return parse_integer(value, 0, 2_147_483_647);
         });
     }
@@ -1654,7 +1654,7 @@ impl ServerOptions {
     /// Returns validation or native mutation errors.
     pub fn set_prompt_history_limit(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 2_147_483_647)?;
-        return self.set("prompt-history-limit", &value.to_string());
+        return self.set("prompt-history-limit", value.to_string());
     }
     /// Unsets the local `prompt-history-limit` value, restoring inheritance.
     ///
@@ -1669,7 +1669,7 @@ impl ServerOptions {
     /// Returns query or malformed-value errors.
     pub fn variation_selector_always_wide(&self) -> Result<OptionValue<bool>> {
         return self
-            .get("variation-selector-always-wide")?
+            .text("variation-selector-always-wide")?
             .try_map(parse_bool);
     }
     /// Sets `variation-selector-always-wide`.
@@ -1696,7 +1696,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn activity_action(&self) -> Result<OptionValue<BellAction>> {
-        return self.get("activity-action")?.try_map(|value| {
+        return self.text("activity-action")?.try_map(|value| {
             return Ok(BellAction::from_wire(value));
         });
     }
@@ -1719,7 +1719,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn assume_paste_time(&self) -> Result<OptionValue<i64>> {
-        return self.get("assume-paste-time")?.try_map(|value| {
+        return self.text("assume-paste-time")?.try_map(|value| {
             return parse_integer(value, 0, 2_147_483_647);
         });
     }
@@ -1729,7 +1729,7 @@ impl SessionOptions {
     /// Returns validation or native mutation errors.
     pub fn set_assume_paste_time(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 2_147_483_647)?;
-        return self.set("assume-paste-time", &value.to_string());
+        return self.set("assume-paste-time", value.to_string());
     }
     /// Unsets the local `assume-paste-time` value, restoring inheritance.
     ///
@@ -1743,7 +1743,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn base_index(&self) -> Result<OptionValue<i64>> {
-        return self.get("base-index")?.try_map(|value| {
+        return self.text("base-index")?.try_map(|value| {
             return parse_integer(value, 0, 2_147_483_647);
         });
     }
@@ -1753,7 +1753,7 @@ impl SessionOptions {
     /// Returns validation or native mutation errors.
     pub fn set_base_index(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 2_147_483_647)?;
-        return self.set("base-index", &value.to_string());
+        return self.set("base-index", value.to_string());
     }
     /// Unsets the local `base-index` value, restoring inheritance.
     ///
@@ -1767,7 +1767,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn bell_action(&self) -> Result<OptionValue<BellAction>> {
-        return self.get("bell-action")?.try_map(|value| {
+        return self.text("bell-action")?.try_map(|value| {
             return Ok(BellAction::from_wire(value));
         });
     }
@@ -1790,7 +1790,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn default_command(&self) -> Result<OptionValue<String>> {
-        return self.get("default-command");
+        return self.text("default-command");
     }
     /// Sets `default-command`.
     ///
@@ -1811,7 +1811,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn default_shell(&self) -> Result<OptionValue<String>> {
-        return self.get("default-shell");
+        return self.text("default-shell");
     }
     /// Sets `default-shell`.
     ///
@@ -1832,7 +1832,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn default_size(&self) -> Result<OptionValue<String>> {
-        return self.get("default-size");
+        return self.text("default-size");
     }
     /// Sets `default-size`.
     ///
@@ -1853,7 +1853,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn destroy_unattached(&self) -> Result<OptionValue<DestroyUnattached>> {
-        return self.get("destroy-unattached")?.try_map(|value| {
+        return self.text("destroy-unattached")?.try_map(|value| {
             return Ok(DestroyUnattached::from_wire(value));
         });
     }
@@ -1876,7 +1876,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn detach_on_destroy(&self) -> Result<OptionValue<DetachOnDestroy>> {
-        return self.get("detach-on-destroy")?.try_map(|value| {
+        return self.text("detach-on-destroy")?.try_map(|value| {
             return Ok(DetachOnDestroy::from_wire(value));
         });
     }
@@ -1899,7 +1899,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn display_time(&self) -> Result<OptionValue<i64>> {
-        return self.get("display-time")?.try_map(|value| {
+        return self.text("display-time")?.try_map(|value| {
             return parse_integer(value, 0, 2_147_483_647);
         });
     }
@@ -1909,7 +1909,7 @@ impl SessionOptions {
     /// Returns validation or native mutation errors.
     pub fn set_display_time(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 2_147_483_647)?;
-        return self.set("display-time", &value.to_string());
+        return self.set("display-time", value.to_string());
     }
     /// Unsets the local `display-time` value, restoring inheritance.
     ///
@@ -1923,7 +1923,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn history_limit(&self) -> Result<OptionValue<i64>> {
-        return self.get("history-limit")?.try_map(|value| {
+        return self.text("history-limit")?.try_map(|value| {
             return parse_integer(value, 0, 2_147_483_647);
         });
     }
@@ -1933,7 +1933,7 @@ impl SessionOptions {
     /// Returns validation or native mutation errors.
     pub fn set_history_limit(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 2_147_483_647)?;
-        return self.set("history-limit", &value.to_string());
+        return self.set("history-limit", value.to_string());
     }
     /// Unsets the local `history-limit` value, restoring inheritance.
     ///
@@ -1947,7 +1947,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn initial_repeat_time(&self) -> Result<OptionValue<i64>> {
-        return self.get("initial-repeat-time")?.try_map(|value| {
+        return self.text("initial-repeat-time")?.try_map(|value| {
             return parse_integer(value, 0, 2_000_000);
         });
     }
@@ -1957,7 +1957,7 @@ impl SessionOptions {
     /// Returns validation or native mutation errors.
     pub fn set_initial_repeat_time(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 2_000_000)?;
-        return self.set("initial-repeat-time", &value.to_string());
+        return self.set("initial-repeat-time", value.to_string());
     }
     /// Unsets the local `initial-repeat-time` value, restoring inheritance.
     ///
@@ -1971,7 +1971,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn key_table(&self) -> Result<OptionValue<String>> {
-        return self.get("key-table");
+        return self.text("key-table");
     }
     /// Sets `key-table`.
     ///
@@ -1992,7 +1992,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn lock_after_time(&self) -> Result<OptionValue<i64>> {
-        return self.get("lock-after-time")?.try_map(|value| {
+        return self.text("lock-after-time")?.try_map(|value| {
             return parse_integer(value, 0, 2_147_483_647);
         });
     }
@@ -2002,7 +2002,7 @@ impl SessionOptions {
     /// Returns validation or native mutation errors.
     pub fn set_lock_after_time(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 2_147_483_647)?;
-        return self.set("lock-after-time", &value.to_string());
+        return self.set("lock-after-time", value.to_string());
     }
     /// Unsets the local `lock-after-time` value, restoring inheritance.
     ///
@@ -2016,7 +2016,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn lock_command(&self) -> Result<OptionValue<String>> {
-        return self.get("lock-command");
+        return self.text("lock-command");
     }
     /// Sets `lock-command`.
     ///
@@ -2037,7 +2037,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn message_command_style(&self) -> Result<OptionValue<String>> {
-        return self.get("message-command-style");
+        return self.text("message-command-style");
     }
     /// Sets `message-command-style`.
     ///
@@ -2058,7 +2058,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn message_line(&self) -> Result<OptionValue<MessageLine>> {
-        return self.get("message-line")?.try_map(|value| {
+        return self.text("message-line")?.try_map(|value| {
             return Ok(MessageLine::from_wire(value));
         });
     }
@@ -2081,7 +2081,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn message_style(&self) -> Result<OptionValue<String>> {
-        return self.get("message-style");
+        return self.text("message-style");
     }
     /// Sets `message-style`.
     ///
@@ -2102,7 +2102,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn mouse(&self) -> Result<OptionValue<bool>> {
-        return self.get("mouse")?.try_map(parse_bool);
+        return self.text("mouse")?.try_map(parse_bool);
     }
     /// Sets `mouse`.
     ///
@@ -2123,7 +2123,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn prefix(&self) -> Result<OptionValue<Key>> {
-        return self.get("prefix")?.try_map(parse_key);
+        return self.text("prefix")?.try_map(parse_key);
     }
     /// Sets `prefix`.
     ///
@@ -2144,7 +2144,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn prefix2(&self) -> Result<OptionValue<Key>> {
-        return self.get("prefix2")?.try_map(parse_key);
+        return self.text("prefix2")?.try_map(parse_key);
     }
     /// Sets `prefix2`.
     ///
@@ -2165,7 +2165,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn prompt_cursor_colour(&self) -> Result<OptionValue<String>> {
-        return self.get("prompt-cursor-colour");
+        return self.text("prompt-cursor-colour");
     }
     /// Sets `prompt-cursor-colour`.
     ///
@@ -2186,7 +2186,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn prompt_cursor_style(&self) -> Result<OptionValue<CursorStyle>> {
-        return self.get("prompt-cursor-style")?.try_map(|value| {
+        return self.text("prompt-cursor-style")?.try_map(|value| {
             return Ok(CursorStyle::from_wire(value));
         });
     }
@@ -2209,7 +2209,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn renumber_windows(&self) -> Result<OptionValue<bool>> {
-        return self.get("renumber-windows")?.try_map(parse_bool);
+        return self.text("renumber-windows")?.try_map(parse_bool);
     }
     /// Sets `renumber-windows`.
     ///
@@ -2230,7 +2230,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn repeat_time(&self) -> Result<OptionValue<i64>> {
-        return self.get("repeat-time")?.try_map(|value| {
+        return self.text("repeat-time")?.try_map(|value| {
             return parse_integer(value, 0, 2_000_000);
         });
     }
@@ -2240,7 +2240,7 @@ impl SessionOptions {
     /// Returns validation or native mutation errors.
     pub fn set_repeat_time(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 2_000_000)?;
-        return self.set("repeat-time", &value.to_string());
+        return self.set("repeat-time", value.to_string());
     }
     /// Unsets the local `repeat-time` value, restoring inheritance.
     ///
@@ -2254,7 +2254,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn silence_action(&self) -> Result<OptionValue<BellAction>> {
-        return self.get("silence-action")?.try_map(|value| {
+        return self.text("silence-action")?.try_map(|value| {
             return Ok(BellAction::from_wire(value));
         });
     }
@@ -2277,7 +2277,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn status(&self) -> Result<OptionValue<Status>> {
-        return self.get("status")?.try_map(|value| {
+        return self.text("status")?.try_map(|value| {
             return Ok(Status::from_wire(value));
         });
     }
@@ -2300,7 +2300,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn status_bg(&self) -> Result<OptionValue<String>> {
-        return self.get("status-bg");
+        return self.text("status-bg");
     }
     /// Sets `status-bg`.
     ///
@@ -2321,7 +2321,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn status_fg(&self) -> Result<OptionValue<String>> {
-        return self.get("status-fg");
+        return self.text("status-fg");
     }
     /// Sets `status-fg`.
     ///
@@ -2342,7 +2342,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn status_interval(&self) -> Result<OptionValue<i64>> {
-        return self.get("status-interval")?.try_map(|value| {
+        return self.text("status-interval")?.try_map(|value| {
             return parse_integer(value, 0, 2_147_483_647);
         });
     }
@@ -2352,7 +2352,7 @@ impl SessionOptions {
     /// Returns validation or native mutation errors.
     pub fn set_status_interval(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 2_147_483_647)?;
-        return self.set("status-interval", &value.to_string());
+        return self.set("status-interval", value.to_string());
     }
     /// Unsets the local `status-interval` value, restoring inheritance.
     ///
@@ -2366,7 +2366,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn status_justify(&self) -> Result<OptionValue<StatusJustify>> {
-        return self.get("status-justify")?.try_map(|value| {
+        return self.text("status-justify")?.try_map(|value| {
             return Ok(StatusJustify::from_wire(value));
         });
     }
@@ -2389,7 +2389,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn status_keys(&self) -> Result<OptionValue<StatusKeys>> {
-        return self.get("status-keys")?.try_map(|value| {
+        return self.text("status-keys")?.try_map(|value| {
             return Ok(StatusKeys::from_wire(value));
         });
     }
@@ -2412,7 +2412,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn status_left(&self) -> Result<OptionValue<String>> {
-        return self.get("status-left");
+        return self.text("status-left");
     }
     /// Sets `status-left`.
     ///
@@ -2433,7 +2433,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn status_left_length(&self) -> Result<OptionValue<i64>> {
-        return self.get("status-left-length")?.try_map(|value| {
+        return self.text("status-left-length")?.try_map(|value| {
             return parse_integer(value, 0, 32_767);
         });
     }
@@ -2443,7 +2443,7 @@ impl SessionOptions {
     /// Returns validation or native mutation errors.
     pub fn set_status_left_length(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 32_767)?;
-        return self.set("status-left-length", &value.to_string());
+        return self.set("status-left-length", value.to_string());
     }
     /// Unsets the local `status-left-length` value, restoring inheritance.
     ///
@@ -2457,7 +2457,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn status_left_style(&self) -> Result<OptionValue<String>> {
-        return self.get("status-left-style");
+        return self.text("status-left-style");
     }
     /// Sets `status-left-style`.
     ///
@@ -2478,7 +2478,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn status_position(&self) -> Result<OptionValue<StatusPosition>> {
-        return self.get("status-position")?.try_map(|value| {
+        return self.text("status-position")?.try_map(|value| {
             return Ok(StatusPosition::from_wire(value));
         });
     }
@@ -2501,7 +2501,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn status_right(&self) -> Result<OptionValue<String>> {
-        return self.get("status-right");
+        return self.text("status-right");
     }
     /// Sets `status-right`.
     ///
@@ -2522,7 +2522,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn status_right_length(&self) -> Result<OptionValue<i64>> {
-        return self.get("status-right-length")?.try_map(|value| {
+        return self.text("status-right-length")?.try_map(|value| {
             return parse_integer(value, 0, 32_767);
         });
     }
@@ -2532,7 +2532,7 @@ impl SessionOptions {
     /// Returns validation or native mutation errors.
     pub fn set_status_right_length(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 32_767)?;
-        return self.set("status-right-length", &value.to_string());
+        return self.set("status-right-length", value.to_string());
     }
     /// Unsets the local `status-right-length` value, restoring inheritance.
     ///
@@ -2546,7 +2546,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn status_right_style(&self) -> Result<OptionValue<String>> {
-        return self.get("status-right-style");
+        return self.text("status-right-style");
     }
     /// Sets `status-right-style`.
     ///
@@ -2567,7 +2567,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn status_style(&self) -> Result<OptionValue<String>> {
-        return self.get("status-style");
+        return self.text("status-style");
     }
     /// Sets `status-style`.
     ///
@@ -2588,7 +2588,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn titles(&self) -> Result<OptionValue<bool>> {
-        return self.get("set-titles")?.try_map(parse_bool);
+        return self.text("set-titles")?.try_map(parse_bool);
     }
     /// Sets `set-titles`.
     ///
@@ -2609,7 +2609,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn titles_string(&self) -> Result<OptionValue<String>> {
-        return self.get("set-titles-string");
+        return self.text("set-titles-string");
     }
     /// Sets `set-titles-string`.
     ///
@@ -2630,7 +2630,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn visual_activity(&self) -> Result<OptionValue<VisualBell>> {
-        return self.get("visual-activity")?.try_map(|value| {
+        return self.text("visual-activity")?.try_map(|value| {
             return Ok(VisualBell::from_wire(value));
         });
     }
@@ -2653,7 +2653,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn visual_bell(&self) -> Result<OptionValue<VisualBell>> {
-        return self.get("visual-bell")?.try_map(|value| {
+        return self.text("visual-bell")?.try_map(|value| {
             return Ok(VisualBell::from_wire(value));
         });
     }
@@ -2676,7 +2676,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn visual_silence(&self) -> Result<OptionValue<VisualBell>> {
-        return self.get("visual-silence")?.try_map(|value| {
+        return self.text("visual-silence")?.try_map(|value| {
             return Ok(VisualBell::from_wire(value));
         });
     }
@@ -2699,7 +2699,7 @@ impl SessionOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn word_separators(&self) -> Result<OptionValue<String>> {
-        return self.get("word-separators");
+        return self.text("word-separators");
     }
     /// Sets `word-separators`.
     ///
@@ -2722,7 +2722,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn aggressive_resize(&self) -> Result<OptionValue<bool>> {
-        return self.get("aggressive-resize")?.try_map(parse_bool);
+        return self.text("aggressive-resize")?.try_map(parse_bool);
     }
     /// Sets `aggressive-resize`.
     ///
@@ -2743,7 +2743,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn allow_passthrough(&self) -> Result<OptionValue<AllowPassthrough>> {
-        return self.get("allow-passthrough")?.try_map(|value| {
+        return self.text("allow-passthrough")?.try_map(|value| {
             return Ok(AllowPassthrough::from_wire(value));
         });
     }
@@ -2766,7 +2766,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn allow_rename(&self) -> Result<OptionValue<bool>> {
-        return self.get("allow-rename")?.try_map(parse_bool);
+        return self.text("allow-rename")?.try_map(parse_bool);
     }
     /// Sets `allow-rename`.
     ///
@@ -2787,7 +2787,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn allow_set_title(&self) -> Result<OptionValue<bool>> {
-        return self.get("allow-set-title")?.try_map(parse_bool);
+        return self.text("allow-set-title")?.try_map(parse_bool);
     }
     /// Sets `allow-set-title`.
     ///
@@ -2808,7 +2808,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn alternate_screen(&self) -> Result<OptionValue<bool>> {
-        return self.get("alternate-screen")?.try_map(parse_bool);
+        return self.text("alternate-screen")?.try_map(parse_bool);
     }
     /// Sets `alternate-screen`.
     ///
@@ -2829,7 +2829,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn automatic_rename(&self) -> Result<OptionValue<bool>> {
-        return self.get("automatic-rename")?.try_map(parse_bool);
+        return self.text("automatic-rename")?.try_map(parse_bool);
     }
     /// Sets `automatic-rename`.
     ///
@@ -2850,7 +2850,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn automatic_rename_format(&self) -> Result<OptionValue<String>> {
-        return self.get("automatic-rename-format");
+        return self.text("automatic-rename-format");
     }
     /// Sets `automatic-rename-format`.
     ///
@@ -2871,7 +2871,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn clock_mode_colour(&self) -> Result<OptionValue<String>> {
-        return self.get("clock-mode-colour");
+        return self.text("clock-mode-colour");
     }
     /// Sets `clock-mode-colour`.
     ///
@@ -2892,7 +2892,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn clock_mode_style(&self) -> Result<OptionValue<ClockModeStyle>> {
-        return self.get("clock-mode-style")?.try_map(|value| {
+        return self.text("clock-mode-style")?.try_map(|value| {
             return Ok(ClockModeStyle::from_wire(value));
         });
     }
@@ -2915,7 +2915,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn copy_mode_current_match_style(&self) -> Result<OptionValue<String>> {
-        return self.get("copy-mode-current-match-style");
+        return self.text("copy-mode-current-match-style");
     }
     /// Sets `copy-mode-current-match-style`.
     ///
@@ -2936,7 +2936,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn copy_mode_mark_style(&self) -> Result<OptionValue<String>> {
-        return self.get("copy-mode-mark-style");
+        return self.text("copy-mode-mark-style");
     }
     /// Sets `copy-mode-mark-style`.
     ///
@@ -2957,7 +2957,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn copy_mode_match_style(&self) -> Result<OptionValue<String>> {
-        return self.get("copy-mode-match-style");
+        return self.text("copy-mode-match-style");
     }
     /// Sets `copy-mode-match-style`.
     ///
@@ -2978,7 +2978,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn copy_mode_position_format(&self) -> Result<OptionValue<String>> {
-        return self.get("copy-mode-position-format");
+        return self.text("copy-mode-position-format");
     }
     /// Sets `copy-mode-position-format`.
     ///
@@ -2999,7 +2999,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn copy_mode_position_style(&self) -> Result<OptionValue<String>> {
-        return self.get("copy-mode-position-style");
+        return self.text("copy-mode-position-style");
     }
     /// Sets `copy-mode-position-style`.
     ///
@@ -3020,7 +3020,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn copy_mode_selection_style(&self) -> Result<OptionValue<String>> {
-        return self.get("copy-mode-selection-style");
+        return self.text("copy-mode-selection-style");
     }
     /// Sets `copy-mode-selection-style`.
     ///
@@ -3041,7 +3041,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn cursor_colour(&self) -> Result<OptionValue<String>> {
-        return self.get("cursor-colour");
+        return self.text("cursor-colour");
     }
     /// Sets `cursor-colour`.
     ///
@@ -3062,7 +3062,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn cursor_style(&self) -> Result<OptionValue<CursorStyle>> {
-        return self.get("cursor-style")?.try_map(|value| {
+        return self.text("cursor-style")?.try_map(|value| {
             return Ok(CursorStyle::from_wire(value));
         });
     }
@@ -3085,7 +3085,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn fill_character(&self) -> Result<OptionValue<String>> {
-        return self.get("fill-character");
+        return self.text("fill-character");
     }
     /// Sets `fill-character`.
     ///
@@ -3106,7 +3106,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn main_pane_height(&self) -> Result<OptionValue<String>> {
-        return self.get("main-pane-height");
+        return self.text("main-pane-height");
     }
     /// Sets `main-pane-height`.
     ///
@@ -3127,7 +3127,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn main_pane_width(&self) -> Result<OptionValue<String>> {
-        return self.get("main-pane-width");
+        return self.text("main-pane-width");
     }
     /// Sets `main-pane-width`.
     ///
@@ -3148,7 +3148,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn menu_border_lines(&self) -> Result<OptionValue<MenuBorderLines>> {
-        return self.get("menu-border-lines")?.try_map(|value| {
+        return self.text("menu-border-lines")?.try_map(|value| {
             return Ok(MenuBorderLines::from_wire(value));
         });
     }
@@ -3171,7 +3171,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn menu_border_style(&self) -> Result<OptionValue<String>> {
-        return self.get("menu-border-style");
+        return self.text("menu-border-style");
     }
     /// Sets `menu-border-style`.
     ///
@@ -3192,7 +3192,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn menu_selected_style(&self) -> Result<OptionValue<String>> {
-        return self.get("menu-selected-style");
+        return self.text("menu-selected-style");
     }
     /// Sets `menu-selected-style`.
     ///
@@ -3213,7 +3213,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn menu_style(&self) -> Result<OptionValue<String>> {
-        return self.get("menu-style");
+        return self.text("menu-style");
     }
     /// Sets `menu-style`.
     ///
@@ -3234,7 +3234,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn mode_keys(&self) -> Result<OptionValue<ModeKeys>> {
-        return self.get("mode-keys")?.try_map(|value| {
+        return self.text("mode-keys")?.try_map(|value| {
             return Ok(ModeKeys::from_wire(value));
         });
     }
@@ -3257,7 +3257,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn mode_style(&self) -> Result<OptionValue<String>> {
-        return self.get("mode-style");
+        return self.text("mode-style");
     }
     /// Sets `mode-style`.
     ///
@@ -3278,7 +3278,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn monitor_activity(&self) -> Result<OptionValue<bool>> {
-        return self.get("monitor-activity")?.try_map(parse_bool);
+        return self.text("monitor-activity")?.try_map(parse_bool);
     }
     /// Sets `monitor-activity`.
     ///
@@ -3299,7 +3299,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn monitor_bell(&self) -> Result<OptionValue<bool>> {
-        return self.get("monitor-bell")?.try_map(parse_bool);
+        return self.text("monitor-bell")?.try_map(parse_bool);
     }
     /// Sets `monitor-bell`.
     ///
@@ -3320,7 +3320,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn monitor_silence(&self) -> Result<OptionValue<i64>> {
-        return self.get("monitor-silence")?.try_map(|value| {
+        return self.text("monitor-silence")?.try_map(|value| {
             return parse_integer(value, 0, 2_147_483_647);
         });
     }
@@ -3330,7 +3330,7 @@ impl WindowOptions {
     /// Returns validation or native mutation errors.
     pub fn set_monitor_silence(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 2_147_483_647)?;
-        return self.set("monitor-silence", &value.to_string());
+        return self.set("monitor-silence", value.to_string());
     }
     /// Unsets the local `monitor-silence` value, restoring inheritance.
     ///
@@ -3344,7 +3344,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn other_pane_height(&self) -> Result<OptionValue<String>> {
-        return self.get("other-pane-height");
+        return self.text("other-pane-height");
     }
     /// Sets `other-pane-height`.
     ///
@@ -3365,7 +3365,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn other_pane_width(&self) -> Result<OptionValue<String>> {
-        return self.get("other-pane-width");
+        return self.text("other-pane-width");
     }
     /// Sets `other-pane-width`.
     ///
@@ -3386,7 +3386,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn pane_active_border_style(&self) -> Result<OptionValue<String>> {
-        return self.get("pane-active-border-style");
+        return self.text("pane-active-border-style");
     }
     /// Sets `pane-active-border-style`.
     ///
@@ -3407,7 +3407,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn pane_base_index(&self) -> Result<OptionValue<i64>> {
-        return self.get("pane-base-index")?.try_map(|value| {
+        return self.text("pane-base-index")?.try_map(|value| {
             return parse_integer(value, 0, 65_535);
         });
     }
@@ -3417,7 +3417,7 @@ impl WindowOptions {
     /// Returns validation or native mutation errors.
     pub fn set_pane_base_index(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 65_535)?;
-        return self.set("pane-base-index", &value.to_string());
+        return self.set("pane-base-index", value.to_string());
     }
     /// Unsets the local `pane-base-index` value, restoring inheritance.
     ///
@@ -3431,7 +3431,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn pane_border_format(&self) -> Result<OptionValue<String>> {
-        return self.get("pane-border-format");
+        return self.text("pane-border-format");
     }
     /// Sets `pane-border-format`.
     ///
@@ -3452,7 +3452,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn pane_border_indicators(&self) -> Result<OptionValue<PaneBorderIndicators>> {
-        return self.get("pane-border-indicators")?.try_map(|value| {
+        return self.text("pane-border-indicators")?.try_map(|value| {
             return Ok(PaneBorderIndicators::from_wire(value));
         });
     }
@@ -3475,7 +3475,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn pane_border_lines(&self) -> Result<OptionValue<PaneBorderLineStyle>> {
-        return self.get("pane-border-lines")?.try_map(|value| {
+        return self.text("pane-border-lines")?.try_map(|value| {
             return Ok(PaneBorderLineStyle::from_wire(value));
         });
     }
@@ -3498,7 +3498,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn pane_border_status(&self) -> Result<OptionValue<PaneStatus>> {
-        return self.get("pane-border-status")?.try_map(|value| {
+        return self.text("pane-border-status")?.try_map(|value| {
             return Ok(PaneStatus::from_wire(value));
         });
     }
@@ -3521,7 +3521,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn pane_border_style(&self) -> Result<OptionValue<String>> {
-        return self.get("pane-border-style");
+        return self.text("pane-border-style");
     }
     /// Sets `pane-border-style`.
     ///
@@ -3542,7 +3542,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn pane_scrollbars(&self) -> Result<OptionValue<PaneScrollbars>> {
-        return self.get("pane-scrollbars")?.try_map(|value| {
+        return self.text("pane-scrollbars")?.try_map(|value| {
             return Ok(PaneScrollbars::from_wire(value));
         });
     }
@@ -3565,7 +3565,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn pane_scrollbars_position(&self) -> Result<OptionValue<PaneScrollbarsPosition>> {
-        return self.get("pane-scrollbars-position")?.try_map(|value| {
+        return self.text("pane-scrollbars-position")?.try_map(|value| {
             return Ok(PaneScrollbarsPosition::from_wire(value));
         });
     }
@@ -3588,7 +3588,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn pane_scrollbars_style(&self) -> Result<OptionValue<String>> {
-        return self.get("pane-scrollbars-style");
+        return self.text("pane-scrollbars-style");
     }
     /// Sets `pane-scrollbars-style`.
     ///
@@ -3609,7 +3609,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn pane_status_current_style(&self) -> Result<OptionValue<String>> {
-        return self.get("pane-status-current-style");
+        return self.text("pane-status-current-style");
     }
     /// Sets `pane-status-current-style`.
     ///
@@ -3630,7 +3630,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn pane_status_style(&self) -> Result<OptionValue<String>> {
-        return self.get("pane-status-style");
+        return self.text("pane-status-style");
     }
     /// Sets `pane-status-style`.
     ///
@@ -3651,7 +3651,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn remain_on_exit(&self) -> Result<OptionValue<RemainOnExit>> {
-        return self.get("remain-on-exit")?.try_map(|value| {
+        return self.text("remain-on-exit")?.try_map(|value| {
             return Ok(RemainOnExit::from_wire(value));
         });
     }
@@ -3674,7 +3674,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn remain_on_exit_format(&self) -> Result<OptionValue<String>> {
-        return self.get("remain-on-exit-format");
+        return self.text("remain-on-exit-format");
     }
     /// Sets `remain-on-exit-format`.
     ///
@@ -3695,7 +3695,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn scroll_on_clear(&self) -> Result<OptionValue<bool>> {
-        return self.get("scroll-on-clear")?.try_map(parse_bool);
+        return self.text("scroll-on-clear")?.try_map(parse_bool);
     }
     /// Sets `scroll-on-clear`.
     ///
@@ -3716,7 +3716,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn session_status_current_style(&self) -> Result<OptionValue<String>> {
-        return self.get("session-status-current-style");
+        return self.text("session-status-current-style");
     }
     /// Sets `session-status-current-style`.
     ///
@@ -3737,7 +3737,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn session_status_style(&self) -> Result<OptionValue<String>> {
-        return self.get("session-status-style");
+        return self.text("session-status-style");
     }
     /// Sets `session-status-style`.
     ///
@@ -3758,7 +3758,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn synchronize_panes(&self) -> Result<OptionValue<bool>> {
-        return self.get("synchronize-panes")?.try_map(parse_bool);
+        return self.text("synchronize-panes")?.try_map(parse_bool);
     }
     /// Sets `synchronize-panes`.
     ///
@@ -3779,7 +3779,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn tiled_layout_max_columns(&self) -> Result<OptionValue<i64>> {
-        return self.get("tiled-layout-max-columns")?.try_map(|value| {
+        return self.text("tiled-layout-max-columns")?.try_map(|value| {
             return parse_integer(value, 0, 65_535);
         });
     }
@@ -3789,7 +3789,7 @@ impl WindowOptions {
     /// Returns validation or native mutation errors.
     pub fn set_tiled_layout_max_columns(&self, value: i64) -> Result<()> {
         validate_integer(value, 0, 65_535)?;
-        return self.set("tiled-layout-max-columns", &value.to_string());
+        return self.set("tiled-layout-max-columns", value.to_string());
     }
     /// Unsets the local `tiled-layout-max-columns` value, restoring inheritance.
     ///
@@ -3803,7 +3803,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn window_active_style(&self) -> Result<OptionValue<String>> {
-        return self.get("window-active-style");
+        return self.text("window-active-style");
     }
     /// Sets `window-active-style`.
     ///
@@ -3824,7 +3824,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn window_size(&self) -> Result<OptionValue<WindowSize>> {
-        return self.get("window-size")?.try_map(|value| {
+        return self.text("window-size")?.try_map(|value| {
             return Ok(WindowSize::from_wire(value));
         });
     }
@@ -3847,7 +3847,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn window_status_activity_style(&self) -> Result<OptionValue<String>> {
-        return self.get("window-status-activity-style");
+        return self.text("window-status-activity-style");
     }
     /// Sets `window-status-activity-style`.
     ///
@@ -3868,7 +3868,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn window_status_bell_style(&self) -> Result<OptionValue<String>> {
-        return self.get("window-status-bell-style");
+        return self.text("window-status-bell-style");
     }
     /// Sets `window-status-bell-style`.
     ///
@@ -3889,7 +3889,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn window_status_current_format(&self) -> Result<OptionValue<String>> {
-        return self.get("window-status-current-format");
+        return self.text("window-status-current-format");
     }
     /// Sets `window-status-current-format`.
     ///
@@ -3910,7 +3910,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn window_status_current_style(&self) -> Result<OptionValue<String>> {
-        return self.get("window-status-current-style");
+        return self.text("window-status-current-style");
     }
     /// Sets `window-status-current-style`.
     ///
@@ -3931,7 +3931,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn window_status_format(&self) -> Result<OptionValue<String>> {
-        return self.get("window-status-format");
+        return self.text("window-status-format");
     }
     /// Sets `window-status-format`.
     ///
@@ -3952,7 +3952,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn window_status_last_style(&self) -> Result<OptionValue<String>> {
-        return self.get("window-status-last-style");
+        return self.text("window-status-last-style");
     }
     /// Sets `window-status-last-style`.
     ///
@@ -3973,7 +3973,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn window_status_separator(&self) -> Result<OptionValue<String>> {
-        return self.get("window-status-separator");
+        return self.text("window-status-separator");
     }
     /// Sets `window-status-separator`.
     ///
@@ -3994,7 +3994,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn window_status_style(&self) -> Result<OptionValue<String>> {
-        return self.get("window-status-style");
+        return self.text("window-status-style");
     }
     /// Sets `window-status-style`.
     ///
@@ -4015,7 +4015,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn window_style(&self) -> Result<OptionValue<String>> {
-        return self.get("window-style");
+        return self.text("window-style");
     }
     /// Sets `window-style`.
     ///
@@ -4036,7 +4036,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn wrap_search(&self) -> Result<OptionValue<bool>> {
-        return self.get("wrap-search")?.try_map(parse_bool);
+        return self.text("wrap-search")?.try_map(parse_bool);
     }
     /// Sets `wrap-search`.
     ///
@@ -4057,7 +4057,7 @@ impl WindowOptions {
     /// # Errors
     /// Returns query or malformed-value errors.
     pub fn xterm_keys(&self) -> Result<OptionValue<bool>> {
-        return self.get("xterm-keys")?.try_map(parse_bool);
+        return self.text("xterm-keys")?.try_map(parse_bool);
     }
     /// Sets `xterm-keys`.
     ///

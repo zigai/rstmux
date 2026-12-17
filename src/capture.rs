@@ -2,7 +2,6 @@
 
 use std::fmt::Write as _;
 use std::ops::Range;
-use std::os::unix::ffi::OsStrExt;
 use std::thread;
 
 use parking_lot::Mutex;
@@ -15,10 +14,8 @@ use crate::guard::{self, GuardScope, GuardSet};
 use crate::handles::Pane;
 use crate::input::{CaptureOptions, CaptureResult, capture_command, validate_byte_capture};
 use crate::server::{Server, Transport};
-use crate::wire::record_format;
 use crate::wire::records::read_record_bytes_fields;
-
-const COMMAND_BYTES: usize = 12 << 10;
+use crate::wire::{fits_client_command, record_format};
 
 /// The result of capturing one requested pane, including any pane-local failure.
 #[derive(Debug)]
@@ -81,7 +78,7 @@ impl Server {
             return Ok(Vec::new());
         }
         let marker = fresh_marker()?;
-        let chunks = chunks(self, panes, &opts, &guards, &marker)?;
+        let chunks = chunks(panes, &opts, &guards, &marker)?;
         let workers = self.limits().concurrent.max(1).min(chunks.len());
         let state = Mutex::new(Work {
             next: 0,
@@ -245,21 +242,7 @@ fn pane_command(pane: &Pane, opts: &CaptureOptions, marker: &str) -> Result<Comm
     );
 }
 
-fn argv_size(server: &Server, command: &Command) -> Result<usize> {
-    return server
-        .base_args(StartPolicy::ExistingOnly)
-        .iter()
-        .chain(command.wire_args().iter())
-        .try_fold(0usize, |size, arg| {
-            return size
-                .checked_add(arg.as_os_str().as_bytes().len())
-                .and_then(|size| return size.checked_add(1))
-                .ok_or(Error::InputLimit);
-        });
-}
-
 fn chunks(
-    server: &Server,
     panes: &[Pane],
     opts: &CaptureOptions,
     guards: &GuardSet,
@@ -273,7 +256,7 @@ fn chunks(
     for (index, pane) in panes.iter().enumerate() {
         commands.push(pane_command(pane, opts, marker)?);
         let mut candidate = guard::wrap(&CommandSequence::new(commands.clone()), guards)?;
-        if argv_size(server, &candidate)? > COMMAND_BYTES {
+        if !fits_client_command(&candidate.wire_args()) {
             let last = commands.pop().ok_or(Error::InputLimit)?;
             let command = accepted.take().ok_or(Error::InputLimit)?;
             chunks.push(Chunk {
@@ -285,7 +268,7 @@ fn chunks(
             start = index;
             candidate = guard::wrap(&CommandSequence::new(commands.clone()), guards)?;
 
-            if argv_size(server, &candidate)? > COMMAND_BYTES {
+            if !fits_client_command(&candidate.wire_args()) {
                 return Err(Error::InputLimit);
             }
         }

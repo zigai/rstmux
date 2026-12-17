@@ -344,7 +344,6 @@ impl Runner {
     }
 
     /// Returns the active limits.
-    #[cfg(test)]
     #[must_use]
     pub(crate) const fn limits(&self) -> Limits {
         return self.limits;
@@ -431,7 +430,7 @@ impl Runner {
         return Ok(output);
     }
 
-    fn collect_output(
+    pub(crate) fn collect_output(
         &self,
         child: &mut Child,
         input: &[u8],

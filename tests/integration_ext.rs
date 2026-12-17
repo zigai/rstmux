@@ -4,6 +4,7 @@
 //! zoom preservation, pane layout manipulation, pane swapping, marks, and process lifecycle.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::{env, fs, path::PathBuf, thread};
 
 use rstmux::create::{
@@ -376,7 +377,7 @@ fn supported_split_presentation_values_are_applied_literally() {
     let options = pane.options();
     assert_eq!(
         options.get("window-style").unwrap().local.as_deref(),
-        Some("fg=red")
+        Some(OsStr::new("fg=red"))
     );
     assert_eq!(
         options
@@ -384,11 +385,11 @@ fn supported_split_presentation_values_are_applied_literally() {
             .unwrap()
             .local
             .as_deref(),
-        Some("fg=green")
+        Some(OsStr::new("fg=green"))
     );
     assert_eq!(
         options.get("pane-border-style").unwrap().local.as_deref(),
-        Some("fg=blue")
+        Some(OsStr::new("fg=blue"))
     );
     assert_eq!(
         pane.format("#{E:remain-on-exit-format}").unwrap(),
@@ -399,7 +400,7 @@ fn supported_split_presentation_values_are_applied_literally() {
         assert_eq!(pane.format("#{pane_title}").unwrap(), b"literal #{pane_id}");
         assert_eq!(
             options.get("pane-border-lines").unwrap().local.as_deref(),
-            Some("double")
+            Some(OsStr::new("double"))
         );
     }
 }

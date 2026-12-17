@@ -8,36 +8,36 @@ use crate::wire::{escape_argv, parse_words, split_sequence, valid_command_name, 
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::slice::Iter as SliceIter;
 use std::str::from_utf8;
 use std::vec::IntoIter as VecIntoIter;
 
-/// A literal semantic-text or native-path argument to a tmux command.
+/// A literal semantic-text or native-bytes argument to a tmux command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandArg {
     /// UTF-8 command text.
     Text(String),
-    /// A filesystem path retaining its native bytes.
-    Path(PathBuf),
+    /// Native bytes, such as a filesystem path or an option value, kept without conversion.
+    Os(OsString),
 }
 
 impl CommandArg {
-    /// Returns semantic text, or `None` for a path argument.
+    /// Returns semantic text, or `None` for a native-bytes argument.
     #[must_use]
     pub fn as_text(&self) -> Option<&str> {
         return match self {
             Self::Text(text) => Some(text),
-            Self::Path(_) => None,
+            Self::Os(_) => None,
         };
     }
 
-    /// Returns this argument without converting native path bytes.
+    /// Returns this argument without converting native bytes.
     #[must_use]
     pub fn as_os_str(&self) -> &OsStr {
         return match self {
             Self::Text(text) => OsStr::new(text),
-            Self::Path(path) => path.as_os_str(),
+            Self::Os(value) => value,
         };
     }
 
@@ -84,10 +84,10 @@ impl CommandBuilder {
         return self;
     }
 
-    /// Appends a native path, validated when [`Self::build`] is called.
+    /// Appends native bytes such as a path, validated when [`Self::build`] is called.
     #[must_use]
-    pub fn arg_path(mut self, path: impl Into<PathBuf>) -> Self {
-        self.args.push(CommandArg::Path(path.into()));
+    pub fn arg_os(mut self, value: impl Into<OsString>) -> Self {
+        self.args.push(CommandArg::Os(value.into()));
         return self;
     }
 
@@ -182,19 +182,19 @@ impl Command {
         return Ok(self);
     }
 
-    /// Appends a native path argument without Unicode conversion.
+    /// Appends a native-bytes argument, such as a path, without Unicode conversion.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidArgument`] if the path contains NUL.
-    pub fn arg_path(&mut self, path: impl AsRef<Path>) -> Result<&mut Self> {
-        let path = path.as_ref();
-        if path.as_os_str().as_bytes().contains(&0) {
+    /// Returns [`Error::InvalidArgument`] if the value contains NUL.
+    pub fn arg_os(&mut self, value: impl AsRef<OsStr>) -> Result<&mut Self> {
+        let value = value.as_ref();
+        if value.as_bytes().contains(&0) {
             return Err(Error::InvalidArgument(
-                "command path argument contains NUL byte".to_string(),
+                "command argument contains NUL byte".to_string(),
             ));
         }
-        self.args.push(CommandArg::Path(path.to_path_buf()));
+        self.args.push(CommandArg::Os(value.to_owned()));
         return Ok(self);
     }
 
@@ -815,6 +815,7 @@ fn command_from_words(words: &[String]) -> Result<Command> {
 #[cfg(test)]
 mod tests {
     use std::io::ErrorKind;
+    use std::path::Path;
 
     use super::*;
 
@@ -1087,7 +1088,7 @@ mod tests {
     fn native_path_arguments_preserve_bytes_and_escape_trailing_semicolons() {
         let path = Path::new(OsStr::from_bytes(b"/native/\xff\\;"));
         let mut command = Command::new("load-buffer").unwrap();
-        command.arg_path(path).unwrap();
+        command.arg_os(path).unwrap();
         assert_eq!(command.args()[0].as_text(), None);
         assert_eq!(command.args()[0].as_os_str().as_bytes(), b"/native/\xff\\;");
         assert_eq!(command.wire_args()[1].as_bytes(), b"/native/\xff\\\\;");
@@ -1097,7 +1098,7 @@ mod tests {
         );
         assert_eq!(
             Command::builder("load-buffer")
-                .arg_path(path)
+                .arg_os(path)
                 .build()
                 .unwrap(),
             command
@@ -1105,12 +1106,12 @@ mod tests {
 
         let invalid = Path::new(OsStr::from_bytes(b"/native/\0"));
         assert!(matches!(
-            command.arg_path(invalid),
+            command.arg_os(invalid),
             Err(Error::InvalidArgument(_))
         ));
         assert_eq!(command.args().len(), 1);
         assert!(matches!(
-            Command::builder("load-buffer").arg_path(invalid).build(),
+            Command::builder("load-buffer").arg_os(invalid).build(),
             Err(Error::InvalidArgument(_))
         ));
     }
@@ -1120,7 +1121,7 @@ mod tests {
         let mut first = Command::new("load-buffer").unwrap();
         first.arg("").unwrap().arg("a b").unwrap();
         first
-            .arg_path(Path::new(OsStr::from_bytes(b"/native/\xff;")))
+            .arg_os(Path::new(OsStr::from_bytes(b"/native/\xff;")))
             .unwrap();
 
         let second = Command::with_args("display-message", &["$HOME", "plain"]).unwrap();

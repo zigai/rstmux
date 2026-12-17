@@ -19,7 +19,7 @@ RECEIVERS = {"PaneOptions", "ServerOptions", "SessionOptions", "WindowOptions"}
 SCOPES = {"ScopePane": "Pane", "ScopeServer": "Server", "ScopeSession": "Session", "ScopeWindow": "Window"}
 KEYWORDS = set("as async await break const continue dyn else enum extern false fn for gen if impl in let loop match mod move mut pub ref return static struct trait true type unsafe use where while abstract become box do final macro override priv typeof unsized virtual yield try union".split())
 FORBIDDEN = {"self", "Self", "super", "crate"}
-GENERIC_METHODS = set("get set set_with unset unset_with user set_user set_user_with unset_user unset_user_with list list_with array update_array".split())
+GENERIC_METHODS = set("get text set set_with unset unset_with user set_user set_user_with unset_user unset_user_with list list_with array update_array".split())
 CONSTRUCTORS = {"ServerOptions": {"new"}, "SessionOptions": {"global", "session"}, "WindowOptions": {"global", "window"}, "PaneOptions": {"new"}}
 RESERVED_TYPES = RECEIVERS | set("Scope OptionValue OptionTarget OptionEntry ArrayEntry ArrayUpdate ArrayUpdateResult SetOptionOptions UnsetOptionOptions ListOptionOptions Error Result Key String".split())
 
@@ -193,13 +193,13 @@ def render(raw: dict) -> str:
             if kind == "int":
                 argument = "i64"
             if kind == "string":
-                get = f"self.get({wire})"
+                get = f"self.text({wire})"
                 set_body = f"return self.set({wire}, value);"
             else:
                 parser = {"bool": "parse_bool", "Key": "parse_key", "int": f"|value| {{ return parse_integer(value, {field.minimum:_}, {field.maximum:_}); }}"}.get(kind, f"|value| {{ return Ok({kind}::from_wire(value)); }}")
-                get = f"self.get({wire})?.try_map({parser})"
+                get = f"self.text({wire})?.try_map({parser})"
                 if kind == "int":
-                    set_body = f"validate_integer(value, {field.minimum:_}, {field.maximum:_})?;\n        return self.set({wire}, &value.to_string());"
+                    set_body = f"validate_integer(value, {field.minimum:_}, {field.maximum:_})?;\n        return self.set({wire}, value.to_string());"
                 elif kind == "bool":
                     set_body = f'return self.set({wire}, if value {{ "on" }} else {{ "off" }});'
                 elif kind == "Key":
